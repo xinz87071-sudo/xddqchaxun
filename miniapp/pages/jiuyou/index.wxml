@@ -2,7 +2,7 @@
   <view class="page-header page-header--with-share">
     <view class="page-header__copy">
       <view class="title">九幽战场</view>
-      <view class="subtitle">查看本周分组与月度积分排行。</view>
+      <view class="subtitle">查看分组、下周预测与战区排名。</view>
     </view>
     <share-entry />
   </view>
@@ -10,7 +10,9 @@
   <view wx:if="{{!accessDenied}}" class="jiuyou-page-actions">
     <view class="jiuyou-tabs">
       <button data-view="groups" class="{{groupsTabClass}}" bindtap="changeView">本周分组</button>
+      <button data-view="forecast" class="jiuyou-tab {{view === 'forecast' ? 'jiuyou-tab--active' : ''}}" bindtap="changeView">下周预测</button>
       <button data-view="monthly" class="{{monthlyTabClass}}" bindtap="changeView">月度积分榜</button>
+      <button data-view="power" class="jiuyou-tab {{view === 'power' ? 'jiuyou-tab--active' : ''}}" bindtap="changeView">战区战力榜</button>
     </view>
     <button class="jiuyou-refresh" bindtap="load" loading="{{refreshing}}" disabled="{{loading}}">刷新</button>
   </view>
@@ -23,7 +25,7 @@
       </picker>
     </view>
 
-    <block wx:if="{{view === 'groups'}}">
+    <block wx:if="{{view === 'groups' || view === 'forecast'}}">
       <view class="jiuyou-filter-field">
         <text class="jiuyou-filter-label">周次</text>
         <picker class="jiuyou-filter-picker" mode="selector" range="{{weekOptions}}" range-key="label" value="{{selectedWeekIndex}}" bindchange="selectWeek">
@@ -57,7 +59,7 @@
           <view class="jiuyou-filter-select"><text>{{selectedZoneLabel}}</text><view class="jiuyou-filter-select__arrow">⌄</view></view>
         </picker>
       </view>
-      <view class="jiuyou-filter-field">
+      <view wx:if="{{view === 'monthly'}}" class="jiuyou-filter-field">
         <text class="jiuyou-filter-label">榜单</text>
         <picker class="jiuyou-filter-picker" mode="selector" range="{{monthlyTierOptions}}" range-key="label" value="{{selectedMonthlyTierIndex}}" bindchange="selectMonthlyTier">
           <view class="jiuyou-filter-select"><text>{{selectedMonthlyTierLabel}}</text><view class="jiuyou-filter-select__arrow">⌄</view></view>
@@ -86,6 +88,46 @@
     <button class="button-secondary" bindtap="load">刷新内容</button>
   </view>
   <view wx:else>
+    <view wx:if="{{view === 'power'}}" class="surface jiuyou-group">
+      <block wx:if="{{zoneBoard}}">
+        <view class="jiuyou-group__heading">
+          <view class="jiuyou-alliance-main">
+            <view class="jiuyou-group__period">{{zoneBoard.eventMonth}} · 第 {{zoneBoard.weekIndex}} 周</view>
+            <view class="jiuyou-group__title">第 {{zoneBoard.zone}} 战区 · 参赛妖盟</view>
+            <view class="muted" wx:if="{{zoneBoard.range}}">{{zoneBoard.range}}</view>
+          </view>
+          <view class="jiuyou-group__count">{{zoneBoard.rows.length}} 盟</view>
+        </view>
+        <view class="jiuyou-alliance-head"><text>排名</text><text>妖盟 / 分组</text><text>战力</text></view>
+        <view wx:for="{{zoneBoard.rows}}" wx:key="rank" class="jiuyou-alliance-row" data-guild-path="{{item.guildPath}}" bindtap="openGuild">
+          <view class="jiuyou-rank">{{item.rank}}</view>
+          <view class="jiuyou-alliance-main">
+            <view class="jiuyou-alliance-name">{{item.name}}</view>
+            <view class="muted">{{item.halfLabel}} · {{item.groupLabel}}</view>
+          </view>
+          <view class="jiuyou-power">{{item.powerText}}</view>
+        </view>
+      </block>
+      <view wx:else class="empty">当前战区暂无已发布的战力榜</view>
+    </view>
+    <view wx:if="{{view === 'forecast'}}" class="jiuyou-weekly-list">
+      <view wx:if="{{!visibleGroups.length}}" class="surface empty">当前半区暂无下周分组预测</view>
+      <view wx:for="{{visibleGroups}}" wx:key="label" class="surface jiuyou-group jiuyou-weekly-group">
+        <view class="jiuyou-group__heading">
+          <view>
+            <view class="jiuyou-group__period">{{eventMonth}} · 第 {{weekIndex + 1}} 周预测</view>
+            <view class="jiuyou-group__title">第 {{zone}} 战区 · {{selectedHalfLabel}} · {{item.label}}</view>
+          </view>
+          <view class="jiuyou-group__count">{{item.allianceCountText}} 盟</view>
+        </view>
+        <view class="jiuyou-alliance-head"><text>预计</text><text>妖盟</text><text>战力</text></view>
+        <view wx:for="{{item.alliances}}" wx:for-item="alliance" wx:key="seedRank" data-guild-path="{{alliance.guildPath}}" class="jiuyou-alliance-row jiuyou-forecast-row" bindtap="openGuild">
+          <view class="jiuyou-rank">{{alliance.seedRank}}</view>
+          <view class="jiuyou-alliance-name">{{alliance.name}}</view>
+          <view class="jiuyou-power">{{alliance.powerText}}</view>
+        </view>
+      </view>
+    </view>
     <view wx:if="{{view === 'groups'}}" class="jiuyou-weekly-list">
       <view wx:if="{{visibleGroups.length > 1}}" class="jiuyou-scroll-guide">共 {{visibleGroups.length}} 组，可向下滑动连续查看</view>
       <view wx:for="{{visibleGroups}}" wx:key="label" class="surface jiuyou-group jiuyou-weekly-group">

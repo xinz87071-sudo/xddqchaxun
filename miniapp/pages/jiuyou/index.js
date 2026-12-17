@@ -58,6 +58,36 @@ function normalizeCapture(capture) {
   }
 }
 
+function forecastWeek(period, preferred) {
+  const weeks = (period?.weeks || []).map(Number).filter(week => week > 0 && week < 4)
+  return weeks.includes(Number(preferred)) ? Number(preferred) : Math.max(0, ...weeks)
+}
+
+function forecastGroups(data, scope) {
+  if (!data || !scope || scope.half === 'final' || scope.weekIndex >= 4
+    || data.eventMonth !== scope.eventMonth || Number(data.zone) !== Number(scope.zone)
+    || data.half !== scope.half || Number(data.fromWeek) !== Number(scope.weekIndex)
+    || Number(data.targetWeek) !== Number(scope.weekIndex) + 1 || !Array.isArray(data.groups)) return []
+  return data.groups.map(group => normalizeGroup({
+    label: group.label, tier: group.tier,
+    alliances: (group.members || []).map(({ seed, name, power, guildPath }) => ({
+      seedRank: seed, name, power, guildPath,
+    })),
+  })).sort(compareGroups)
+}
+
+function zoneBoard(board, request) {
+  if (!board || (request.eventMonth && board.eventMonth !== request.eventMonth)
+    || Number(board.zone) !== Number(request.zone) || !board.rows?.length) return null
+  const range = board.mountainRange
+  const mountain = (name, sid) => name ? `${name}（#${sid}）` : `#${sid}`
+  return {
+    eventMonth: board.eventMonth, zone: board.zone, weekIndex: board.weekIndex,
+    range: range ? `${mountain(range.startName, range.minSid)} ～ ${mountain(range.endName, range.maxSid)}` : '',
+    rows: board.rows.map(row => ({ ...row, powerText: formatPower(row.power), halfLabel: halfLabel(row.half) })),
+  }
+}
+
 function flattenMonthly(monthly) {
   return (monthly?.rows || []).map((row) => ({
     ...row,
@@ -123,7 +153,7 @@ function presentGroup(group, resultView, finalPhase) {
   }
 }
 
-function buildNavigationOptions({ navigation, capture, monthly, view, eventMonth, weekIndex, finalPhase, zone, half, groupLabel, monthlyTier, resultOverrides }) {
+function buildNavigationOptions({ navigation, capture, monthly, predictions, view, eventMonth, weekIndex, finalPhase, zone, half, groupLabel, monthlyTier, resultOverrides }) {
   const periods = Array.isArray(navigation?.periods) ? navigation.periods : []
   const rows = Array.isArray(navigation?.rows) ? navigation.rows : []
   const periodOptions = periods.map((period) => ({ value: period.eventMonth, label: period.eventMonth }))
@@ -132,8 +162,11 @@ function buildNavigationOptions({ navigation, capture, monthly, view, eventMonth
   const weeks = Array.isArray(period?.weeks) ? period.weeks : []
   const finalWeeks = Array.isArray(period?.finalWeeks) ? period.finalWeeks : []
   const finalWeekIndex = Number(finalWeeks[finalWeeks.length - 1] || 0)
-  const inferredFinalPhase = Boolean(finalPhase || (capture?.half === 'final' && finalWeekIndex === Number(weekIndex || navigation?.weekIndex)))
-  const weekOptions = [
+  const predicting = view === 'forecast'
+  const inferredFinalPhase = view === 'groups' && Boolean(finalPhase || (capture?.half === 'final' && finalWeekIndex === Number(weekIndex || navigation?.weekIndex)))
+  const weekOptions = predicting
+    ? weeks.filter(value => Number(value) < 4).map(value => ({ value: String(value), label: `第 ${Number(value) + 1} 周预测` }))
+    : [
     ...weeks.map((value) => ({ value: String(value), label: `第 ${value} 周` })),
     ...(finalWeekIndex ? [{ value: 'final', label: '九幽决赛' }] : []),
   ]
@@ -149,7 +182,7 @@ function buildNavigationOptions({ navigation, capture, monthly, view, eventMonth
     .filter((value) => rows.some((row) => Number(row.zone) === selectedZone && row.half === value))
     .map((value) => ({ value, label: halfLabel(value) }))
   const selectedHalf = inferredFinalPhase ? 'final' : selectedOption(halfOptions, half, capture?.half)?.value || ''
-  const groups = view === 'groups' ? capture?.groups || [] : []
+  const groups = predicting ? predictions || [] : view === 'groups' ? capture?.groups || [] : []
   const groupOptions = groups.map((group) => ({ value: group.label, label: group.label }))
   const selectedGroup = selectedOption(groupOptions, groupLabel, groups[0]?.label)?.value || ''
   const selectedGroupData = groups.find((group) => group.label === selectedGroup) || null
@@ -191,7 +224,11 @@ function buildNavigationOptions({ navigation, capture, monthly, view, eventMonth
 function buildJiuyouRequestPath({ eventMonth, weekIndex, zone, half, view }) {
   const params = []
   if (eventMonth) params.push(`eventMonth=${encodeURIComponent(eventMonth)}`)
-  if (view === 'groups') {
+  if (view === 'power') {
+    params.push('view=power', `zone=${encodeURIComponent(zone)}`)
+  }
+  if (view === 'forecast') params.push('view=forecast')
+  if (view === 'groups' || view === 'forecast') {
     if (Number(weekIndex) > 0) params.push(`weekIndex=${encodeURIComponent(weekIndex)}`)
     if (Number(zone) > 0) params.push(`zone=${encodeURIComponent(zone)}`)
     if (half === 'upper' || half === 'lower' || half === 'final') params.push(`half=${encodeURIComponent(half)}`)
@@ -206,11 +243,13 @@ function sharedJiuyouState(options = {}) {
   const zone = /^[1-9]\d{0,2}$/.test(String(options.zone)) ? Number(options.zone) : 0
   if (zone > 20) return null
   if (options.view === 'monthly') return { eventMonth, zone, view: 'monthly', monthlyTier: options.monthlyTier === 'elite' ? 'elite' : 'divine', finalPhase: false, weekIndex: 0, half: '', groupLabel: '', resultView: 'seed' }
-  if (options.view !== 'groups' || !/^[1-4]$/.test(String(options.weekIndex)) || !zone || !['upper','lower','final'].includes(options.half)) return null
+  if (options.view === 'power' && zone) return { eventMonth, zone, view: 'power', finalPhase: false, weekIndex: 0, half: '', groupLabel: '', resultView: 'seed' }
+  if (options.view === 'forecast' && (!/^[1-3]$/.test(String(options.weekIndex)) || options.half === 'final')) return null
+  if (!['groups', 'forecast'].includes(options.view) || !/^[1-4]$/.test(String(options.weekIndex)) || !zone || !['upper','lower','final'].includes(options.half)) return null
   let groupLabel = typeof options.group === 'string' ? options.group.slice(0, 300) : ''
   try { groupLabel = decodeURIComponent(groupLabel) } catch { /* It may already have been decoded by WeChat. */ }
   groupLabel = groupLabel.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 80)
-  return { eventMonth, zone, view: 'groups', weekIndex: Number(options.weekIndex), half: options.half, finalPhase: options.half === 'final', groupLabel, resultView: options.result === 'settled' ? 'settled' : 'seed' }
+  return { eventMonth, zone, view: options.view, weekIndex: Number(options.weekIndex), half: options.half, finalPhase: options.half === 'final', groupLabel, resultView: options.result === 'settled' ? 'settled' : 'seed' }
 }
 
 function jiuyouShareMessage(data) {
@@ -218,11 +257,12 @@ function jiuyouShareMessage(data) {
   if (data.loading || data.refreshing || data.accessDenied || data.error || !data.eventMonth) return base
   const params = { jy: '1', eventMonth: data.eventMonth, view: data.view, zone: data.zone }
   if (data.view === 'monthly') params.monthlyTier = data.monthlyTier
+  else if (data.view === 'power' && data.zoneBoard) params.zone = data.zoneBoard.zone
   else if (data.capture && data.groupLabel) Object.assign(params, { weekIndex: data.weekIndex, half: data.half, group: data.groupLabel, result: data.resultView })
   else return base
   if (!sharedJiuyouState(params)) return base
   const query = Object.keys(params).map(key => `${key}=${encodeURIComponent(params[key])}`).join('&')
-  return { ...base, title: data.view === 'monthly' ? '九幽战场 · 月度榜单' : '九幽战场 · 分组详情', path: `/pages/jiuyou/index?${query}` }
+  return { ...base, title: '九幽战场 · ' + ({ monthly: '月度榜单', groups: '分组详情', forecast: '下周预测', power: '战区战力榜' })[data.view], path: `/pages/jiuyou/index?${query}` }
 }
 
 function pickerOption(options, event) {
@@ -252,6 +292,8 @@ Page({
     monthlyVisible: false,
     groupsTabClass: 'jiuyou-tab jiuyou-tab--active',
     monthlyTabClass: 'jiuyou-tab',
+    predictions: [],
+    zoneBoard: null,
     theme: 'light',
     capture: null,
     navigation: null,
@@ -339,7 +381,8 @@ Page({
       half: this.data.finalPhase ? 'final' : this.data.half,
       view: this.data.view,
     }
-    this.setData({ loading: !this.data.capture, refreshing: Boolean(this.data.capture), error: '', accessDenied: false })
+    const loading = !this.data.capture || request.view === 'forecast' || request.view === 'power'
+    this.setData({ loading, refreshing: !loading, error: '', accessDenied: false, predictions: [], zoneBoard: null, monthlyVisible: false })
     try {
       await auth.ensureLogin()
       const result = await (this._pointsVisit
@@ -354,16 +397,25 @@ Page({
         this.setData({ eventMonth: '', weekIndex: 0, zone: 1, half: 'upper', finalPhase: false, groupLabel: '', resultView: 'seed' })
         return this.load()
       }
+      const predicting = request.view === 'forecast'
+      const matchesRequest = capture && (!request.eventMonth || capture.eventMonth === request.eventMonth)
+        && (!request.weekIndex || Number(capture.weekIndex) === Number(request.weekIndex))
+        && (!request.zone || Number(capture.zone) === Number(request.zone))
+        && (!request.half || capture.half === request.half)
+      const predictions = predicting && matchesRequest ? forecastGroups(result.forecast, capture) : []
       const previousScope = captureScope(this.data.capture)
       const scope = captureScope(capture)
       const scopeChanged = scope !== previousScope
       if (scopeChanged || !this._resultOverrides) this._resultOverrides = new Map()
-      const linkedGroup = shared?.view === 'groups' && capture?.groups.find((group) => group.label === shared.groupLabel)
+      const linkedGroup = predicting ? predictions.find(group => group.label === shared?.groupLabel)
+        : shared?.view === 'groups' && capture?.groups.find((group) => group.label === shared.groupLabel)
       if (linkedGroup) this._resultOverrides.set(linkedGroup.label, shared.resultView)
       this.setData({
         loading: false,
         refreshing: false,
         capture,
+        predictions,
+        zoneBoard: request.view === 'power' ? zoneBoard(result.zonePower, request) : null,
         navigation: result.navigation || null,
         monthly: flattenMonthly(result.monthly),
         groupLabel: linkedGroup?.label || (scopeChanged || shared ? '' : this.data.groupLabel),
@@ -395,6 +447,7 @@ Page({
       navigation: this.data.navigation,
       capture: this.data.capture,
       monthly: this.data.monthly,
+      predictions: this.data.predictions,
       view: this.data.view,
       eventMonth: this.data.eventMonth,
       weekIndex: this.data.weekIndex,
@@ -407,7 +460,7 @@ Page({
     })
     this.setData({
       ...state,
-      groupsVisible: this.data.view === 'groups' && Boolean(this.data.capture),
+      groupsVisible: ['groups', 'forecast'].includes(this.data.view) && Boolean(this.data.capture),
       monthlyVisible: this.data.view === 'monthly',
       groupsTabClass: this.data.view === 'groups' ? 'jiuyou-tab jiuyou-tab--active' : 'jiuyou-tab',
       monthlyTabClass: this.data.view === 'monthly' ? 'jiuyou-tab jiuyou-tab--active' : 'jiuyou-tab',
@@ -467,13 +520,27 @@ Page({
 
   changeView(event) {
     const view = event.currentTarget.dataset.view || 'groups'
-    if (view === this.data.view) return
+    if (view === this.data.view || !['groups', 'forecast', 'monthly', 'power'].includes(view)) return
     this._groupOffsets = null
     this._lastGroupJump = null
-    this.setData({ view, groupLabel: '', half: view === 'monthly' ? '' : this.data.half, finalPhase: view === 'monthly' ? false : this.data.finalPhase, resultView: 'seed' }, () => {
-      if (view === 'groups') this.load()
-      else this.applyFilterState()
+    this._pendingShare = null
+    this._loadId = (this._loadId || 0) + 1
+    const period = this.data.navigation?.periods?.find(item => item.eventMonth === this.data.eventMonth)
+    const predicting = view === 'forecast'
+    const available = this.data.navigation?.rows?.filter(item => item.zone === this.data.zone && item.half !== 'final') || []
+    const nextHalf = available.find(item => item.half === this.data.half)?.half || available[0]?.half || 'upper'
+    const half = predicting ? nextHalf : view === 'groups' ? this.data.half : ''
+    const weekIndex = predicting ? forecastWeek(period, this.data.weekIndex) : this.data.weekIndex
+    const zone = (view === 'power' || predicting) ? this.data.zone || 1 : this.data.zone
+    const reload = view !== 'monthly' || this.data.loading || this.data.refreshing || !this.data.navigation
+    this.setData({
+      view, zone, groupLabel: '', half, weekIndex, finalPhase: false, resultView: 'seed',
+      predictions: [], zoneBoard: null, visibleGroups: [], monthlyVisible: false, refreshing: false,
+      groupsTabClass: view === 'groups' ? 'jiuyou-tab jiuyou-tab--active' : 'jiuyou-tab',
+      monthlyTabClass: view === 'monthly' ? 'jiuyou-tab jiuyou-tab--active' : 'jiuyou-tab',
     })
+    if (reload) return this.load()
+    this.applyFilterState()
   },
 
   selectMonth(event) {
@@ -481,14 +548,14 @@ Page({
     if (!selected) return
     const period = (this.data.navigation?.periods || []).find((item) => item.eventMonth === selected.value)
     const weeks = Array.isArray(period?.weeks) ? period.weeks : []
-    const weekIndex = Number(weeks[weeks.length - 1] || 0)
+    const weekIndex = this.data.view === 'forecast' ? forecastWeek(period) : Number(weeks[weeks.length - 1] || 0)
     const finalWeeks = Array.isArray(period?.finalWeeks) ? period.finalWeeks : []
-    const finalPhase = finalWeeks.includes(weekIndex)
+    const finalPhase = this.data.view === 'groups' && finalWeeks.includes(weekIndex)
     this.setData({
       eventMonth: selected.value,
       weekIndex,
-      zone: 0,
-      half: finalPhase ? 'final' : '',
+      zone: ['forecast', 'power'].includes(this.data.view) ? this.data.zone || 1 : 0,
+      half: finalPhase ? 'final' : this.data.view === 'forecast' ? 'upper' : '',
       finalPhase,
       groupLabel: '',
       resultView: finalPhase ? 'settled' : 'seed',
@@ -502,7 +569,8 @@ Page({
     const period = (this.data.navigation?.periods || []).find((item) => item.eventMonth === this.data.eventMonth)
     const finalWeeks = Array.isArray(period?.finalWeeks) ? period.finalWeeks : []
     const weekIndex = finalPhase ? Number(finalWeeks[finalWeeks.length - 1] || 0) : Number(selected.value)
-    this.setData({ weekIndex, zone: 0, half: finalPhase ? 'final' : '', finalPhase, groupLabel: '', resultView: finalPhase ? 'settled' : 'seed' }, () => this.load())
+    const predicting = this.data.view === 'forecast'
+    this.setData({ weekIndex, zone: predicting ? this.data.zone : 0, half: predicting ? this.data.half : finalPhase ? 'final' : '', finalPhase, groupLabel: '', resultView: finalPhase ? 'settled' : 'seed' }, () => this.load())
   },
 
   selectZone(event) {
@@ -514,6 +582,7 @@ Page({
     }
     const zone = Number(selected.value)
     const half = this.data.finalPhase ? 'final' : firstAvailableHalf(this.data.navigation?.rows, zone)
+    if (this.data.view === 'forecast' && half === 'final') return
     this.setData({ zone, half, groupLabel: '', resultView: this.data.finalPhase ? 'settled' : 'seed' }, () => this.load())
   },
 
@@ -537,7 +606,7 @@ Page({
   },
 
   selectResult(event) {
-    if (!this.data.groupsVisible || this.data.refreshing) return
+    if (this.data.view !== 'groups' || !this.data.groupsVisible || this.data.refreshing) return
     const { view, groupIndex } = event.currentTarget.dataset
     const index = Number(groupIndex)
     const group = this.data.capture?.groups[index]

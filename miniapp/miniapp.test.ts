@@ -501,7 +501,7 @@ describe('miniapp project', () => {
     expect(jiuyou).toContain('selectGroup')
     expect(jiuyou).toContain('selectMonthlyTier')
     expect(jiuyou).toContain('selectResult')
-    expect(jiuyou).toContain("if (view === 'groups') this.load()")
+    expect(jiuyou).toContain("if (reload) return this.load()")
     const jiuyouView = read('pages/jiuyou/index.wxml')
     const jiuyouStyles = read('pages/jiuyou/index.wxss')
     expect(jiuyouView).toContain('class="jiuyou-page-actions"')

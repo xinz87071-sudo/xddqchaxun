@@ -412,3 +412,68 @@ describe('Jiuyou share scope', () => {
     expect(get).toHaveBeenLastCalledWith('/api/mini/data/jiuyou?zone=1&half=upper')
   })
 })
+
+
+describe('Jiuyou forecast and zone board', () => {
+  const base = {
+    capture: { eventMonth: '2026-12', weekIndex: 3, zone: 1, half: 'upper',
+      groups: [{ label: '神威A', tier: 'divine', alliances: [{ name: '本周名单', seedRank: 1 }] }] },
+    navigation: { eventMonth: '2026-12', weekIndex: 3, periods: [{ eventMonth: '2026-12', weeks: [1, 2, 3, 4], finalWeeks: [4] }],
+      rows: [{ zone: 1, half: 'upper' }, { zone: 1, half: 'lower' }] },
+    monthly: { rows: [] },
+  }
+  const forecast = { eventMonth: '2026-12', fromWeek: 3, targetWeek: 4, zone: 1, half: 'upper',
+    groups: [{ label: '精锐A', tier: 'elite', members: [{ seed: 1, name: '下周名单', power: '888', guildPath: '/guild/cross/7/abc' }] }] }
+  const tab = (view: string) => ({ currentTarget: { dataset: { view } } })
+  it('uses the published forecast, links to guilds and shares the selected week without showing current groups', async () => {
+    const get = vi.fn().mockResolvedValue({ ...base, forecast })
+    const navigateTo = vi.fn()
+    const p = page('jiuyou', get, undefined, { navigateTo })
+    await p.onLoad()
+    await p.changeView(tab('forecast'))
+    expect(get.mock.lastCall?.[0]).toContain('view=forecast&weekIndex=3&zone=1&half=upper')
+    expect(p.data.visibleGroups[0].alliances[0]).toMatchObject({ name: '下周名单', seedRank: 1 })
+    expect(p.data.selectedWeekLabel).toBe('第 4 周预测')
+    expect(p.data.weekOptions).toHaveLength(3)
+    const url = new URL(p.onShareAppMessage().path, 'https://fixture.invalid')
+    expect(url.searchParams.get('view')).toBe('forecast')
+    const target = page('jiuyou', get)
+    await target.onLoad(Object.fromEntries(url.searchParams))
+    expect(target.data.selectedGroupLabel).toBe('精锐A')
+    p.openGuild({ currentTarget: { dataset: { guildPath: p.data.visibleGroups[0].alliances[0].guildPath } } })
+    expect(navigateTo).toHaveBeenCalledWith({ url: '/pages/guild-detail/index?regionId=7&unionId=abc' })
+    await p.changeView(tab('groups'))
+    expect(p.data.visibleGroups[0].alliances[0].name).toBe('本周名单')
+  })
+  it('drops missing or mismatched predictions and never offers a fifth week from the final', async () => {
+    const get = vi.fn().mockResolvedValue(base)
+    const p = page('jiuyou', get)
+    await p.onLoad()
+    Object.assign(p.data, { half: 'final', finalPhase: true, weekIndex: 4 })
+    await p.changeView(tab('forecast'))
+    expect(p.data.weekIndex).toBe(3)
+    expect(p.data.finalPhase).toBe(false)
+    expect(p.data.visibleGroups).toEqual([])
+    for (const wrong of [{ half: 'lower' }, { zone: 2 }, { fromWeek: 2 }, { eventMonth: '2026-11' }]) {
+      get.mockResolvedValueOnce({ ...base, forecast: { ...forecast, ...wrong } })
+      await p.load()
+      expect(p.data.visibleGroups).toEqual([])
+    }
+  })
+  it('requests zone power without a half filter and ignores a late forecast', async () => {
+    let finish!: (value: unknown) => void
+    const get = vi.fn().mockResolvedValueOnce(base).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ ...base, zonePower: { zone: 1, eventMonth: '2026-12', weekIndex: 3,
+        rows: [{ rank: 1, half: 'lower', name: '参赛盟', groupLabel: '神威B', power: '7500' }] } })
+    const p = page('jiuyou', get)
+    await p.onLoad()
+    const pending = p.changeView(tab('forecast'))
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2))
+    await p.changeView(tab('power'))
+    expect(get.mock.lastCall?.[0]).toBe('/api/mini/data/jiuyou?eventMonth=2026-12&view=power&zone=1')
+    finish({ ...base, forecast })
+    await pending
+    expect(p.data.zoneBoard.rows[0]).toMatchObject({ name: '参赛盟', halfLabel: '下半区' })
+    expect(p.data.visibleGroups).toEqual([])
+  })
+})
