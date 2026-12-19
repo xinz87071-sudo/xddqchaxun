@@ -6,6 +6,7 @@ import type {
   RegionMergeObservedRegion,
 } from '../src/localData/types.ts'
 import type { RegionMemberEvidenceRow } from './regionMergeInference.ts'
+import { mountainSlices } from '../src/localData/mountainSlices.ts'
 
 export interface ObservedCrossCatalogInput {
   members: readonly RegionMemberEvidenceRow[]
@@ -26,6 +27,7 @@ export interface ObservedCrossCatalogResult {
 }
 
 export interface ObservedMountainRange {
+  readonly sourceNames?: readonly string[]
   readonly sid: number
   readonly name: string
   readonly bid: number
@@ -89,7 +91,7 @@ export function observedEvidenceKey(sourceRegionId: number, unionId: string): st
 export function normaliseObservedMountainRanges(
   reference: Pick<ReferenceUnionIndex, 'mountains'>,
 ): readonly ObservedMountainRange[] {
-  const ranges = (reference.mountains || []).flatMap((mountain) => {
+  const ranges = (reference.mountains || []).flatMap(mountain => mountain.unnumbered ? [] : mountainSlices(mountain)).flatMap((mountain) => {
     const sid = integer(mountain.sid)
     const bid = integer(mountain.bid)
     const eid = integer(mountain.eid)
@@ -104,7 +106,9 @@ export function normaliseObservedMountainRanges(
       || String(bid).length !== String(eid).length
       || !name
     ) return []
-    return [{ sid, bid, eid, name }]
+    const labels = mountain.sourceNames
+    return [{ sid, bid, eid, name, ...(Array.isArray(labels) && labels.length === eid - bid + 1
+      ? { sourceNames: Object.freeze([...labels]) } : {}) }]
   }).sort((left, right) => left.bid - right.bid || left.eid - right.eid || left.sid - right.sid)
   let runStart = 0
   const prepared: ObservedMountainRange[] = []
@@ -307,8 +311,10 @@ export function observedRangeIsCovered(
   return next > eid
 }
 
-function serverLabel(serverId: number, mountain: ObservedMountainRange): string {
+export function observedServerLabel(serverId: number, mountain: ObservedMountainRange): string {
   const zone = serverId - mountain.bid + 1
+  const label = mountain.sourceNames?.[zone - 1]
+  if (typeof label === 'string' && label.trim()) return label
   const name = mountain.name.endsWith('山') ? mountain.name : `${mountain.name}山`
   return `${name}${zone}服`
 }
@@ -321,8 +327,8 @@ function observedName(
   const first = mountains.find((mountain) => bid >= mountain.bid && bid <= mountain.eid)
   const last = mountains.find((mountain) => eid >= mountain.bid && eid <= mountain.eid)
   if (!first || !last) return null
-  const firstLabel = serverLabel(bid, first)
-  const lastLabel = serverLabel(eid, last)
+  const firstLabel = observedServerLabel(bid, first)
+  const lastLabel = observedServerLabel(eid, last)
   return {
     name: bid === eid ? firstLabel : `${firstLabel}-${lastLabel}`,
     minSid: Math.min(first.sid, last.sid),

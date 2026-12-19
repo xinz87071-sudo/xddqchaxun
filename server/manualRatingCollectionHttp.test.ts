@@ -208,7 +208,7 @@ it('uses the explicit saved range over HTTP and refuses stale, empty or concurre
     const snapshot = JSON.parse(await readFile(path.join(plans, started.data.jobId, 'target_snapshot.json'), 'utf8'))
     expect(snapshot).toMatchObject({ requestedMinSid: 1000, requestedMaxSid: 1050 })
     expect(snapshot.targets.map((row: { targetUnionId: string; targetSid: number }) => [row.targetUnionId, row.targetSid]))
-      .toEqual([['31207818833', 1041], ['31209232549', 1048]])
+      .toEqual([['31207818833', 1040], ['31209232549', 1047]])
     await waitFor(() => exists(path.join(markers, 'started.json')), 'fake collector start')
     expect(JSON.parse(await readFile(path.join(markers, 'started.json'), 'utf8')))
       .toEqual({ accountId, jobId: started.data.jobId, min: 1000, max: 1050 })

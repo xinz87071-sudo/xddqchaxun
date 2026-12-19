@@ -377,8 +377,11 @@ export interface ReferenceMountain {
   bid?: number | string
   eid?: number | string
   serverCount?: number | string
-  /** Original labels for slices whose server ordinal does not start at one. */
+  /** Exact labels in physical ID order, excluding any missing slots. */
   sourceNames?: string[]
+  missingServerIds?: number[]
+  /** Special listings with IDs but no ordinal in the regular server sequence. */
+  unnumbered?: boolean
 }
 
 /** A confirmed physical server slice without an ordinary mountain SID. */

@@ -7,6 +7,7 @@ import type {
   ReferenceUnionIndex,
   RegionRow,
 } from './types.ts'
+import { buildPhysicalServerIndex } from './physicalServerIndex.ts'
 import {
   createCurrentRegionOwnershipResolver,
   normalizedOwnershipUnionId,
@@ -146,6 +147,7 @@ export function selectMountainReference(
 }
 
 function getMountainToken(part: string): string | null {
+  if (/^区服\d{6,7}$/.test(part.trim())) return part.trim()
   const token = part.trim().replace(/\d+(?:服)?$/, '')
   return token && token.toUpperCase() !== 'X' ? token : null
 }
@@ -229,29 +231,41 @@ export function buildMountainBounds(
   reference: Pick<ReferenceUnionIndex, 'mountains'> = {},
 ): Map<number, MountainBounds> {
   const referenceMountainIds = new Map<string, number>()
+  const exactNames = new Map<string, number>()
+  const physical = buildPhysicalServerIndex(reference)
+  for (const server of physical.values()) {
+    if (server.mountainSid != null && server.indexedMountainName) exactNames.set(server.label, server.mountainSid)
+  }
   for (const mountain of reference.mountains || []) {
     const sid = asFiniteNumber(mountain.sid)
     const key = mountainLookupKey(mountain.name || '')
-    if (sid != null && sid > 0 && key) referenceMountainIds.set(key, sid)
+    if (sid != null && sid > 0 && key) {
+      referenceMountainIds.set(key, sid)
+      if (mountain.name) exactNames.set(mountain.name.trim(), sid)
+    }
   }
   const mountainIds = referenceMountainIds.size ? referenceMountainIds : buildMountainIndex(regions)
-  const resolveMountainId = (token: string | undefined) => {
+  const resolveMountainId = (raw: string | undefined, serverId?: number) => {
+    // A bare name can conflate 陈伯 and 陈伯山, or collapse every 区服NNNNNNN.
+    const sid = physical.get(Number(serverId))?.mountainSid
+    if (sid != null) return sid
+    const label = raw?.trim().replace(/（源服）$/, '') || ''
+    const token = getMountainToken(label)
     if (!token) return null
+    const exact = exactNames.get(label) ?? exactNames.get(token)
+    if (exact != null) return exact
     const key = referenceMountainIds.size ? mountainLookupKey(token) : token
     return mountainIds.get(key) ?? null
   }
   const bounds = new Map<number, MountainBounds>()
 
   for (const region of [...regions].sort((left, right) => (left.sort_order ?? left.id) - (right.sort_order ?? right.id))) {
-    const tokens = region.name
-      .split('-')
-      .map(getMountainToken)
-      .filter((token): token is string => token != null)
+    const tokens = region.name.split('-').filter(part => getMountainToken(part) != null)
     const first = tokens.at(0)
     const last = tokens.at(-1)
     bounds.set(region.id, {
-      minSid: resolveMountainId(first),
-      maxSid: resolveMountainId(last),
+      minSid: resolveMountainId(first, region.bid),
+      maxSid: resolveMountainId(last, region.eid),
     })
   }
 

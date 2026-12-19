@@ -66,6 +66,7 @@ LOCAL_DEPLOY_ACCESS.md
 samples/*
 !samples/regions.json
 !samples/mountains.json
+!samples/mountains.legacy-1055.json
 
 # Editor directories and files
 .vscode/*

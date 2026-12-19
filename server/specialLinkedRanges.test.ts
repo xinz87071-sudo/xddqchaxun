@@ -6,7 +6,7 @@ import { getSpecialLinkedRanges } from '../src/localData/specialLinkedRanges.ts'
 import type { CurrentRegionCatalog, CurrentRegionDefinition, ReferenceUnionIndex, SpecialLinkedRange } from '../src/localData/types.ts'
 import { annotateExportServerSequence } from './exportServerSequence.ts'
 
-const fixture = JSON.parse(readFileSync(new URL('../samples/mountains.json', import.meta.url), 'utf8')) as ReferenceUnionIndex
+const fixture = JSON.parse(readFileSync(new URL('../samples/mountains.legacy-1055.json', import.meta.url), 'utf8')) as ReferenceUnionIndex
 
 function catalog(ids: number[]): CurrentRegionCatalog {
   const regions = ids.map((id): CurrentRegionDefinition => ({
@@ -25,6 +25,14 @@ function catalog(ids: number[]): CurrentRegionCatalog {
 }
 
 describe('special linked server coverage', () => {
+  it('keeps holes and unnumbered entries out of the new regular server sequence', () => {
+    const current = JSON.parse(readFileSync(new URL('../samples/mountains.json', import.meta.url), 'utf8')) as ReferenceUnionIndex
+    const ids = [3120855, 3121078, 3121079, 3121080, 3121129, 3121130, 3121131, 3121228, 3199998, 3199999]
+    const result = annotateExportServerSequence(catalog(ids), current)
+    expect(result.regions.filter(row => !row.exportServerSequence).map(row => row.bid))
+      .toEqual([3121079, 3121130, 3199998, 3199999])
+  })
+
   it('covers all 1090 actual server IDs without renumbering the 1055 ordinary mountains', () => {
     const ids = Array.from({ length: 1090 }, (_, index) => 3_119_981 + index)
     const result = annotateExportServerSequence(catalog(ids), fixture)
