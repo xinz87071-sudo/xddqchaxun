@@ -15,7 +15,7 @@ export function forecastBatch(captures: JiuyouCapture[], eventMonth: string) {
       else skipped.push(message)
     }
   }
-  return { sources, skipped }
+  return { sources, skipped, history: rows.filter(c => c.weekIndex < 3) }
 }
 
 export async function buildForecastArchive(
@@ -31,7 +31,7 @@ export async function buildForecastArchive(
   for (const [index, capture] of plan.sources.entries()) {
     signal.throwIfAborted()
     try {
-      const prediction = predictJiuyouNextWeek(capture)
+      const prediction = predictJiuyouNextWeek(capture, undefined, plan.history)
       const { blob, filename } = await createJiuyouPredictionPosterBlob(prediction, { generatedAt })
       files[filename] = new Uint8Array(await blob.arrayBuffer())
       completed.push(capture.id)

@@ -1,14 +1,17 @@
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import type { JiuyouCapture } from './jiuyou.ts'
+import { week4History } from '../src/features/jiuyouPrediction/week4.ts'
 import {
   predictJiuyouNextWeek, resolveJiuyouPredictionSource,
   type JiuyouNextWeekPrediction, type JiuyouPublicForecast,
 } from '../src/features/jiuyouPrediction/predict.ts'
 
-function fingerprint(source: JiuyouCapture) {
+function fingerprint(source: JiuyouCapture, captures: JiuyouCapture[]) {
   return createHash('sha256').update(JSON.stringify([
     source.id, source.createdAt, source.publishedAt, source.groups,
+    ...(source.weekIndex === 3 ? ['week4-cohorts-v1', ...week4History(source, captures)
+      .map(c => [c.id, c.createdAt, c.publishedAt, c.groups])] : []),
   ])).digest('hex')
 }
 
@@ -40,11 +43,11 @@ export function publishGroupForecasts(path: string, captures: JiuyouCapture[], i
         continue
       }
       let prediction: JiuyouNextWeekPrediction
-      try { prediction = predictJiuyouNextWeek(source) } catch {
+      try { prediction = predictJiuyouNextWeek(source, undefined, captures) } catch {
         rejected.push(id)
         continue
       }
-      put.run(source.eventMonth, source.weekIndex, source.zone, source.half, id, fingerprint(source),
+      put.run(source.eventMonth, source.weekIndex, source.zone, source.half, id, fingerprint(source, captures),
         generatedAt, JSON.stringify(prediction))
       published.push(id)
     }
@@ -74,12 +77,13 @@ export function readGroupForecast(
     const source = captures.filter(c => c.eventMonth === scope.eventMonth && c.weekIndex === scope.weekIndex
       && c.zone === scope.zone && c.half === scope.half && c.publishedAt && c.status === 'confirmed')
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))[0]
-    if (!source?.hasSettledScores || source.id !== row.source_id || fingerprint(source) !== row.revision) return null
+    if (!source?.hasSettledScores || source.id !== row.source_id || fingerprint(source, captures) !== row.revision) return null
     const p = JSON.parse(String(row.prediction)) as JiuyouNextWeekPrediction
     return {
       eventMonth: p.eventMonth, fromWeek: p.fromWeek, targetWeek: p.targetWeek, zone: p.zone, half: p.half,
       divineGroupCount: p.divineGroupCount, eliteGroupCount: p.eliteGroupCount,
       promotionMode: p.promotionMode, divineOffset: p.divineOffset, generatedAt: String(row.generated_at),
+      ...(p.week4Method && { week4Method: p.week4Method }),
       groups: p.groups.map(({ label, tier, members }) => ({
         label, tier,
         members: members.map(({ seed, name, power, source, sourceRank, unionId }) => ({

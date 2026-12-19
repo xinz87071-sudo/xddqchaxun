@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { JiuyouAllianceRow, JiuyouCapture, JiuyouGroupCapture } from '../../localData/types'
-import { alliance, capture, cleanWeek1Capture, group, LETTERS } from './fixtures.test-support'
+import { alliance, capture, cleanWeek1Capture, group, LETTERS, week4Inputs } from './fixtures.test-support'
 import {
   jiuyouPredictionFilename,
   predictionNotes,
@@ -17,6 +17,32 @@ function findMember(prediction: ReturnType<typeof predictJiuyouNextWeek>, unionI
 }
 
 describe('九幽下周分组预测规则', () => {
+  it('第4周复原批次并连续轮排，忽略无关半区、未发布和目标周数据', () => {
+    const [first, second, source] = week4Inputs()
+    const data = predictJiuyouNextWeek(source, 4, [second, first])
+    expect(data.week4Method).toBe('cohorts')
+    const groups = data.groups.filter(g => g.tier === 'divine')
+    expect(groups.map(g => g.members.length)).toEqual([12, 12, 12, 12, 12])
+    const ids = groups.flatMap(g => g.members.map(r => r.unionId))
+    expect(new Set(ids).size).toBe(60)
+    for (const [start, size, offset] of [[0, 24, 1], [24, 12, 4], [36, 12, 2], [48, 12, 0]]) {
+      expect(findMember(data, 'u' + start)?.group.label).toBe('神威' + LETTERS[offset])
+      expect(groups.map(g => g.members.filter(m => {
+        const id = Number(m.unionId.slice(1))
+        return id >= start && id < start + size
+      }).length)).toEqual(groups.map((_, i) => Math.floor(size / 5) + Number((i + 5 - offset) % 5 < size % 5)))
+    }
+    const other = { ...first, id: 'other', createdAt: '2027', groups: [] }
+    expect(predictJiuyouNextWeek(source, 4, [first, second, { ...other, weekIndex: 4 },
+      { ...other, half: 'upper' }, { ...other, eventMonth: '2026-11' }, { ...other, zone: 2 },
+      { ...other, publishedAt: null }, { ...other, status: 'pending_review' }])).toEqual(data)
+    second.groups.find(g => g.tier === 'elite')!.alliances[5].weeklyPoints = null
+    expect(predictJiuyouNextWeek(source, 4, [first, second]).week4Method).toBe('seed')
+    expect(predictJiuyouNextWeek(source, 4, [first, { ...second, publishedAt: null }]).week4Method).toBe('balanced')
+    source.groups[0].alliances.pop()
+    expect(() => predictJiuyouNextWeek(source, 4, [first, second])).toThrow(/48/)
+  })
+
   it('从第 1 周快照预测第 2 周：原神威按战力循环、晋升 12 盟按周榜序循环、精锐按 overallRank 循环', () => {
     const prediction = predictJiuyouNextWeek(cleanWeek1Capture())
     expect(prediction.fromWeek).toBe(1)
@@ -59,7 +85,7 @@ describe('九幽下周分组预测规则', () => {
     }
   })
 
-  it('第 4 周神威整体后移一组（第 1 名去神威B）', () => {
+  it('第 4 周缺历史时仍从 B 起排，预留晋升名额，5 组均为 12 盟', () => {
     const divine: JiuyouAllianceRow[] = []
     for (let i = 0; i < 48; i += 1) divine.push(alliance(3000 + i, { name: `神威${i}`, power: String((800 - i) * 1e12) }))
     const elite: JiuyouAllianceRow[] = []
@@ -77,6 +103,8 @@ describe('九幽下周分组预测规则', () => {
     const prediction = predictJiuyouNextWeek(capture({ weekIndex: 3, resultWeekIndex: 3, groups }))
     expect(prediction.targetWeek).toBe(4)
     expect(prediction.divineGroupCount).toBe(5)
+    expect(prediction.groups.slice(0, 5).map(g => g.members.length)).toEqual([12, 12, 12, 12, 12])
+    expect(predictionNotes(prediction).join(' ')).toContain('历史不足')
     expect(prediction.divineOffset).toBe(1)
     expect(findMember(prediction, 'u3000')?.group.label).toBe('神威B')
     expect(findMember(prediction, 'u3001')?.group.label).toBe('神威C')
