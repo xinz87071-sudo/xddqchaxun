@@ -5,16 +5,15 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 const pageRoot = path.dirname(fileURLToPath(import.meta.url))
-const pageSource = fs.readFileSync(path.join(pageRoot, 'index.js'), 'utf8')
+const pageSource = fs.readFileSync(path.join(pageRoot, 'model.js'), 'utf8')
 const pageView = fs.readFileSync(path.join(pageRoot, 'index.wxml'), 'utf8')
 const pageStyles = fs.readFileSync(path.join(pageRoot, 'index.wxss'), 'utf8')
 
 function loadPage(apiGet: (path: string) => Promise<unknown> = async () => ({ rows: [] })) {
-  let definition: Record<string, any> | null = null
+  const controller = { exports: {} as Record<string, any> }
   const context: Record<string, any> = {
-    Page: (page: Record<string, any>) => { definition = page },
     wx: {},
-    module: { exports: {} },
+    module: controller,
     exports: {},
     require: (request: string) => {
       if (request.endsWith('/api')) {
@@ -31,7 +30,7 @@ function loadPage(apiGet: (path: string) => Promise<unknown> = async () => ({ ro
     },
   }
   vm.runInNewContext(pageSource, context)
-  if (!definition) throw new Error('member detail page was not registered')
+  const definition = controller.exports
   return definition
 }
 

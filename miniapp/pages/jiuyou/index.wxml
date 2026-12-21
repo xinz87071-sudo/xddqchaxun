@@ -4,7 +4,16 @@
       <view class="title">九幽战场</view>
       <view class="subtitle">查看分组、下周预测与战区排名。</view>
     </view>
-    <share-entry />
+    <view class="jiuyou-header-tools">
+      <button wx:if="{{!accessDenied}}" class="header-action jiuyou-refresh" bindtap="load" disabled="{{loading || refreshing}}"
+        hover-class="header-action--pressed" hover-stay-time="100" aria-label="刷新九幽数据">
+        <view class="header-action__face">
+          <image class="header-action__icon {{refreshing ? 'jiuyou-refresh__icon--busy' : ''}}" src="/assets/refresh.png" mode="aspectFit" aria-hidden="true" />
+          <text>刷新</text>
+        </view>
+      </button>
+      <share-entry />
+    </view>
   </view>
 
   <view wx:if="{{!accessDenied}}" class="jiuyou-page-actions">
@@ -14,7 +23,6 @@
       <button data-view="monthly" class="{{monthlyTabClass}}" bindtap="changeView">月度积分榜</button>
       <button data-view="power" class="jiuyou-tab {{view === 'power' ? 'jiuyou-tab--active' : ''}}" bindtap="changeView">战区战力榜</button>
     </view>
-    <button class="jiuyou-refresh" bindtap="load" loading="{{refreshing}}" disabled="{{loading}}">刷新</button>
   </view>
 
   <view wx:if="{{!loading && !accessDenied && !error}}" class="surface jiuyou-filters">

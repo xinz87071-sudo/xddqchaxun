@@ -58,14 +58,24 @@ def load_member_merge_mountains() -> tuple[dict[str, Any], ...]:
 def _mountain_grids(mountains: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     rows = []
     for row in mountains:
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or row.get('unnumbered'):
             continue
         sid, bid, eid = (_integer(row.get(key)) for key in ('sid', 'bid', 'eid'))
         if sid is None or bid is None or eid is None:
             continue
         if sid < 1 or bid < 100000 or eid < bid or len(str(bid)) not in (6, 7) or len(str(bid)) != len(str(eid)):
             continue
-        rows.append(dict(sid=sid, bid=bid, eid=eid))
+        # Gaps in the maintained physical index cannot prove a continuous merge.
+        missing = row.get('missingServerIds', [])
+        if not isinstance(missing, list) or any(type(k) is not int or not bid < k < eid for k in missing):
+            continue
+        if missing and (missing != sorted(set(missing)) or row.get('serverCount') != eid - bid + 1 - len(missing)):
+            continue
+        start = bid
+        for stop in [*missing, eid + 1]:
+            if start < stop:
+                rows.append(dict(sid=sid, bid=start, eid=stop - 1))
+            start = stop + 1
     rows.sort(key=lambda row: (row['bid'], row['eid'], row['sid']))
     previous = None
     sequence = -1

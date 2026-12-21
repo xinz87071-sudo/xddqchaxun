@@ -12,7 +12,7 @@ it('shows basic metadata, real independent progress and JSON refresh without exp
   expect(html).toContain('蓬莱山')
   expect(html).toContain('13****89')
   expect(html).toContain('刷新 JSON')
-  expect(html).toContain('启动本组')
+  expect(html).toContain('采集区块')
   expect(html).toContain('value="42"')
   expect(html).toContain('编辑控件')
 })

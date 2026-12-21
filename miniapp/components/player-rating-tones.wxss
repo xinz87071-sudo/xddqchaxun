@@ -1,0 +1,6 @@
+/* Player rating only: 4 至尊, 3 巅峰, 2 精锐, 1 逍遥, 0 云游. */
+.player-rating--4 { color: #a52b3d; background: #fde5e8; }
+.player-rating--3 { color: #81600b; background: #fff0bc; }
+.player-rating--2 { color: #6640a1; background: #f0e7fb; }
+.player-rating--1 { color: #235d95; background: #e4f0ff; }
+.player-rating--0 { color: #176449; background: #ddf4e7; }

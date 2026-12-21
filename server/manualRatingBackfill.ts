@@ -607,7 +607,7 @@ export function createAccountHomeMountainResolver(
       const sid = mountainSid
       const mountain = candidatesBySid.get(sid)
       const labelSegments = parseMountainSegments(physical.label)
-      const labelMountain = labelSegments.length === 1 ? labelSegments[0]?.name : null
+      const labelMountain = physical.indexedMountainName ?? (labelSegments.length === 1 ? labelSegments[0]?.name : null)
       if (
         mountainCountsBySid.get(sid) !== 1
         || !mountain

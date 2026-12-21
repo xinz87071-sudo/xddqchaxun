@@ -28,8 +28,9 @@ page {
   background: linear-gradient(180deg, #f8faf9 0%, #eef3f4 100%);
 }
 
-.page-header--with-share { display: flex; align-items: flex-start; justify-content: space-between; gap: 20rpx; }
+.page-header--with-share { display: flex; align-items: center; justify-content: space-between; gap: 20rpx; }
 .page-header__copy { flex: 1; min-width: 0; }
+.page-header__copy .title:last-child { margin-bottom: 0; }
 
 .surface {
   margin-bottom: 24rpx;

@@ -47,6 +47,21 @@ export function validateJiuyouScheduleRows(rows: JiuyouScheduleRow[]) {
   return [] as never[]
 }
 
+/**
+ * A weekly Jiuyou block consists of two adjacent warzones and their four
+ * upper/lower halves. One role account can read its whole block: the capture
+ * script expands the role's 209501 half-zone targets to all four ranges of
+ * the block, so a single card action collects both warzones.
+ */
+export function jiuyouBlockRowsFor(row: JiuyouScheduleRow) {
+  if (row.half === 'final') throw new Error('决赛不属于周赛区块，请单独采集')
+  if (!Number.isInteger(row.zone) || row.zone < 1 || row.zone > JIUYOU_ZONE_COUNT) {
+    throw new Error(`战区编号必须是 1-${JIUYOU_ZONE_COUNT} 的整数`)
+  }
+  if (!row.accountId.trim()) throw new Error(`第 ${row.zone} 战区所属区块尚未选择采集账号`)
+  return [row]
+}
+
 export function filterJiuyouScheduleAccounts(
   accounts: JiuyouAccountOption[],
   query: string,
@@ -272,7 +287,7 @@ export function AdminJiuyouSchedulePanel() {
     await jsonRefresh.start(account, selection)
   }
 
-  async function startRows(selectedRows: JiuyouScheduleRow[]) {
+  async function startRows(selectedRows: JiuyouScheduleRow[], mode: 'scopes' | 'block' = 'scopes') {
     if (actionBusy || !config || selectedRows.some(row => refreshBusy(row.accountId) || runningAccounts.has(row.accountId))) return
     setStarting(true); setError(null); setMessage(null)
     try {
@@ -281,13 +296,24 @@ export function AdminJiuyouSchedulePanel() {
       const assignments = Object.fromEntries(selectedRows.map(row => [formatJiuyouScheduleScope(row.zone, row.half), row.accountId]))
       const targets = new Map(Object.entries(assignments).map(([scope, id]) =>
         [scope, loginTaskTarget(accountById.get(id) ?? emptyScheduleAccount(id))] as const))
-      const result = await startJiuyouScopeRun(assignments, config.refreshLogin)
+      const result = await startJiuyouScopeRun(assignments, config.refreshLogin, mode)
       targetsByRun.current.set(result.jobId, targets)
       setJob({ id: result.jobId, type: 'jiuyou-all-group-capture', status: 'queued',
         createdAt: new Date().toISOString(), finishedAt: null, message: '任务已提交，正在启动各组', progress: 0 })
-      setMessage('任务已启动；不同账号并发，同一账号的分组依次执行')
+      const blockStart = Math.floor((selectedRows[0].zone - 1) / 2) * 2 + 1
+      setMessage(mode === 'block'
+        ? `第 ${blockStart}–${blockStart + 1} 战区区块已启动；该账号一次采集覆盖两个战区四个半区，并按半区分别入库`
+        : '任务已启动；不同登录账号并发，同一登录账号下的角色任务依次执行')
     } catch (reason) { setError(reason instanceof Error ? reason.message : '启动分组失败') }
     finally { setStarting(false) }
+  }
+
+  async function startBlock(row: JiuyouScheduleRow) {
+    try {
+      await startRows(jiuyouBlockRowsFor(row), 'block')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '启动九幽区块采集失败')
+    }
   }
 
   useEffect(() => {
@@ -426,7 +452,7 @@ export function AdminJiuyouSchedulePanel() {
     <section className="section jiuyou-workbench" aria-labelledby="jiuyou-schedule-title">
       <header className="jiuyou-workbench__header">
         <div><h3 id="jiuyou-schedule-title">九幽采集工作台</h3>
-          <p>按战区配置采集账号，一键并发启动。各组独立跟踪进度，同一账号依次执行。</p></div>
+          <p>每个账号一次采集覆盖所在区块的两个战区、四个半区（各自半区组数动态发现，不再假设固定 11/12 组）；按组自身归属分别入库。</p></div>
         {rows.length > 0 && <button type="button" className="btn" disabled={actionBusy || rows.some(row => refreshBusy(row.accountId) || runningAccounts.has(row.accountId))} onClick={() => void startRows(rows)}>
           {starting ? '正在启动…' : '立即启动全部'}
         </button>}
@@ -483,7 +509,7 @@ export function AdminJiuyouSchedulePanel() {
             <button type="button" className="btn btn-secondary btn-sm" disabled={actionBusy || !loginTask.chosen || refreshBusy(row.accountId) || runningAccounts.has(row.accountId)}
               onClick={() => void refreshAccount(account, { serverId: Number(loginTask.chosen), selectionJobId: loginTask.jobId! })}>确认区服并刷新</button>
           </div>}
-          onRefresh={() => { if (account) void refreshAccount(account) }} onStart={() => void startRows([row])}>
+          onRefresh={() => { if (account) void refreshAccount(account) }} onStart={() => void startBlock(row)}>
           <fieldset className="jiuyou-task-card__editor" disabled={actionBusy}>
             <label><span>战区</span><select value={row.zone} onChange={event => updateRow(row.id, { zone: Number(event.target.value) })}>
               {Array.from({ length: JIUYOU_ZONE_COUNT }, (_, i) => i + 1).map(zone => <option key={zone} value={zone}>第 {zone} 战区</option>)}</select></label>

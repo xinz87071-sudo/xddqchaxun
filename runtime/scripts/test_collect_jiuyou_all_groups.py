@@ -1279,6 +1279,43 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
                 with coordinator.shared_account_pool_lock():
                     self.fail('busy account pool lock unexpectedly acquired')
 
+    def test_scope_batch_accepts_role_covering_sibling_half_scope_in_its_block(self):
+        async def collect(args, update):
+            # A zone 1 role configured for the sibling slot 2:lower still
+            # returns the whole block, so its validated groups cover 2:lower.
+            capture = self._capture(args.account_id, [100001, 400001])
+            capture.update(zone=1, half='upper')
+            return capture
+
+        with tempfile.TemporaryDirectory() as tmp:
+            accounts = [{**self._account('a', 1), 'scopeKey': '2:lower'}]
+            result, _saved, _database = self._run_with_temp_store(
+                pathlib.Path(tmp), accounts, collect,
+            )
+        self.assertEqual(result['accountSuccess'], 1)
+        scopes = {
+            (scope['zone'], scope['half'])
+            for scope in result['accounts'][0]['capturedScopes']
+        }
+        self.assertIn((2, 'lower'), scopes)
+        self.assertIn((1, 'upper'), scopes)
+
+    def test_scope_batch_requires_captured_groups_to_cover_requested_scope(self):
+        async def collect(args, update):
+            # Same block, but the capture only contains 1:upper groups, so the
+            # configured 2:upper slot was not actually captured.
+            capture = self._capture(args.account_id, [100001])
+            capture.update(zone=1, half='upper')
+            return capture
+
+        with tempfile.TemporaryDirectory() as tmp:
+            accounts = [{**self._account('a', 1), 'scopeKey': '2:upper'}]
+            result, _saved, _database = self._run_with_temp_store(
+                pathlib.Path(tmp), accounts, collect,
+            )
+        self.assertEqual(result['accountFailed'], 1)
+        self.assertEqual(result['accounts'][0]['failureCode'], 'scope_mismatch')
+
 
 if __name__ == '__main__':
     unittest.main()

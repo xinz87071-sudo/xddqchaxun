@@ -47,7 +47,6 @@ export function useAccountJiuyouGroupJobs(onFinished: () => Promise<void>) {
 
   const start = useCallback(async (account: SafeCrossAccount, options: {
     busy: boolean
-    confirmStart: (message: string) => boolean
     onConfirmed?: () => void
   }) => {
     if (!mounted.current) return
@@ -56,7 +55,6 @@ export function useAccountJiuyouGroupJobs(onFinished: () => Promise<void>) {
     try {
       const result = await requestCurrentJsonJiuyouGroupCapture(account, {
         busy: options.busy || isBusy(account.id),
-        confirmStart: options.confirmStart,
         startRequest: startCrossAccountJiuyouGroupCapture,
         onConfirmed: () => {
           // Reserve before POST or a React render, so same-tick clicks share the same guard.

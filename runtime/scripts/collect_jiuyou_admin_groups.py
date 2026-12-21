@@ -54,6 +54,19 @@ JIUYOU_ZONE_COUNT = 20
 JIUYOU_WEEKLY_RANGE_COUNT = JIUYOU_ZONE_COUNT * 2
 JIUYOU_FINAL_RANGE_START = 16
 JIUYOU_FINAL_RANGE_END = JIUYOU_FINAL_RANGE_START + JIUYOU_ZONE_COUNT - 1
+# 209502 is scoped to a weekly block of four ranges (= two war zones and four
+# half zones).  A single role whose 209501 returns a target in that block may
+# read every group of the block; other blocks answer ret=9501.  Zones past the
+# currently open ones simply have no group at offset 1.
+JIUYOU_WEEKLY_BLOCK_RANGE_COUNT = 4
+JIUYOU_BLOCK_MAX_GROUP_OFFSET = 16
+JIUYOU_GROUP_NOT_FOUND_RET = 9501
+# Observed across every range of war zones 1-16 (2026-12, week 3): each half
+# zone always ends with four gameType=2 (神威) groups; any earlier offsets are
+# gameType=1 (精锐).  209502 ignores its gameType argument and does not echo
+# it, so ranges other than the role's own half zone can only be inferred from
+# this structure (the role's own range always uses 209501's exact targets).
+JIUYOU_DIVINE_GROUPS_PER_RANGE = 4
 
 
 class JiuyouBusinessRequestError(RuntimeError):
@@ -562,6 +575,65 @@ def group_targets(base_info: dict[str, Any]) -> list[tuple[int, int]]:
         else:
             targets.append(fallback)
     return sorted(targets)
+
+
+def block_index_for_range(range_index: int) -> int:
+    """Return the 1-based two-war-zone block that owns a weekly range."""
+    return (range_index - 1) // JIUYOU_WEEKLY_BLOCK_RANGE_COUNT + 1
+
+
+def block_index_for_zone(zone: int) -> int:
+    """Return the 1-based two-war-zone block that owns a war zone."""
+    return (zone - 1) // 2 + 1
+
+
+def block_ranges(block_index: int) -> list[int]:
+    start = (block_index - 1) * JIUYOU_WEEKLY_BLOCK_RANGE_COUNT + 1
+    return list(range(start, start + JIUYOU_WEEKLY_BLOCK_RANGE_COUNT))
+
+
+def weekly_block_ranges(targets: list[tuple[int, int]]) -> list[int]:
+    """Expand weekly targets into every half-zone range of their block(s)."""
+    ranges: set[int] = set()
+    for game_type, group_id in targets:
+        if game_type not in (1, 2):
+            continue
+        range_index = group_id // 100000
+        if not 1 <= range_index <= JIUYOU_WEEKLY_RANGE_COUNT:
+            continue
+        for value in block_ranges(block_index_for_range(range_index)):
+            if 1 <= value <= JIUYOU_WEEKLY_RANGE_COUNT:
+                ranges.add(value)
+    return sorted(ranges)
+
+
+def infer_weekly_game_type(
+    group_id: int,
+    range_group_count: int,
+    known_types: dict[int, int] | None = None,
+) -> int:
+    """Resolve gameType for a weekly group discovered outside 209501 targets.
+
+    The role's own half zone comes from 209501 and is authoritative.  For the
+    other three half zones of its block, the last four offsets are 神威
+    (gameType 2) and every earlier offset is 精锐 (gameType 1).
+    """
+    if known_types:
+        known = known_types.get(group_id)
+        if known in (1, 2):
+            return known
+    offset = int(group_id) % 100000
+    if offset > int(range_group_count) - JIUYOU_DIVINE_GROUPS_PER_RANGE:
+        return 2
+    return 1
+
+
+def same_weekly_block(zone: int, other_zone: int) -> bool:
+    return (
+        1 <= zone <= JIUYOU_ZONE_COUNT
+        and 1 <= other_zone <= JIUYOU_ZONE_COUNT
+        and block_index_for_zone(zone) == block_index_for_zone(other_zone)
+    )
 
 
 def capture_primary_target(
@@ -2815,24 +2887,38 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
 
         expected = getattr(args, 'expected_jiuyou_scope', (None, None, None))
         if any(value is not None for value in expected):
-            month, _ = event_schedule()
+            month, expected_zone, expected_half = expected
             locations = [
                 {'zone': classify_group_id(group_id, game_type)['zone'],
                  'half': 'final' if game_type in (3, 4) else classify_group_id(group_id, game_type)['half']}
                 for game_type, group_id in targets
             ]
-            if any((month, location['zone'], location['half']) != expected for location in locations):
+            block_scope = bool(getattr(args, 'block_collect', False))
+
+            def _matches_expected(location: dict[str, Any]) -> bool:
+                if (month, location['zone'], location['half']) == expected:
+                    return True
+                # Block collection reads every half of the expected war-zone
+                # pair.  A role whose own 209501 target sits in the same block
+                # can legitimately serve a sibling half-zone slot.
+                return (
+                    block_scope
+                    and expected_half != 'final'
+                    and location['half'] != 'final'
+                    and same_weekly_block(location['zone'], clean_int(expected_zone))
+                )
+
+            if any(not _matches_expected(location) for location in locations):
                 raise RuntimeError('Jiuyou scope changed; collection stopped before group requests')
 
         groups: list[dict[str, Any]] = []
         collection_warnings: list[dict[str, Any]] = []
-        for index, (game_type, group_id) in enumerate(targets, 1):
+
+        async def fetch_group(game_type: int, group_id: int) -> dict[str, Any]:
             response = await holy.request_group(
                 ws, player_id, game_type, group_id, args.timeout, raw_frames
             )
-            if response.get('ret') != 0:
-                raise RuntimeError(f'分组查询返回 ret={response.get("ret")}')
-            if _is_retryable_group_response(game_type, response):
+            if response.get('ret') == 0 and _is_retryable_group_response(game_type, response):
                 initial_row_count = len(_valid_group_info_rows(response))
                 if initial_row_count == 0 and not getattr(args, 'skip_group_retry', False):
                     await asyncio.sleep(retry_delay)
@@ -2848,6 +2934,69 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                         and len(_valid_group_info_rows(retry_response)) > initial_row_count
                     ):
                         response = retry_response
+            return response
+
+        # Block collection: one weekly role reads not only its own half zone
+        # (209501 targets) but every half of the four-range block it belongs
+        # to, i.e. two adjacent war zones.  Out-of-block/extra offsets return
+        # 9501 and terminate the contiguous offset scan for that range.
+        sweep_ranges = (
+            weekly_block_ranges(targets)
+            if getattr(args, 'block_collect', False)
+            else []
+        )
+        if sweep_ranges:
+            known_types = {
+                group_id: game_type
+                for game_type, group_id in targets
+                if game_type in (1, 2)
+            }
+            discovered: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+            for range_position, range_index in enumerate(sweep_ranges, 1):
+                cells: list[tuple[int, dict[str, Any]]] = []
+                for offset in range(1, JIUYOU_BLOCK_MAX_GROUP_OFFSET + 1):
+                    group_id = range_index * 100000 + offset
+                    request_type = known_types.get(group_id, 1)
+                    response = await fetch_group(request_type, group_id)
+                    ret = response.get('ret')
+                    if ret == JIUYOU_GROUP_NOT_FOUND_RET:
+                        break
+                    if ret != 0:
+                        raise RuntimeError(f'分组查询返回 ret={ret}')
+                    valid_group_rows = _valid_group_info_rows(response)
+                    if not valid_group_rows:
+                        raise GroupDataEmptyError('九幽分组响应未包含有效妖盟')
+                    response['groupInfo'] = valid_group_rows
+                    response['groupId'] = group_id
+                    cells.append((offset, response))
+                    await asyncio.sleep(args.sleep)
+                discovered[range_index] = cells
+                update(
+                    15 + round(24 * range_position / len(sweep_ranges)),
+                    f'已读取区块半区 {range_position}/{len(sweep_ranges)}',
+                )
+            for range_index in sweep_ranges:
+                cells = discovered.get(range_index) or []
+                total_in_range = len(cells)
+                for offset, response in cells:
+                    group_id = range_index * 100000 + offset
+                    response['groupId'] = group_id
+                    response['gameType'] = infer_weekly_game_type(
+                        group_id, total_in_range, known_types,
+                    )
+                    groups.append(response)
+            direct_targets = [
+                (game_type, group_id) for game_type, group_id in targets
+                if game_type not in (1, 2)
+            ]
+            update(40, f'已读取分组 {len(groups)}/{len(groups)}')
+        else:
+            direct_targets = list(targets)
+
+        for index, (game_type, group_id) in enumerate(direct_targets, 1):
+            response = await fetch_group(game_type, group_id)
+            if response.get('ret') != 0:
+                raise RuntimeError(f'分组查询返回 ret={response.get("ret")}')
             valid_group_rows = _valid_group_info_rows(response)
             if not valid_group_rows:
                 raise GroupDataEmptyError('九幽分组响应未包含有效妖盟')
@@ -2858,7 +3007,8 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             response['gameType'] = game_type
             response['groupId'] = group_id
             groups.append(response)
-            update(15 + round(25 * index / len(targets)), f'已读取分组 {index}/{len(targets)}')
+            if not sweep_ranges:
+                update(15 + round(25 * index / len(direct_targets)), f'已读取分组 {index}/{len(direct_targets)}')
             await asyncio.sleep(args.sleep)
 
         if getattr(args, 'groups_only', False):
@@ -3279,6 +3429,10 @@ def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument('--export-file')
     parser.add_argument('--network-profiles-json', default='')
     parser.add_argument('--network-profile-id', default='')
+    parser.add_argument(
+        '--block-collect', action='store_true',
+        help='一次读取周赛角色所在区块（两个战区、四个半区）的全部分组',
+    )
     cli = parser.parse_args(argv)
     if not cli.job_id and not cli.export_file:
         parser.error('需要 --job-id 或 --export-file')
@@ -3321,6 +3475,8 @@ def main(argv: list[str] | None = None) -> int:
             str(cli.account_id or ''), cli.login_json,
             cli.network_profiles_json, cli.network_profile_id,
         )
+        if cli.block_collect:
+            holy_args.block_collect = True
         capture = asyncio.run(collect_live(holy_args, update))
         if cli.export_file:
             export_path = pathlib.Path(cli.export_file).expanduser().resolve()

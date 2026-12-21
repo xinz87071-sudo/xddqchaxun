@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 const miniappRoot = path.dirname(fileURLToPath(import.meta.url))
 const guildPagePath = path.join(miniappRoot, 'pages/guild-detail/index.js')
 const guildView = fs.readFileSync(path.join(miniappRoot, 'pages/guild-detail/index.wxml'), 'utf8')
-const memberPagePath = path.join(miniappRoot, 'pages/member-detail/index.js')
+const memberPagePath = path.join(miniappRoot, 'pages/member-detail/model.js')
 const memberView = fs.readFileSync(path.join(miniappRoot, 'pages/member-detail/index.wxml'), 'utf8')
 
 function loadPage(sourcePath: string, apiGet: (requestPath: string) => Promise<unknown>, dateConstructor: typeof Date = Date) {
@@ -15,6 +15,7 @@ function loadPage(sourcePath: string, apiGet: (requestPath: string) => Promise<u
   const source = fs.readFileSync(sourcePath, 'utf8')
   const context: Record<string, any> = {
     Date: dateConstructor,
+    module: { exports: {} },
     Page: (page: Record<string, any>) => { definition = page },
     wx: {},
     require: (request: string) => {
@@ -36,6 +37,7 @@ function loadPage(sourcePath: string, apiGet: (requestPath: string) => Promise<u
     },
   }
   vm.runInNewContext(source, context, { filename: sourcePath })
+  if (sourcePath === memberPagePath) return context.module.exports
   if (!definition) throw new Error(`Page did not register: ${sourcePath}`)
   return definition
 }
@@ -134,6 +136,18 @@ it('formats guild dates and chart labels without passing SQLite timestamps to th
 })
 
 describe('miniapp rating null/zero display', () => {
+  it('loads the same five rating tones in the guild view and the member popup content', () => {
+    const sheet = 'components/player-rating-tones.wxss'
+    const read = (name: string) => fs.readFileSync(path.join(miniappRoot, name), 'utf8')
+    const tones = [...read(sheet).matchAll(/\.player-rating--([0-4])\s*\{\s*color:\s*(#[0-9a-f]{6});\s*background:\s*(#[0-9a-f]{6});/g)]
+    expect(tones.map(match => match[1]).sort()).toEqual(['0', '1', '2', '3', '4'])
+    expect(new Set(tones.map(match => match[2])).size).toBe(5)
+    for (const page of ['guild-detail', 'member-detail']) {
+      expect(read(`pages/${page}/index.wxss`)).toContain(`@import "../../${sheet}";`)
+    }
+    expect(read('components/member-dialog/index.wxss')).toContain('@import "../../pages/member-detail/index.wxss";')
+  })
+
   it('keeps only explicit integer rates 0..4 and uses missing display for absent or invalid values', async () => {
     const values = [0, '0', 1, '2', '3', 4, null, undefined, '', false, 1.5, '1.5', 5, -1]
     const page = loadPage(guildPagePath, detailAndHistoryApi([guildPayload(values)]))
@@ -150,6 +164,12 @@ describe('miniapp rating null/zero display', () => {
     expect(instance.data.members.slice(0, 6).map((member: any) => member.rateText)).toEqual([
       '云游', '云游', '逍遥', '精锐', '巅峰', '至尊',
     ])
+    expect(instance.data.members.slice(0, 6).map((member: any) => member.rateClass)).toEqual(
+      [0, 0, 1, 2, 3, 4].map(rate => `member-rate player-rating--${rate}`),
+    )
+    expect(instance.data.guild.gradeRows.map(({ label, rate }: { label: string; rate: number }) => [label, rate]))
+      .toEqual([['至尊', 4], ['巅峰', 3], ['精锐', 2], ['逍遥', 1]])
+    expect(instance.data.members.slice(6).every((member: any) => !member.rateClass.includes('player-rating--'))).toBe(true)
     expect(instance.data.members.slice(6).every((member: any) => member.rateText === '—')).toBe(true)
     expect(guildView).toContain('<text wx:else>—</text>')
     expect(guildView).not.toContain('<text wx:else>云游</text>')
@@ -172,7 +192,7 @@ describe('miniapp rating null/zero display', () => {
       currentTarget: { dataset: { chart: 'power' } },
       touches: [{ x: 10, y: 10 }],
     })
-    expect(instance.data.chartDetail.rateText).toBe('云游')
+    expect(instance.data.chartDetail).toMatchObject({ rate: 0, rateText: '云游' })
 
     await instance.load()
     expect(instance.data.members[0]).toMatchObject({ rate: null, rateText: '—', hasRate: false })
@@ -183,7 +203,7 @@ describe('miniapp rating null/zero display', () => {
       currentTarget: { dataset: { chart: 'power' } },
       touches: [{ x: 10, y: 10 }],
     })
-    expect(instance.data.chartDetail.rateText).toBe('—')
+    expect(instance.data.chartDetail).toMatchObject({ rate: null, rateText: '—' })
     expect(guildView).toContain('{{chartDetail.rateText}}')
   })
 
@@ -202,7 +222,7 @@ describe('miniapp rating null/zero display', () => {
     expect(instance.data.member).toMatchObject({ rate: 0, rateText: '云游', hasRate: true })
     await instance.load()
     expect(instance.data.member).toMatchObject({ rate: null, rateText: '—', hasRate: false })
-    expect(memberView).toContain('wx:if="{{member.hasRate}}" class="member-hero__rate"')
+    expect(memberView).toContain('wx:if="{{member.hasRate}}" class="member-hero__rate player-rating--{{member.rate}}"')
     expect(memberView).not.toContain('wx:else>云游')
   })
 

@@ -172,9 +172,8 @@ function normalizeRow(row, index, sort = 'sum') {
     showLeaderScalar: row.board === 'leader_bonus' && isScalar,
     showGrowthPaired: isGrowthPaired,
     showGrowthScalar: isGrowthScalar,
-    growthFirstLabel: `近${growthDays}日 平均${labels.first}增幅`,
+    growthPeriodLabel: isGrowthPaired ? `近${growthDays}日增幅` : '',
     growthFirstText: formatRankingValue(first, labels.unit, true),
-    growthSecondLabel: `平均${labels.second}增幅`,
     growthSecondText: formatRankingValue(second, labels.unit, true),
     growthScalarLabel: `近${growthDays}日 平均${labels.label}增幅`,
     primaryMetric: isGrowthPaired || isGrowthScalar
@@ -213,6 +212,7 @@ function visibleBoardTabs(hasMemberAccess, selectedBoard) {
 
 Page({
   data: {
+    memberTarget: null,
     loading: true,
     rows: [],
     error: '',
@@ -256,11 +256,16 @@ Page({
     theme: 'light',
   },
 
+  closeMember() {
+    this.setData({ memberTarget: null })
+  },
+
   onShareAppMessage() {
     return share.createShareMessage()
   },
 
   onShow() {
+    if (this.data.memberTarget) return
     this._pointsVisit = api.newVisit?.()
     theme.syncPage(this)
     this.load()
@@ -348,7 +353,10 @@ Page({
         attributeMode,
         direction: 'desc',
         sort: resolvedSort,
-        rows: (result.rows || []).map((row, index) => normalizeRow({ ...row, attributeMode: row.attributeMode || result.attributeMode || attributeMode }, index, resolvedSort)),
+        rows: (result.rows || []).map((row, index) => normalizeRow({
+          ...row, attributeMode: row.attributeMode || result.attributeMode || attributeMode,
+          growthDays: row.growthDays ?? result.growthDays ?? growthDays,
+        }, index, resolvedSort)),
         limited: result.limited !== false,
         memberAccess: hasMemberAccess,
         mountains: mountainCatalog,
@@ -537,7 +545,7 @@ Page({
     const unionId = String(row.unionId || '')
     if (!Number.isInteger(regionId) || regionId < 1 || !unionId) return
     if (row.isMemberBoard && row.playerId) {
-      wx.navigateTo({ url: `/pages/member-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}&memberId=${encodeURIComponent(row.playerId)}` })
+      this.setData({ memberTarget: { regionId, unionId, memberId: String(row.playerId) } })
       return
     }
     wx.navigateTo({ url: `/pages/guild-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}` })

@@ -1,1 +1,5 @@
-{}
+{
+  "usingComponents": {
+    "member-dialog": "/components/member-dialog/index"
+  }
+}

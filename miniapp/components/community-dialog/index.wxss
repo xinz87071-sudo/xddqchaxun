@@ -1,0 +1,38 @@
+.community-overlay {
+  position: relative; display: flex; align-items: center; justify-content: center;
+  height: 100vh; background: rgba(18, 35, 39, .46);
+}
+.community-backdrop { position: absolute; inset: 0; }
+.community-card {
+  position: relative; width: 600rpx; max-width: 380px; padding: 36rpx 0 32rpx;
+  border-radius: 30rpx; background: #fff; color: #19332f; text-align: center; line-height: 1.5;
+  box-shadow: 0 16rpx 70rpx rgba(22, 35, 38, .14);
+}
+.community-title { font-size: 34rpx; font-weight: 600; }
+.community-name { margin-top: 8rpx; font-size: 26rpx; color: #617571; }
+.community-close {
+  position: absolute; top: 8rpx; right: 8rpx; display: flex; align-items: center; justify-content: center;
+  width: 88rpx !important; height: 88rpx; margin: 0; padding: 0; background: transparent;
+}
+.community-close text {
+  width: 52rpx; height: 52rpx; border-radius: 50%; background: #f1f5f4; color: #617571;
+  font-size: 38rpx; font-weight: 400; line-height: 50rpx;
+}
+.community-close::after, .community-retry::after { border: 0; }
+.community-qr { display: block; width: 100%; height: 460rpx; max-height: 48vh; margin: 18rpx auto; }
+.community-card--large { width: 94vw; max-width: 560px; }
+.community-card--large .community-qr { height: 91vw; max-height: 64vh; }
+.community-hint { color: #20695e; font-size: 26rpx; }
+.community-expiry { margin-top: 6rpx; color: #617571; font-size: 23rpx; }
+.community-status { margin: 36rpx 42rpx 12rpx; color: #617571; font-size: 27rpx; }
+.community-retry { width: 200rpx; margin: 24rpx auto 0; background: #edf6f3; color: #20695e; font-size: 26rpx; }
+@media (orientation: landscape) {
+  .community-card { padding: 10px 0; }
+  .community-title { font-size: 17px; }
+  .community-name, .community-hint, .community-status { font-size: 13px; margin: 0; }
+  .community-expiry { margin: 0; font-size: 12px; }
+  .community-qr { height: 48vh; margin: 4px auto; }
+  .community-card--large .community-qr { max-height: calc(100vh - 130px); }
+  .community-close { top: 0; right: 0; width: 42px !important; height: 42px; }
+  .community-close text { width: 26px; height: 26px; font-size: 19px; line-height: 25px; }
+}

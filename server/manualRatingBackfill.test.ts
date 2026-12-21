@@ -170,9 +170,13 @@ describe('manual rating backfill domain model', () => {
     const physicalServers = buildPhysicalServerIndex(reference)
 
     expect(resolveAccountHomeMountain({ serverId: 3120781 }, [], mountains, physicalServers))
-      .toEqual({ sid: 1041, name: '若月山' })
+      .toEqual({ sid: 1040, name: '若月山' })
     expect(resolveAccountHomeMountain({ serverId: 3120923 }, [], mountains, physicalServers))
-      .toEqual({ sid: 1048, name: '混元山' })
+      .toEqual({ sid: 1047, name: '混元山' })
+    expect(resolveAccountHomeMountain({ serverId: 3120870 }, [], mountains, physicalServers))
+      .toEqual({ sid: 1044, name: '陈伯' })
+    expect(resolveAccountHomeMountain({ serverId: 3121131 }, [], mountains, physicalServers))
+      .toEqual({ sid: 1057, name: '区服3121121' })
 
     expect(buildManualRatingTargets({
       catalog: [
@@ -184,8 +188,8 @@ describe('manual rating backfill domain model', () => {
       mountains,
       physicalServers,
     })).toEqual([
-      { targetSid: 1041, targetRegionId: 911, targetUnionId: '31207818833', targetServerId: 3120781, unionName: '若月测试盟' },
-      { targetSid: 1048, targetRegionId: 912, targetUnionId: '31209232549', targetServerId: 3120923, unionName: '混元测试盟' },
+      { targetSid: 1040, targetRegionId: 911, targetUnionId: '31207818833', targetServerId: 3120781, unionName: '若月测试盟' },
+      { targetSid: 1047, targetRegionId: 912, targetUnionId: '31209232549', targetServerId: 3120923, unionName: '混元测试盟' },
     ])
   })
 

@@ -44,6 +44,9 @@ class FullPoolFlowTests(unittest.TestCase):
         stack.enter_context(mock.patch.dict(os.environ, {'XDDQ_JIUYOU_DB': str(self.database)}))
         stack.enter_context(mock.patch.object(collector.dt, 'datetime', FixedDatetime))
         stack.enter_context(mock.patch.object(pool, 'JOBS_DIR', self.jobs))
+        # The synthetic transport only answers the role's own half-zone group
+        # targets; block-wide sweeps are covered by dedicated fixtures.
+        stack.enter_context(mock.patch.object(pool, 'BLOCK_COLLECT_ENABLED', False))
         stack.enter_context(mock.patch.object(collector, 'JOBS_DIR', self.jobs))
         stack.enter_context(mock.patch.object(collector, 'CAPTURES_FILE', self.root / 'captures.json'))
 

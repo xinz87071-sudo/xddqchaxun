@@ -58,6 +58,11 @@ function miniPage(relative: string, dependencies: Record<string, unknown> = {}) 
     exports: {},
     require: (request: string) => {
       if (dependencies[request]) return dependencies[request]
+      if (request === './model' && relative === 'pages/member-detail/index.js') {
+        const scope = { ...context, module: { exports: {} } }
+        vm.runInNewContext(read('pages/member-detail/model.js'), scope)
+        return scope.module.exports
+      }
       if (request === '../../services/extraAttributes') {
         const service = { module: { exports: {} } }
         vm.runInNewContext(read('services/extraAttributes.js'), service)
@@ -148,22 +153,26 @@ describe('miniapp project', () => {
     expect(read('README.md')).toContain('/api/mini/data/*')
   })
 
-  it('keeps the server label inside the padded member identity heading', () => {
+  it('groups the name, rating and server without crowding the compare action', () => {
     const source = read('pages/member-detail/index.wxml')
-    expect(source).toMatch(/<view class="member-hero__identity">\s*<text>成员信息<\/text>\s*<strong>\{\{member.role_name\}\}<\/strong>\s*<view[^>]+class="muted member-server"/)
-    expect(read('pages/member-detail/index.wxss')).toContain('.member-hero__identity { min-width: 0; flex: 1; }')
+    expect(source).toMatch(/class="member-hero__identity">\s*<view class="member-hero__name-row">\s*<text class="member-hero__name">\{\{member.role_name\}\}<\/text>\s*<text wx:if="\{\{member.hasRate\}\}" class="member-hero__rate player-rating--\{\{member.rate\}\}">\{\{member.rateText\}\}<\/text>\s*<\/view>\s*<view wx:if="\{\{member.server_label\}\}" class="member-server">/)
+    expect(source).not.toContain('成员信息')
+    expect(source).toContain('class="member-compare-button" bindtap="compareMember"')
+    expect(read('components/member-dialog/index.wxml')).toContain('<include src="../../pages/member-detail/index.wxml" />')
   })
 
   it('exposes world and spinal levels in the member detail without showing the puzzle level', () => {
-    const member = read('pages/member-detail/index.js')
+    const member = read('pages/member-detail/model.js')
     const view = read('pages/member-detail/index.wxml')
     expect(member).toContain('universe_level')
     expect(member).toContain('divine_spinal_level')
     expect(member).toContain('worldLevelText')
     expect(member).toContain('spinalLevelText')
     expect(member).toContain('!= null')
-    expect(view).toContain('小世界：{{member.worldLevelText}}级')
-    expect(view).toContain('神脊：{{member.spinalLevelText}}阶')
+    const stats = view.match(/<scroll-view scroll-x class="member-hero__stats">([\s\S]*?)<\/scroll-view>/)?.[1] ?? ''
+    expect(stats).toMatch(/\{\{member.powerText\}\}[\s\S]*\{\{member.levelText\}\}[\s\S]*\{\{member.worldLevelText\}\}[\s\S]*\{\{member.spinalLevelText\}\}/)
+    expect(stats).toMatch(/wx:if="\{\{member.hasWorldLevel\}\}" class="member-hero__stat">\s*<text[^>]*>小世界<\/text>\s*<text>\{\{member.worldLevelText\}\}级<\/text>/)
+    expect(stats).toMatch(/wx:if="\{\{member.hasSpinalLevel\}\}" class="member-hero__stat">\s*<text[^>]*>神脊<\/text>\s*<text>\{\{member.spinalLevelText\}\}阶<\/text>/)
     expect(view).not.toContain('universe_puzzle_level')
   })
 
@@ -198,6 +207,24 @@ describe('miniapp project', () => {
     expect(home).toContain("wx.switchTab({ url: '/pages/cross/index' })")
     expect(home).toContain("wx.switchTab({ url: '/pages/jiuyou/index' })")
     expect(home).toContain("wx.navigateTo({ url: '/pages/search/index' })")
+  })
+
+  it('uses local action icons and the same touch area for sharing and Jiuyou refresh', () => {
+    const share = read('components/share-entry/share-entry.wxml')
+    const jiuyou = read('pages/jiuyou/index.wxml')
+    const styles = read('components/header-action.wxss')
+    for (const [markup, icon] of [[share, 'share-forward'], [jiuyou, 'refresh']]) {
+      expect(markup).toContain('class="header-action__face"')
+      expect(markup).toContain('hover-class="header-action--pressed"')
+      expect(markup).toContain('src="/assets/' + icon + '.png"')
+      expect(fs.existsSync(path.join(root, 'assets', icon + '.png'))).toBe(true)
+    }
+    expect(read('components/share-entry/share-entry.wxss')).toContain('@import "../header-action.wxss"')
+    expect(read('pages/jiuyou/index.wxss')).toContain('@import "../../components/header-action.wxss"')
+    expect(styles).toContain('min-height: 40px')
+    expect(styles).not.toContain('flex-direction: column')
+    expect(share).toContain('<text>分享</text>')
+    expect(share).not.toContain('↗')
   })
 
   it('keeps a public homepage share payload for generic entry points', () => {
@@ -922,6 +949,19 @@ describe('miniapp project', () => {
     expect(styles).toContain('.jiuyou-filter-picker { display: block; width: 100%; min-height: 78rpx; }')
   })
 
+  it('keeps the Jiuyou refresh action outside the four full-width tab cells', () => {
+    const view = read('pages/jiuyou/index.wxml')
+    const css = read('pages/jiuyou/index.wxss')
+    const header = view.slice(0, view.indexOf('class="jiuyou-page-actions"'))
+    const tabs = view.slice(header.length, view.indexOf('class="surface jiuyou-filters"'))
+    expect(header).toContain('class="header-action jiuyou-refresh" bindtap="load"')
+    expect(header).toContain('<share-entry />')
+    expect(tabs).not.toContain('jiuyou-refresh')
+    expect(tabs.match(/bindtap="changeView"/g)).toHaveLength(4)
+    expect(css).toMatch(/\.jiuyou-tabs\s*\{[^}]*repeat\(2, minmax\(0, 1fr\)\)/)
+    expect(css).toMatch(/\.jiuyou-tabs \.jiuyou-tab\s*\{[^}]*width: 100% !important;[^}]*min-width: 0;/)
+  })
+
   it('keeps the half-god realm filter after the member ranking reloads', async () => {
     const requests: string[] = []
     const page = miniPage('pages/rankings/rankings.js', {
@@ -1131,18 +1171,29 @@ describe('miniapp project', () => {
     expect(styles).toMatch(/\.member-export-button\s*\{[^}]*width:\s*0 !important;[^}]*max-width:\s*none;/)
   })
 
+  it('pairs both supreme lines in a single card without the old leader section', () => {
+    const view = read('pages/guild-detail/index.wxml')
+    expect(view).not.toMatch(/车头|guild\.leaders|leader-card/)
+    expect(view).toContain('wx:if="{{supremeLines}}" class="surface supreme-lines"')
+    for (const field of ['todayLabel', 'todayPower', 'nextLabel', 'nextPower', 'fallbackDay']) {
+      expect(view).toContain('{{supremeLines.' + field + '}}')
+    }
+    expect(read('pages/guild-detail/index.wxss')).toMatch(/\.supreme-lines__metrics\s*\{[^}]*repeat\(2, minmax\(0, 1fr\)\)/)
+  })
+
   it('uses safe cross-detail aliases and public member identifiers in the mini detail pages', () => {
     const guild = read('pages/guild-detail/index.js')
     const guildView = read('pages/guild-detail/index.wxml')
     const guildStyles = read('pages/guild-detail/index.wxss')
-    const member = read('pages/member-detail/index.js')
+    const member = read('pages/member-detail/model.js')
     const memberView = read('pages/member-detail/index.wxml')
     const memberStyles = read('pages/member-detail/index.wxss')
 
     expect(guild).toContain('/api/mini/data/cross/${regionId}/union/${unionId}')
     expect(guild).toContain('/api/mini/data/cross/${regionId}/${unionId}/power-history?days=${days}')
-    expect(guild).toContain('/pages/member-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}&memberId=${encodeURIComponent(member.id)}')
-    expect(guild).toContain('&visit=${this._pointsVisit}')
+    expect(guild).toContain('memberTarget:')
+    expect(guild).toContain('visit: this._pointsVisit')
+    expect(guildView).toContain('<member-dialog ')
     expect(guild).toContain('[7, 15, 30, 60, 90]')
     expect(guild).toContain('openComparison')
     expect(guild).not.toContain('downloadMembers')
@@ -1165,7 +1216,7 @@ describe('miniapp project', () => {
     expect(guildView).toContain('在盟成员')
     expect(guildView).toContain('退盟成员')
     expect(guildView).toContain('与其他妖盟对比')
-    expect(guildView).toContain('wx:if=\"{{exportOptions.length}}\"'.replaceAll('\\', ''))
+    expect(guildView).toContain('wx:if="{{exportOptions.length}}"')
     expect(guildView).not.toContain('成员数据')
     expect(guildView).toContain('配置评级账号')
     expect(guildView).toContain('直接加入跨服采集账号池')
@@ -1225,17 +1276,16 @@ describe('miniapp project', () => {
     expect(guildView).toContain('comparison-row__tag-cell')
     expect(guildView).toContain('class="surface comparison-list"')
     expect(guildView).not.toContain('<button wx:for="{{comparisonVisible}}"')
-    expect(guildView).toContain('wx:if="{{!comparisonOpen && !ratingDialogOpen}}"')
+    expect(guildView).toContain('wx:if="{{!comparisonOpen && !ratingDialogOpen && !memberTarget}}"')
     expect(guildStyles).toContain('.member-table { width: 1644rpx; min-width: 1644rpx; }')
     expect(guildStyles).toContain('.member-table__header, .member-table__row { display: flex !important; flex-wrap: nowrap;')
     expect(guildStyles).toContain('.member-table__cell--attribute { flex: 0 0 140rpx; }')
-    expect(guildStyles).toContain('.comparison-filter-trigger { display: flex; flex: 0 0 100%;')
-    expect(guildStyles).toContain('.comparison-filter-panel { max-height: 580rpx;')
-    expect(guildStyles).toContain('.comparison-trigger { display: flex !important; flex: 0 0 100% !important; align-self: stretch; width: 100% !important; min-width: 100%;')
-    expect(guildStyles).toContain('.guild-rating-action { display: flex !important; flex: 0 0 calc(100% - 56rpx) !important; align-self: stretch; align-items: center; justify-content: center; width: calc(100% - 56rpx) !important;')
+    expect(guildStyles).toContain('.comparison-mask--center')
+    expect(guildStyles).toContain('.comparison-filter-panel, .comparison-result-scroll { flex: 1;')
+    expect(guildStyles).toContain('.guild-rating-action, .chart-actions .detail-outline-action, .comparison-confirm button')
     expect(guildStyles).toContain('.rating-sheet { position: relative; z-index: 31;')
-    expect(guildStyles).toContain('.comparison-list { overflow: hidden; padding: 0 24rpx; }')
-    expect(guildStyles).toContain('.comparison-row { display: grid; grid-template-columns: 42rpx minmax(0, 1fr) 80rpx 190rpx;')
+    expect(guildStyles).toContain('.comparison-list { overflow: hidden;')
+    expect(guildStyles).toContain('.comparison-row { display: grid; grid-template-columns: 42rpx minmax(0, 1fr)')
     expect(guildStyles).toContain('.comparison-sheet__close { position: absolute; top: 0; right: 0;')
 
     expect(member).toContain('/api/mini/data/cross/${regionId}/${unionId}/member/${memberId}/history?days=${days}')
@@ -1376,6 +1426,9 @@ describe('miniapp project', () => {
       '../../services/api': {
         get: async (requestPath: string) => {
           requests.push(requestPath)
+          if (requestPath.includes('/regions?all=1')) {
+            return { rows: [{ id: 408, label: '跨区 408', alliances: [{ unionId: 'c-2', name: '对比盟' }] }] }
+          }
           if (requestPath.includes('/union/c-2')) {
             return {
               guild: { name: '对比盟', total_power: '45000000000000' },
@@ -1409,12 +1462,17 @@ describe('miniapp project', () => {
       },
     }) as Record<string, unknown> & {
       data: Record<string, unknown>
-      selectComparison: (event: { currentTarget: { dataset: { candidate: { regionId: number; unionId: string } } } }) => Promise<void>
+      openComparison: () => Promise<void>
+      selectComparison: (event: { currentTarget: { dataset: { key: string } } }) => Promise<void>
     }
 
-    await instance.selectComparison({ currentTarget: { dataset: { candidate: { regionId: 408, unionId: 'c-2' } } } })
+    await instance.openComparison()
+    const [candidate] = instance.data.comparisonVisible as { key: string }[]
+    expect(candidate.key).toBe('408:c-2')
+    await instance.selectComparison({ currentTarget: { dataset: { key: candidate.key } } })
 
     expect(requests).toEqual([
+      '/api/mini/data/cross/regions?all=1',
       '/api/mini/data/cross/408/union/c-2',
       '/api/mini/data/cross/408/c-2/power-history?days=30',
     ])
@@ -1492,16 +1550,17 @@ describe('miniapp project', () => {
       data: {
         ...(page.data as Record<string, unknown>),
         comparisonQuery: '',
-        comparisonAlliance: 'all',
-        comparisonCandidates: [
-          { unionId: 'c-1', name: '青盟低', totalPower: '900', searchText: '青盟低', allianceKey: '青\u001f#43b992' },
-          { unionId: 'c-2', name: '无盟最高', totalPower: '2000', searchText: '无盟最高', allianceKey: 'none' },
-          { unionId: 'c-3', name: '青盟高', totalPower: '1500', searchText: '青盟高', allianceKey: '青\u001f#43b992' },
-        ],
       },
+      _comparisonCandidates: [
+        { unionId: 'c-2', name: '无盟最高', totalPower: '2000', searchText: '无盟最高', allianceKey: 'none' },
+        { unionId: 'c-3', name: '青盟高', totalPower: '1500', searchText: '青盟高', allianceKey: '青\u001f#43b992' },
+        { unionId: 'c-1', name: '青盟低', totalPower: '900', searchText: '青盟低', allianceKey: '青\u001f#43b992' },
+      ],
     }) as Record<string, unknown> & {
       data: Record<string, unknown>
       applyComparisonFilters: () => void
+      toggleComparisonAllianceFilter: () => void
+      confirmComparisonAlliances: () => void
       selectComparisonAlliance: (event: { currentTarget: { dataset: { alliance: string } } }) => void
     }
 
@@ -1512,7 +1571,10 @@ describe('miniapp project', () => {
       subline: '— · 0 人',
     })
 
+    instance.toggleComparisonAllianceFilter()
     instance.selectComparisonAlliance({ currentTarget: { dataset: { alliance: '青\u001f#43b992' } } })
+    expect(instance.data.comparisonVisible).toHaveLength(3)
+    instance.confirmComparisonAlliances()
     expect((instance.data.comparisonVisible as Array<{ unionId: string }>).map((row) => row.unionId)).toEqual(['c-3', 'c-1'])
     expect(instance.data.comparisonAllianceFilterOpen).toBe(false)
   })
@@ -1612,5 +1674,108 @@ describe('miniapp project', () => {
     expect(read('services/api.js')).toContain('function download(path)')
     expect(jiuyou).toContain('openGuild')
     expect(jiuyouView).toContain('bindtap="openGuild"')
+  })
+})
+
+function detailHost(relative: string, dependencies: Record<string, unknown> = {}) {
+  const page: any = miniPage('pages/' + relative + '.js', {
+    '../../services/format': miniFormatters(),
+    ...dependencies,
+  })
+  return {
+    ...page, data: { ...page.data },
+    setData(patch: Record<string, unknown>, callback?: () => void) {
+      Object.assign(this.data, patch)
+      callback?.()
+    },
+  }
+}
+
+const tap = (dataset: Record<string, unknown>) => ({ currentTarget: { dataset } })
+
+describe('inline role details and guild chart interactions', () => {
+  it('keeps the host list, filters and visit when closing a member, and still opens guild rankings as guilds', () => {
+    const routes: string[] = []
+    const row = { regionId: 407, unionId: 'u', playerId: '9007199254740993123', isMemberBoard: true }
+    for (const name of ['guild-detail/index', 'rankings/rankings', 'search/index']) {
+      const host = detailHost(name, { __wx: { navigateTo: ({ url }: { url: string }) => routes.push(url) } })
+      const members = [{ id: row.playerId, role_name: '天行' }]
+      Object.assign(host, { _regionId: 407, _unionId: 'u', _pointsVisit: 'a'.repeat(24) })
+      Object.assign(host.data, { members, rows: [row], visibleMembers: members, memberQuery: '天', memberSortDirection: 'asc' })
+      if (name.startsWith('guild')) {
+        host.openMember(tap({ member: members[0] }))
+        expect(host.data.memberTarget).toBeNull()
+        host.data.premiumAccess = true
+        host.openMember(tap({ member: members[0] }))
+        expect(host.data.memberTarget).toMatchObject({ visit: host._pointsVisit, member: members[0] })
+      } else if (name.startsWith('rankings')) host.openDetail(tap({ row }))
+      else host.openMember(tap({ row }))
+      expect(host.data.memberTarget).toMatchObject({ regionId: 407, unionId: 'u', memberId: row.playerId })
+      host.closeMember()
+      expect(host.data.memberTarget).toBeNull()
+      expect(host.data.visibleMembers).toBe(members)
+      expect(host.data).toMatchObject({ memberQuery: '天', memberSortDirection: 'asc', rows: [row] })
+    }
+    expect(routes).toEqual([])
+    const rankings = detailHost('rankings/rankings', { __wx: { navigateTo: ({ url }: { url: string }) => routes.push(url) } })
+    rankings.openDetail(tap({ row: { ...row, isMemberBoard: false } }))
+    expect(routes).toEqual(['/pages/guild-detail/index?regionId=407&unionId=u'])
+  })
+
+  it('ranks each guild by exact power first, leaving incomplete bonus pairs in place without refetching', () => {
+    const host = detailHost('guild-detail/index', { '../../services/api': { get: () => { throw Error('unexpected reload') } } })
+    const player = (role_name: string, latest_power: string, damage_buff = 1200) => ({
+      role_name, latest_power, damage_buff, damage_reduction: 1100,
+    })
+    Object.assign(host.data, {
+      premiumAccess: true, guild: { name: '青' },
+      members: [player('第二', '9007199254740992'), player('第一', '9007199254740993', 0),
+        player('三', '33'), player('四', '22'), player('五', '11'), player('六', '10'), player('无战力', '0')],
+      comparison: { guild: { name: '白' }, members: [player('乙', '12'), player('甲', '19')] },
+    })
+    host.switchChart(tap({ mode: 'power' }))
+    host.selectRankLimit(tap({ limit: 5 }))
+    expect(host.data.rankChart.rows).toHaveLength(5)
+    expect(host.data.rankChart.rows[0].details.map((entry: any) => entry.role)).toEqual(['第一', '甲'])
+    host.switchChart(tap({ mode: 'bonus' }))
+    const rows = host.data.rankChart.rows
+    expect(rows[0].bars.map((entry: any) => entry.value)).toEqual([0, 0, 1200, 1100])
+    expect(rows[1].details[0].role).toBe('第二')
+    expect(rows[4].details[0].role).toBe('五')
+    expect(rows[4].bars.map((entry: any) => entry.value)).toEqual([1200, 1100, 0, 0])
+    host.selectRank(tap({ index: 4 }))
+    expect(host.data.rankIndex).toBe(4)
+    host.clearComparison()
+    expect(host.data.rankChart.legend).toHaveLength(2)
+    for (const limit of [10, 20, 30]) {
+      host.selectRankLimit(tap({ limit }))
+      expect(host.data.rankChart.rows).toHaveLength(6)
+    }
+    host.selectRankLimit(tap({ limit: 0 }))
+    expect(host.data.rankChart).toBeNull()
+  })
+
+  it('keeps selection drafts separate, searches ranges and disambiguates the same guild ID in two regions', async () => {
+    const api = { get: async () => ({ rows: [1, 2, 3].map(id => ({
+      id, minSid: id * 100, maxSid: id * 100 + 99,
+      alliances: [{ unionId: '9', name: '妖盟' + id, totalPower: String(id * 1000), allianceTag: id < 3 ? { name: '联盟' + id } : null }],
+    })) }) }
+    const host = detailHost('guild-detail/index', { '../../services/api': api })
+    host.data.premiumAccess = true
+    await host.openComparison()
+    host.toggleComparisonAllianceFilter()
+    host.onComparisonInput({ detail: { value: '150' } })
+    expect(host.data.comparisonAllianceOptions.map((o: any) => o.name)).toEqual(['联盟1'])
+    const key = host.data.comparisonAllianceOptions[0].key
+    host.selectComparisonAlliance(tap({ alliance: key }))
+    host.toggleComparisonAllianceFilter()
+    expect(host.data.comparisonAlliances).toEqual([])
+    host.toggleComparisonAllianceFilter()
+    host.selectComparisonAlliance(tap({ alliance: key }))
+    host.selectComparisonAlliance(tap({ alliance: 'none' }))
+    host.confirmComparisonAlliances()
+    expect(host.data.comparisonVisible.map((row: any) => row.key)).toEqual(['3:9', '1:9'])
+    host.onComparisonInput({ detail: { value: '妖盟1' } })
+    expect(host.data.comparisonVisible.map((row: any) => row.key)).toEqual(['1:9'])
   })
 })

@@ -3484,5 +3484,169 @@ class JiuyouBusinessSessionRecoveryTests(unittest.TestCase):
         self.assertTrue(collector.capture_collection_summary(capture)['partial'])
 
 
+class JiuyouBlockCollectionTests(unittest.TestCase):
+    """One weekly role reads its whole two-war-zone block (four half zones)."""
+
+    @staticmethod
+    def _collect_block(base_info, responses, *, expected=None, block_collect=True):
+        class FakeWs:
+            async def close(self):
+                return None
+
+        calls = []
+
+        async def fake_reconnect(_args):
+            return FakeWs(), 99, []
+
+        async def fake_base_info(_ws, _player_id, _timeout, _raw_frames):
+            return base_info
+
+        async def fake_group(_ws, _player_id, game_type, group_id, _timeout, _raw_frames):
+            calls.append((game_type, group_id))
+            response = responses.get(group_id, {'ret': 9501, 'groupInfo': []})
+            return {**response, 'groupInfo': list(response.get('groupInfo') or [])}
+
+        original_reconnect = collector.reconnect
+        original_base_info = collector.holy.request_base_info
+        original_group = collector.holy.request_group
+        collector.reconnect = fake_reconnect
+        collector.holy.request_base_info = fake_base_info
+        collector.holy.request_group = fake_group
+        try:
+            args = SimpleNamespace(
+                account_id='fixture-block',
+                timeout=0.1,
+                sleep=0,
+                retry_sleep=0,
+                groups_only=True,
+                skip_group_retry=True,
+                stop_on_request_error=True,
+                block_collect=block_collect,
+                expected_jiuyou_scope=expected,
+            )
+            capture = asyncio.run(collector.collect_live(args, lambda *_: None))
+        finally:
+            collector.reconnect = original_reconnect
+            collector.holy.request_base_info = original_base_info
+            collector.holy.request_group = original_group
+        return capture, calls
+
+    @staticmethod
+    def _block_responses():
+        """Block 1: range 1 has 2 elite + 4 divine groups; ranges 2-4 fewer."""
+        responses = {}
+        totals = {1: 6, 2: 3, 3: 4, 4: 5}
+        for range_index, total in totals.items():
+            for offset in range(1, total + 1):
+                group_id = range_index * 100000 + offset
+                responses[group_id] = {
+                    'ret': 0,
+                    'groupInfo': [
+                        {
+                            'unionId': group_id * 100 + row,
+                            'unionName': f'区块联盟{group_id}-{row}',
+                            'masterName': f'盟主{row}',
+                            'rank': row,
+                        }
+                        for row in range(1, 4)
+                    ],
+                }
+            responses[range_index * 100000 + total + 1] = {'ret': 9501, 'groupInfo': []}
+        return responses
+
+    def test_block_collection_reads_four_half_zones_of_two_zones(self):
+        base_info = {
+            'ret': 0,
+            'gameType': 1,
+            'group': 100001,
+            'gameTypeGroupDataArray': [
+                {'gameType': 1, 'groupIdArray': [100001, 100002]},
+                {'gameType': 2, 'groupIdArray': [100003, 100004, 100005, 100006]},
+            ],
+        }
+        month, _week = collector.event_schedule()
+        # The role's own target is zone 1 upper; the requested slot is its
+        # sibling half zone 2 lower, which belongs to the same block.
+        capture, calls = self._collect_block(
+            base_info,
+            self._block_responses(),
+            expected=(month, 2, 'lower'),
+        )
+        scopes = set()
+        game_types = {}
+        for group in capture['groups']:
+            location = collector.classify_group_id(group['groupId'], group['gameType'])
+            scopes.add((location['zone'], location['half']))
+            game_types[group['groupId']] = group['gameType']
+        self.assertEqual(scopes, {(1, 'upper'), (1, 'lower'), (2, 'upper'), (2, 'lower')})
+        self.assertEqual(len(capture['groups']), 6 + 3 + 4 + 5)
+        expected_types = {
+            100001: 1, 100002: 1, 100003: 2, 100004: 2, 100005: 2, 100006: 2,
+            # range 2 (3 groups) and range 3 (4 groups) have no elite groups
+            200001: 2, 200002: 2, 200003: 2,
+            300001: 2, 300002: 2, 300003: 2, 300004: 2,
+            # range 4 (5 groups) has one elite group then four divine groups
+            400001: 1, 400002: 2, 400003: 2, 400004: 2, 400005: 2,
+        }
+        self.assertEqual(game_types, expected_types)
+        requested_ids = [group_id for _game_type, group_id in calls]
+        self.assertTrue(all(100000 <= group_id < 500000 for group_id in requested_ids))
+        first_offset_per_range = {}
+        for group_id in requested_ids:
+            range_index = group_id // 100000
+            first_offset_per_range.setdefault(range_index, []).append(group_id % 100000)
+        # Each range stops immediately after the first ret=9501 offset.
+        self.assertEqual(first_offset_per_range, {
+            1: list(range(1, 8)),
+            2: list(range(1, 5)),
+            3: list(range(1, 6)),
+            4: list(range(1, 7)),
+        })
+
+    def test_block_collection_rejects_scope_from_another_block(self):
+        base_info = {
+            'ret': 0,
+            'gameType': 1,
+            'group': 100001,
+            'gameTypeGroupDataArray': [{'gameType': 1, 'groupIdArray': [100001]}],
+        }
+        month, _week = collector.event_schedule()
+        with self.assertRaisesRegex(RuntimeError, 'scope changed'):
+            self._collect_block(
+                base_info,
+                {100001: {'ret': 0, 'groupInfo': []}},
+                expected=(month, 3, 'upper'),
+            )
+
+    def test_block_helpers_map_ranges_zones_and_inferred_game_types(self):
+        self.assertEqual(collector.block_index_for_range(1), 1)
+        self.assertEqual(collector.block_index_for_range(17), 5)
+        self.assertEqual(collector.block_ranges(5), [17, 18, 19, 20])
+        self.assertEqual(collector.block_index_for_zone(2), 1)
+        self.assertEqual(collector.block_index_for_zone(3), 2)
+        self.assertTrue(collector.same_weekly_block(1, 2))
+        self.assertFalse(collector.same_weekly_block(2, 3))
+        self.assertEqual(
+            collector.weekly_block_ranges([(1, 1700001), (2, 1700003), (3, 1600001)]),
+            [17, 18, 19, 20],
+        )
+        # Observed structures: last four offsets are 神威 (gameType 2).
+        self.assertEqual(collector.infer_weekly_game_type(100001, 11), 1)
+        self.assertEqual(collector.infer_weekly_game_type(100007, 11), 1)
+        self.assertEqual(collector.infer_weekly_game_type(100008, 11), 2)
+        self.assertEqual(collector.infer_weekly_game_type(1600008, 12), 1)
+        self.assertEqual(collector.infer_weekly_game_type(1600009, 12), 2)
+        self.assertEqual(collector.infer_weekly_game_type(1700001, 6), 1)
+        self.assertEqual(collector.infer_weekly_game_type(1700002, 6), 1)
+        self.assertEqual(collector.infer_weekly_game_type(1700003, 6), 2)
+        self.assertEqual(collector.infer_weekly_game_type(2200001, 3), 2)
+        self.assertEqual(collector.infer_weekly_game_type(2500001, 4), 2)
+        self.assertEqual(collector.infer_weekly_game_type(2900001, 5), 1)
+        self.assertEqual(collector.infer_weekly_game_type(2900002, 5), 2)
+        # A role's own range keeps the exact 209501 type for every target.
+        self.assertEqual(collector.infer_weekly_game_type(100002, 6, {100002: 1}), 1)
+        self.assertEqual(collector.infer_weekly_game_type(100006, 6, {100006: 2}), 2)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1,3 +1,4 @@
+<page-meta page-style="{{memberTarget ? 'overflow:hidden;' : ''}}" />
 <view class="page theme-{{theme}} rankings-page">
   <view class="page-header page-header--with-share">
     <view class="page-header__copy"><view class="title">排行榜</view></view>
@@ -106,21 +107,22 @@
       <button class="button-secondary" bindtap="retry">刷新内容</button>
     </view>
     <view wx:elif="{{rows.length}}">
-      <view wx:for="{{rows}}" wx:key="rowKey" data-row="{{item}}" class="ranking-row" bindtap="openDetail">
+      <view wx:for="{{rows}}" wx:key="rowKey" data-row="{{item}}" class="ranking-row {{item.showGrowthPaired || item.showGrowthScalar ? 'ranking-row--growth' : ''}}" bindtap="openDetail">
         <view class="ranking-row__rank {{item.rankClass}}">{{item.rankLabel}}</view>
         <view class="ranking-row__content">
           <view class="ranking-row__name-line"><text class="ranking-row__name {{item.nameClass}}">{{item.displayName}}</text><text wx:if="{{item.hasTag}}" class="ranking-row__tag" style="{{item.tagStyle}}">{{item.tagName}}</text></view>
           <view class="muted">{{item.subline}}</view>
         </view>
-        <view wx:if="{{item.showGrowthPaired}}" class="ranking-row__value ranking-metrics">
-          <text class="ranking-metric-primary">{{item.primaryMetric}}</text>
-          <text class="metric-buff">{{item.growthFirstLabel}} {{item.growthFirstText}}</text>
-          <text class="metric-reduction">{{item.growthSecondLabel}} {{item.growthSecondText}}</text>
-        </view>
-        <view wx:elif="{{item.showGrowthScalar}}" class="ranking-row__value ranking-level">
-          <text class="ranking-metric-primary">{{item.primaryMetric}}</text>
-          <text>{{item.growthScalarLabel}}</text>
-        </view>
+        <block wx:if="{{item.showGrowthPaired || item.showGrowthScalar}}">
+          <view class="ranking-growth-main">
+            <text class="ranking-growth-total">{{item.primaryMetric}}</text>
+            <text>{{item.showGrowthPaired ? item.growthPeriodLabel : item.growthScalarLabel}}</text>
+          </view>
+          <view wx:if="{{item.showGrowthPaired}}" class="ranking-growth-pair">
+            <view class="metric-buff"><text>{{item.firstLabel}}</text><text>{{item.growthFirstText}}</text></view>
+            <view class="metric-reduction"><text>{{item.secondLabel}}</text><text>{{item.growthSecondText}}</text></view>
+          </view>
+        </block>
         <view wx:elif="{{item.showAvgBonus}}" class="ranking-row__value ranking-metrics">
           <text class="ranking-metric-primary">{{item.primaryMetric}}</text>
           <text class="metric-buff">{{item.firstLabel}} {{item.firstText}}</text>
@@ -149,4 +151,5 @@
     <view wx:else class="empty">暂无排行榜数据</view>
   </view>
 </view>
+<member-dialog wx:if="{{memberTarget}}" target="{{memberTarget}}" bind:close="closeMember" />
 <points-notice id="points-notice" />

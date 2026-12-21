@@ -20,4 +20,14 @@ describe('explicit Jiuyou scope plans', () => {
     }
     expect(buildJiuyouScopeRunPlan({ '1:lower': 'b' }, options, true).accounts[0].status).toBe('skipped')
   })
+  it('accepts one role account for a complete two-warzone block and rejects invalid block plans', () => {
+    const blockPlan = buildJiuyouScopeRunPlan({ '1:upper': 'a' }, options, true, 'block')
+    expect(blockPlan.accounts).toHaveLength(1)
+    expect(blockPlan.accounts[0]).toMatchObject({ scopeKey: '1:upper', accountId: 'a' })
+    expect(() => buildJiuyouScopeRunPlan({
+      '1:upper': 'a', '1:lower': 'b', '2:upper': 'c', '2:lower': 'd',
+    }, options, false, 'block')).toThrow('只需选择一个角色账号')
+    expect(() => buildJiuyouScopeRunPlan({ '1:final': 'a' }, options, false, 'block')).toThrow('仅支持周赛上下半区')
+    expect(() => buildJiuyouScopeRunPlan({ '1:upper': '' }, options, false, 'block')).toThrow('必须选择角色账号')
+  })
 })

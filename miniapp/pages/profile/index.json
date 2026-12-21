@@ -2,6 +2,7 @@
   "navigationBarTitleText": "我的",
   "enablePullDownRefresh": true,
   "usingComponents": {
+    "community-dialog": "/components/community-dialog/index",
     "membership-dialog": "/components/membership-dialog/membership-dialog"
   }
 }

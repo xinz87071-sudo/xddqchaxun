@@ -1,4 +1,6 @@
-<button class="share-entry" open-type="share" hover-class="share-entry--pressed" aria-label="分享">
-  <text class="share-entry__icon">↗</text>
-  <text class="share-entry__label">分享</text>
+<button class="header-action" open-type="share" hover-class="header-action--pressed" hover-stay-time="100" aria-label="分享">
+  <view class="header-action__face">
+    <image class="header-action__icon" src="/assets/share-forward.png" mode="aspectFit" aria-hidden="true" />
+    <text>分享</text>
+  </view>
 </button>

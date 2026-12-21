@@ -91,9 +91,9 @@ describe('admin cross-region options', () => {
     expect(sampleRegion).toMatchObject({ bid: 3120481, eid: 3120512, name: '云幻1-雨露12' })
     expect(buildAdminCrossRegionOptions([sampleRegion!], reference)[0]).toMatchObject({
       id: 911,
-      mountainRange: '1026-1027',
-      mountainMinSid: 1026,
-      mountainMaxSid: 1027,
+      mountainRange: '1025-1026',
+      mountainMinSid: 1025,
+      mountainMaxSid: 1026,
     })
 
     const staleNameAndBounds = {
@@ -103,9 +103,9 @@ describe('admin cross-region options', () => {
       max_sid: 1019,
     }
     expect(buildAdminCrossRegionOptions([staleNameAndBounds], reference)[0]).toMatchObject({
-      mountainRange: '1026-1027',
-      mountainMinSid: 1026,
-      mountainMaxSid: 1027,
+      mountainRange: '1025-1026',
+      mountainMinSid: 1025,
+      mountainMaxSid: 1026,
     })
     // Without an explicit maintained reference, keep legacy fixture/caller behavior.
     expect(buildAdminCrossRegionOptions([staleNameAndBounds])[0]).toMatchObject({
@@ -115,7 +115,7 @@ describe('admin cross-region options', () => {
     })
   })
 
-  it('does not invent ordinary mountain ranges for unknown or special-only physical windows', () => {
+  it('uses the two workbook groups across the former linked slice and skips unknown windows', () => {
     const reference = JSON.parse(fs.readFileSync(
       fileURLToPath(new URL('../../samples/mountains.json', import.meta.url)),
       'utf8',
@@ -127,6 +127,6 @@ describe('admin cross-region options', () => {
     ], reference)
 
     expect(options.map((option) => [option.mountainRange, option.mountainMinSid, option.mountainMaxSid]))
-      .toEqual([['', null, null], ['', null, null]])
+      .toEqual([['1043-1044', 1043, 1044], ['', null, null]])
   })
 })

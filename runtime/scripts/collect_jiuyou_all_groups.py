@@ -31,6 +31,9 @@ from login_diagnostics import sanitize_diagnostics
 JOBS_DIR = collector.JOBS_DIR
 MAX_CONCURRENCY = 16
 PERIOD_CHECK_INTERVAL_SECONDS = 0.5
+# Each weekly role reads its whole two-war-zone block (four half zones) in one
+# capture; the scheduler then records every half zone it actually covered.
+BLOCK_COLLECT_ENABLED = True
 NETWORK_SESSION_FAILURES = frozenset({
     'network_error',
     'game_session_error',
@@ -192,7 +195,6 @@ def read_plan(plan_path: pathlib.Path, job_id: str) -> list[dict[str, Any]]:
     login_mode = root.get('loginMode', 'refresh_credentials')
     if login_mode not in ('refresh_credentials', 'existing_json'):
         raise ValueError('Invalid Jiuyou login mode')
-
     allowed_fields = {'accountId', 'label', 'index', 'status', 'reasonCode', 'message', 'scopeKey'}
     scope_mode = any(isinstance(row, dict) and 'scopeKey' in row for row in root['accounts'])
     if scope_mode and len(root['accounts']) > 297:
@@ -488,6 +490,7 @@ async def run_batch(
                 args.no_probe = True
             args.existing_login_json_only = account.get('loginMode', 'refresh_credentials') == 'existing_json'
             args.groups_only = False
+            args.block_collect = BLOCK_COLLECT_ENABLED
             args.skip_group_retry = True
             args.stop_on_request_error = True
             args.async_login_refresh = True
@@ -593,10 +596,6 @@ async def run_batch(
             capture = outcome.get('capture')
             if not isinstance(capture, dict):
                 raise RuntimeError('Invalid Jiuyou capture response')
-            if account.get('scopeKey'):
-                actual_key = f"{capture.get('zone')}:{capture.get('half')}"
-                if actual_key != account['scopeKey']:
-                    raise ScopeMismatchError()
             actual_period = _capture_period(capture)
             stated_period = (str(capture.get('eventMonth') or ''), int(capture.get('weekIndex') or 0))
             # Validate the capture's own period.  The scheduler separately
@@ -626,24 +625,49 @@ async def run_batch(
                     cross_account_duplicates += 1
                 unique_for_account.append(group)
 
+            captured_scopes = _merge_captured_scopes(
+                scope
+                for _month, _week, game_type, group_id in account_group_keys
+                if (scope := _scope_for_group(game_type, group_id)) is not None
+            )
+            if account.get('scopeKey'):
+                actual_key = f"{capture.get('zone')}:{capture.get('half')}"
+                if actual_key != account['scopeKey']:
+                    # Block collection captures every half zone of the role's
+                    # two-war-zone block; the configured slot is covered when
+                    # any validated group belongs to that requested scope.
+                    expected_zone = collector.clean_int(account['scopeKey'].split(':', 1)[0])
+                    expected_half = account['scopeKey'].split(':', 1)[-1]
+                    if not any(
+                        scope['zone'] == expected_zone and scope['half'] == expected_half
+                        for scope in captured_scopes
+                    ):
+                        raise ScopeMismatchError()
+
             # Count duplicates, but do not discard their evidence. A later
             # account can fill a missing power/rank value from an earlier one.
             # The ordinary collector preserves review/publication/factions and
             # non-empty power values, and settles only authoritative results.
             capture_for_append = dict(capture)
             capture_for_append['groups'] = unique_for_account
-            export_metadata = (collector.write_local_capture_package(capture_for_append)
-                               if export_packages else {})
+            if export_packages:
+                # A block capture contains up to four half zones, while the
+                # downloadable local import package is strictly single-scope.
+                # Export the primary scope's groups; every group is still saved.
+                export_capture = capture_for_append
+                primary_groups = [
+                    group for group in unique_for_account
+                    if collector._capture_group_scope_matches(capture_for_append, group)
+                ]
+                if primary_groups and len(primary_groups) < len(unique_for_account):
+                    export_capture = {**capture_for_append, 'groups': primary_groups}
+                export_metadata = collector.write_local_capture_package(export_capture)
+            else:
+                export_metadata = {}
             _created, _duplicate_id, append_summary = collector.save_capture(
                 capture_for_append, detailed=True,
             )
             collection_summary = collector.capture_collection_summary(capture_for_append)
-
-            captured_scopes = _merge_captured_scopes(
-                scope
-                for _month, _week, game_type, group_id in account_group_keys
-                if (scope := _scope_for_group(game_type, group_id)) is not None
-            )
 
             seen_batch_keys.update(account_group_keys)
             job['groupCount'] = len(seen_batch_keys)

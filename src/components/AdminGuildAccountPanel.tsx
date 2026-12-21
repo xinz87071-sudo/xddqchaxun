@@ -615,7 +615,6 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     try {
       await jiuyouGroupJobs.start(account, {
         busy: operations.isBusy(account.id) || jsonRefresh.isBusy(account.id),
-        confirmStart: message => window.confirm(message),
         onConfirmed: () => operations.clearNotice(account.id),
       })
     } catch (reason) {

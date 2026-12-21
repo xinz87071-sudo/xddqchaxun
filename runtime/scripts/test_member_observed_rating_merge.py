@@ -20,6 +20,14 @@ from rating_merge_epochs import record_cross_region_observation
 
 
 class MemberObservedRatingMergeTests(unittest.TestCase):
+    def test_sparse_groups_never_imply_missing_servers_or_special_merge_slots(self):
+        catalog = json.loads((Path(__file__).resolve().parents[2] / 'samples/mountains.json').read_text(encoding='utf8'))
+        grids = observations._mountain_grids(catalog['mountains'])
+        for server in [3121079, 3121130, 3199998, 3199999]:
+            self.assertFalse(any(row['bid'] <= server <= row['eid'] for row in grids))
+        for server, sid in [(3121078, 1054), (3121080, 1054), (3121131, 1057), (3121228, 1062)]:
+            self.assertEqual([row['sid'] for row in grids if row['bid'] <= server <= row['eid']], [sid])
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.db = Path(self.temp.name) / 'history.sqlite3'

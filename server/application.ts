@@ -3321,6 +3321,7 @@ async function startJiuyouCaptureJob(accountId: string) {
     accountId,
     '--job-id',
     jobId,
+    '--block-collect',
   ], {
     cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
     detached: false,
@@ -5951,8 +5952,9 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
           if (req.method === 'POST' && pathname === '/local-admin/jiuyou/schedule/runs') {
             const input = await readRequestJson(req) as Record<string, unknown> | null
             if (!input || typeof input !== 'object' || Array.isArray(input)
-              || Object.keys(input).some(key => !['primaryAccounts', 'refreshLogin'].includes(key))
-              || ('refreshLogin' in input && typeof input.refreshLogin !== 'boolean')) {
+              || Object.keys(input).some(key => !['primaryAccounts', 'refreshLogin', 'mode'].includes(key))
+              || ('refreshLogin' in input && typeof input.refreshLogin !== 'boolean')
+              || ('mode' in input && input.mode !== 'scopes' && input.mode !== 'block')) {
               return sendJson(res, 400, { ok: false, message: '启动参数无效' })
             }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups, browserAdmin)) return
@@ -5965,7 +5967,8 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               ])
               const options = refreshLogin ? buildJiuyouPoolAccountOptions(privateRows, runtimeAccounts, regions)
                 : await buildJiuyouExistingJsonPoolOptions(runtimeAccounts, regions, LOCAL_SECRETS_ROOT)
-              const plan = buildJiuyouScopeRunPlan(input.primaryAccounts, options, refreshLogin)
+              const mode = input.mode === 'block' ? 'block' : 'scopes'
+              const plan = buildJiuyouScopeRunPlan(input.primaryAccounts, options, refreshLogin, mode)
               if (!plan.accounts.some(row => row.status === 'queued')) throw new Error('所选账号均不可用，请先刷新 JSON')
               const jobId = await startJiuyouAllGroupsJob(plan, { concurrency: 16, intervalSeconds: 0, exportPackages: isLocalJiuyouExportRequest(req) })
               auditRequest(req, 'admin_jiuyou_scope_run_started', true, { jobId, scopeCount: plan.accounts.length }, authUser)
@@ -5973,7 +5976,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             } catch (error) {
               const message = error instanceof Error ? error.message : ''
               const busy = /正在执行|正在启动|稍后重试|完成后再采集/.test(message)
-              const invalid = /请选择|请配置|范围或账号|只能选择|所选账号/.test(message)
+              const invalid = /请选择|请配置|范围或账号|只能选择|所选账号|区块采集/.test(message)
               auditRequest(req, 'admin_jiuyou_scope_run_started', false, { reason: busy ? 'busy' : invalid ? 'invalid_input' : 'unavailable' }, authUser)
               return sendJson(res, busy ? 409 : invalid ? 400 : 503, { ok: false,
                 error: busy ? 'collection_busy' : invalid ? 'invalid_scope_plan' : 'jiuyou_batch_unavailable',

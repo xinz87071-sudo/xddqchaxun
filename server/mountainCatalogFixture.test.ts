@@ -4,9 +4,24 @@ import { describe, expect, it } from 'vitest'
 import { buildMountainCatalog } from '../src/localData/ownedCrossRegions.ts'
 import type { ReferenceUnionIndex } from '../src/localData/types.ts'
 
-const fixturePath = path.resolve(process.cwd(), 'samples', 'mountains.json')
+const fixturePath = path.resolve(process.cwd(), 'samples', 'mountains.legacy-1055.json')
 
 describe('maintained mountain catalog fixture', () => {
+  it('defaults to the 1064 workbook groups with separate server labels and two unnumbered listings', () => {
+    const reference = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'samples', 'mountains.json'), 'utf8')) as ReferenceUnionIndex
+    const mountains = reference.mountains!
+    expect(reference).toMatchObject({ mountainCount: 1064, mountainMaxSid: 1064 })
+    expect(mountains.map(row => row.sid)).toEqual(Array.from({ length: 1064 }, (_, i) => i + 1))
+    expect(mountains.reduce((sum, row) => sum + Number(row.serverCount), 0)).toBe(21228)
+    expect(buildMountainCatalog([], reference)).toMatchObject({ minSid: 1, maxSid: 1064 })
+    expect(mountains[1018]).toMatchObject({ name: '陈伯山', bid: 3120361, eid: 3120380 })
+    expect(mountains[1043]).toMatchObject({ name: '陈伯', bid: 3120861, eid: 3120880 })
+    expect(mountains[1053]).toMatchObject({ name: '拂云山', missingServerIds: [3121079] })
+    expect(mountains[1056]).toMatchObject({ name: '区服3121121', missingServerIds: [3121130] })
+    expect(mountains.slice(-2).map(row => [row.name, row.bid, row.unnumbered]))
+      .toEqual([['大千服', 3199998, true], ['大千', 3199999, true]])
+  })
+
   it('contains the reconciled 1055-row mountain sequence', () => {
     const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8')) as ReferenceUnionIndex & {
       mountains?: Array<{ sid?: number; name?: string; bid?: number; eid?: number }>

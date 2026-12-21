@@ -56,6 +56,7 @@ Page({
     message: '',
     theme: 'light',
     membershipOpen: false,
+    communityOpen: false,
     historyOpen: false, historyLoading: false, historyRows: [], historyCursor: null, historyError: '', historyAlliance: '',
     passwordOpen: false, passwordBusy: false, passwordError: '', passwordMessage: '',
     currentPassword: '', newPassword: '', confirmPassword: '',
@@ -81,7 +82,10 @@ Page({
     }
   },
 
-  onHide() { this.resetAccountTools() },
+  onHide() {
+    if (this.data.communityOpen) this.closeCommunity()
+    this.resetAccountTools()
+  },
   onUnload() {
     this._disposed = true
     this._cancelPointsAd?.()
@@ -381,5 +385,13 @@ Page({
 
   closeMembership() {
     this.setData({ membershipOpen: false })
+  },
+
+  openCommunity() {
+    this.setData({ communityOpen: true })
+  },
+
+  closeCommunity() {
+    this.setData({ communityOpen: false })
   },
 })

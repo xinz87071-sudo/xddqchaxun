@@ -33,12 +33,43 @@ beforeEach(async () => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove() })
 const button = (text: string) => [...host.querySelectorAll('button')].find(node => node.textContent === text)
 
+function viewWithBlocks(blockStarts: number[]): JiuyouScheduleView {
+  const next = structuredClone(view)
+  next.config.primaryAccounts = {}
+  next.scopes = []
+  next.accounts = []
+  for (const startZone of blockStarts) {
+    for (const zone of [startZone, startZone + 1]) {
+      for (const half of ['upper', 'lower'] as const) {
+        const accountId = `role-${zone}-${half}`
+        const scopeKey = `${zone}:${half}`
+        next.config.primaryAccounts[scopeKey] = accountId
+        next.scopes.push(scopeKey)
+        next.accounts.push({ accountId, label: `角色 ${accountId}`, mountainName: `山头${zone}`,
+          maskedAccount: `**${zone}`, scopeKey: null, status: 'ready', disabled: false,
+          primaryScopes: [scopeKey], hasLoginMaterial: true, serverId: 310000 + zone * 10 + (half === 'upper' ? 1 : 2) })
+      }
+    }
+  }
+  return next
+}
+
+async function loadBlockSchedule(blockStarts: number[] = [1]) {
+  vi.mocked(fetchJiuyouSchedule).mockResolvedValue(viewWithBlocks(blockStarts))
+  await act(async () => { root.unmount(); root = createRoot(host); root.render(<AdminJiuyouSchedulePanel />) })
+}
+
 it('immediately starts configured groups without saving or enabling the schedule', async () => {
   expect(button('立即启动全部')).toBeDefined()
   await act(async () => button('立即启动全部')!.click())
-  expect(startJiuyouScopeRun).toHaveBeenCalledWith({ '1:upper': 'a' }, false)
+  expect(startJiuyouScopeRun).toHaveBeenCalledWith({ '1:upper': 'a' }, false, 'scopes')
   expect(updateJiuyouSchedule).not.toHaveBeenCalled()
   expect(host.textContent).toContain('定时未启用')
+})
+it('starts a whole two-war-zone block from a single configured role', async () => {
+  await act(async () => [...host.querySelectorAll<HTMLButtonElement>('.jiuyou-task-card button')].find(node => node.textContent === '采集区块')!.click())
+  expect(startJiuyouScopeRun).toHaveBeenCalledWith({ '1:upper': 'a' }, false, 'block')
+  expect(host.textContent).toContain('第 1–2 战区区块已启动')
 })
 it('refreshes one account and keeps unsaved added groups', async () => {
   expect(button('添加分组')).toBeDefined()
@@ -65,23 +96,20 @@ it('keeps the refresh alive until delayed account metadata arrives', async () =>
 it('keeps another account available and polls both independently running jobs', async () => {
   vi.useFakeTimers()
   try {
-    const two = structuredClone(view)
-    two.config.primaryAccounts['2:upper'] = 'b'
-    two.scopes.push('2:upper')
-    two.accounts.push({ ...two.accounts[0], accountId: 'b', label: '第二账号', primaryScopes: ['2:upper'] })
-    vi.mocked(fetchJiuyouSchedule).mockResolvedValue(two)
-    vi.mocked(startJiuyouScopeRun).mockImplementation(async assignments => ({ jobId: Object.values(assignments).includes('b') ? 'job-b' : 'job-a' }))
+    await loadBlockSchedule([1, 3])
+    vi.mocked(startJiuyouScopeRun).mockImplementation(async assignments => ({ jobId: Object.keys(assignments).some(key => key.startsWith('3:')) ? 'job-b' : 'job-a' }))
     vi.mocked(fetchJiuyouCaptureJob).mockImplementation(async id => ({ id, type: 'jiuyou-all-group-capture',
       status: 'running', createdAt: '', finishedAt: null, message: '运行中', progress: 30 }))
-    await act(async () => { root.unmount(); root = createRoot(host); root.render(<AdminJiuyouSchedulePanel />) })
     const cards = () => [...host.querySelectorAll<HTMLElement>('.jiuyou-task-card')]
     const cardButton = (index: number, label: string) => [...cards()[index].querySelectorAll('button')].find(node => node.textContent === label)!
-    expect(cards()).toHaveLength(2)
-    await act(async () => cardButton(0, '启动本组').click())
-    expect(cardButton(1, '启动本组').disabled).toBe(false)
+    expect(cards()).toHaveLength(8)
+    await act(async () => cardButton(0, '采集区块').click())
+    expect(startJiuyouScopeRun).toHaveBeenLastCalledWith({ '1:upper': 'role-1-upper' }, false, 'block')
+    expect(cardButton(4, '采集区块').disabled).toBe(false)
     expect(cardButton(1, '刷新 JSON').disabled).toBe(false)
+    expect(cardButton(4, '刷新 JSON').disabled).toBe(false)
     expect(cardButton(0, '刷新 JSON').disabled).toBe(true)
-    await act(async () => cardButton(1, '启动本组').click())
+    await act(async () => cardButton(4, '采集区块').click())
     vi.mocked(fetchJiuyouCaptureJob).mockClear()
     await act(async () => { await vi.advanceTimersByTimeAsync(2100) })
     expect(fetchJiuyouCaptureJob).toHaveBeenCalledWith('job-a')
@@ -129,8 +157,8 @@ it.each([{ id: 'other' }, { accountId: 'b' }, { server: { serverId: 310002 } }])
 })
 
 it('does not move a completed group result to another role when editing the same scope', async () => {
-  await twoRoles()
-  await act(async () => button('启动本组')!.click())
+  await loadBlockSchedule()
+  await act(async () => [...host.querySelectorAll<HTMLButtonElement>('.jiuyou-task-card button')].find(node => node.textContent === '采集区块')!.click())
   expect(taskRow(0).querySelector('.jiuyou-task-card__status')?.textContent).toBe('已完成')
   const select = taskRow(0).querySelector<HTMLSelectElement>('.jiuyou-schedule-row__account select')!
   await act(async () => { select.value = 'b'; select.dispatchEvent(new Event('change', { bubbles: true })) })
@@ -142,15 +170,14 @@ it('does not attach an earlier role’s task, summary or download after a same-s
     message: '任务结束', progress: 100, accounts: [{ index: 1, label: '山头', scopeKey: '1:upper', status: 'success',
       progress: 100, exportRelativePath: '2026-10/week1/fixture.json' }] } as const
   vi.mocked(fetchJiuyouCaptureJob).mockResolvedValue({ ...result, accounts: [...result.accounts] })
-  const initial = structuredClone(view)
-  initial.accounts[0].serverId = 310001
+  const initial = viewWithBlocks([1])
   initial.accounts[0].roleRevision = 'role-1'
   vi.mocked(fetchJiuyouSchedule).mockResolvedValue(initial)
   await act(async () => { root.unmount(); root = createRoot(host); root.render(<AdminJiuyouSchedulePanel />) })
-  await act(async () => button('启动本组')!.click())
+  await act(async () => [...host.querySelectorAll<HTMLButtonElement>('.jiuyou-task-card button')].find(node => node.textContent === '采集区块')!.click())
   expect(taskRow(0).querySelector('a')).not.toBeNull()
   vi.mocked(fetchJiuyouSchedule).mockResolvedValue({ ...initial, accounts: [{ ...initial.accounts[0], roleRevision: 'role-2' }] })
-  vi.mocked(fetchCollectionJob).mockResolvedValueOnce({ id: 'refresh-fixture', status: 'success', accountId: 'a',
+  vi.mocked(fetchCollectionJob).mockResolvedValueOnce({ id: 'refresh-fixture', status: 'success', accountId: initial.accounts[0].accountId,
     loginProvider: 'legacy' } as Awaited<ReturnType<typeof fetchCollectionJob>>)
   await act(async () => button('刷新 JSON')!.click())
   expect(taskRow(0).querySelector('a')).toBeNull()
@@ -172,7 +199,7 @@ it('does not assign a different capture response or expose its download link', a
   vi.mocked(fetchJiuyouCaptureJob).mockResolvedValueOnce({ id: 'wrong', type: 'jiuyou-all-group-capture',
     status: 'success', createdAt: '', finishedAt: '', message: '其他任务的消息', progress: 100,
     accounts: [{ index: 1, label: '不应出现', scopeKey: '1:upper', status: 'success', exportRelativePath: '2026-10/week1/fixture.json' }] })
-  await act(async () => button('启动本组')!.click())
+  await act(async () => button('立即启动全部')!.click())
   expect(host.textContent).toContain('采集任务编号不匹配')
   expect(host.textContent).not.toMatch(/其他任务的消息|不应出现|已完成任务/)
   expect(taskRow(0).querySelector('a')).toBeNull()

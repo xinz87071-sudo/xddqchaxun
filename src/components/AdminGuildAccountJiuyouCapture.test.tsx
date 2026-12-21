@@ -80,7 +80,6 @@ describe('current-JSON Jiuyou group capture on cross-account cards', () => {
     expect(complete).not.toContain('部分数据未齐')
   })
   it('fails closed when eligibility is missing or false, and when another account job is busy', async () => {
-    const confirmStart = vi.fn((_message: string) => true)
     const startRequest = vi.fn(async () => ({ ok: true as const, jobId: 'should-not-start', status: 'queued' as const }))
 
     for (const eligibleAccount of [
@@ -93,7 +92,6 @@ describe('current-JSON Jiuyou group capture on cross-account cards', () => {
       expect(renderToStaticMarkup(control)).toContain('disabled=""')
       await expect(requestCurrentJsonJiuyouGroupCapture(eligibleAccount, {
         busy: false,
-        confirmStart,
         startRequest,
       })).resolves.toBeNull()
     }
@@ -102,15 +100,12 @@ describe('current-JSON Jiuyou group capture on cross-account cards', () => {
     expect(findCaptureButton(busyControl)?.props.disabled).toBe(true)
     await expect(requestCurrentJsonJiuyouGroupCapture(account, {
       busy: true,
-      confirmStart,
       startRequest,
     })).resolves.toBeNull()
-    expect(confirmStart).not.toHaveBeenCalled()
     expect(startRequest).not.toHaveBeenCalled()
   })
 
-  it('executes card click through confirmation and starts only the clicked account ID', async () => {
-    const confirmStart = vi.fn((_message: string) => true)
+  it('starts the clicked account immediately without a confirmation dialog', async () => {
     const startRequest = vi.fn(async (_accountId: string) => ({
       ok: true as const,
       jobId: 'jiuyou-job-current-account',
@@ -120,7 +115,6 @@ describe('current-JSON Jiuyou group capture on cross-account cards', () => {
     const onStart = async (clickedAccount: SafeCrossAccount) => {
       await requestCurrentJsonJiuyouGroupCapture(clickedAccount, {
         busy: false,
-        confirmStart,
         startRequest,
         onConfirmed,
       })
@@ -131,26 +125,15 @@ describe('current-JSON Jiuyou group capture on cross-account cards', () => {
     expect(button?.props.disabled).toBe(false)
     await button?.props.onClick?.()
 
-    expect(confirmStart).toHaveBeenCalledTimes(1)
-    expect(confirmStart.mock.calls[0]?.[0]).toContain('跨服甲')
-    expect(confirmStart.mock.calls[0]?.[0]).toContain('当前已有 JSON')
-    expect(confirmStart.mock.calls[0]?.[0]).toContain('积分排名与妖盟战力')
-    expect(confirmStart.mock.calls[0]?.[0]).toContain('不自动发布')
-    expect(confirmStart.mock.calls[0]?.[0]).not.toContain('不采战力')
-    expect(confirmStart.mock.calls[0]?.[0]).toContain('会话失效时仅重新登录一次')
-    expect(confirmStart.mock.calls[0]?.[0]).toContain('渠道要求验证码时自动处理；验证码处理失败、超时或取消即停止')
-    expect(confirmStart.mock.calls[0]?.[0]).not.toContain('不回退密码')
     expect(startRequest).toHaveBeenCalledExactlyOnceWith('cross/account-a')
     expect(onConfirmed).toHaveBeenCalledOnce()
 
-    confirmStart.mockReturnValue(false)
     startRequest.mockClear()
     await requestCurrentJsonJiuyouGroupCapture(account, {
       busy: false,
-      confirmStart,
       startRequest,
     })
-    expect(startRequest).not.toHaveBeenCalled()
+    expect(startRequest).toHaveBeenCalledExactlyOnceWith('cross/account-a')
   })
 
   it('independently polls queued and running Jiuyou status, then displays this account group count', async () => {

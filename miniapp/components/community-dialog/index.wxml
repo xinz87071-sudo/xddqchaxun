@@ -1,0 +1,21 @@
+<page-container show="{{visible}}" duration="{{150}}" position="bottom" overlay="{{false}}" custom-style="background:transparent;" bind:afterleave="afterClose">
+  <view class="community-overlay" catchtouchmove="noop">
+    <view class="community-backdrop" bindtap="close"></view>
+    <view class="community-card {{enlarged ? 'community-card--large' : ''}}" aria-role="dialog" aria-label="微信交流群">
+      <view class="community-title">微信交流群</view>
+      <button class="community-close" bindtap="close" aria-label="关闭交流群"><text aria-hidden="true">×</text></button>
+      <view class="community-name">战力查询网站（云数推演）</view>
+      <view wx:if="{{expired}}" class="community-status">群二维码已过期，更新后可在这里扫码入群。</view>
+      <view wx:elif="{{failed}}" class="community-status">
+        <view>二维码加载失败</view>
+        <button class="community-retry" bindtap="retry">重新加载</button>
+      </view>
+      <block wx:else>
+        <image class="community-qr" src="/assets/profile/community-wechat.png" mode="aspectFit"
+          show-menu-by-longpress="{{true}}" bindtap="toggleSize" binderror="imageFailed" aria-label="微信群二维码，长按识别或保存" />
+        <view class="community-hint">{{enlarged ? '点击缩小' : '点击放大'}}，长按识别或保存</view>
+        <view class="community-expiry">{{expiryLabel}}</view>
+      </block>
+    </view>
+  </view>
+</page-container>

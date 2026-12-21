@@ -34,6 +34,86 @@ it('starts on 首页 and keeps the redesigned 我的 actions on the last tab onl
   expect(JSON.parse(read('./pages/profile/index.json')).enablePullDownRefresh).toBe(true)
 })
 
+it('opens the bundled group QR from 我的 for visitors and bound users without spending points', async () => {
+  expect(JSON.parse(read('./pages/profile/index.json')).usingComponents['community-dialog']).toBe('/components/community-dialog/index')
+  const view = read('./pages/profile/index.wxml')
+  expect(view).toContain('bindtap="openCommunity"')
+  expect(view).toContain('<community-dialog wx:if="{{communityOpen}}" bind:close="closeCommunity"')
+  const dialog = read('./components/community-dialog/index.wxml')
+  expect(dialog).toContain('src="/assets/profile/community-wechat.png"')
+  expect(dialog).toContain('show-menu-by-longpress="{{true}}"')
+  expect(fs.existsSync(new URL('./assets/profile/community-wechat.png', import.meta.url))).toBe(true)
+  for (const identity of [visitor, bound]) {
+    const { page, api } = profile(identity)
+    await page.load()
+    api.get.mockClear()
+    page.openCommunity()
+    expect(page.data.communityOpen).toBe(true)
+    page.closeCommunity()
+    expect(page.data.communityOpen).toBe(false)
+    page.openCommunity()
+    page.onHide()
+    expect(page.data.communityOpen).toBe(false)
+    expect(api.get).not.toHaveBeenCalled()
+    expect(api.post).not.toHaveBeenCalled()
+  }
+})
+
+function communityDialog() {
+  let spec: Record<string, any> = {}
+  vm.runInNewContext(read('./components/community-dialog/index.js'), {
+    Component: (options: typeof spec) => { spec = options }, Date, setTimeout, clearTimeout,
+  })
+  const dialog = {
+    ...spec.methods, data: spec.data, triggerEvent: vi.fn(),
+    setData: (patch: object) => Object.assign(spec.data, patch),
+    ...spec.lifetimes, ...spec.pageLifetimes,
+  }
+  dialog.attached()
+  return dialog
+}
+
+it('hides even an enlarged group QR at midnight Beijing time and on a later visit', () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-12-23T15:59:59Z'))
+    const dialog = communityDialog()
+    expect(dialog.data).toMatchObject({ expired: false, expiryLabel: '12月24日前有效' })
+    dialog.toggleSize()
+    expect(dialog.data.enlarged).toBe(true)
+    vi.advanceTimersByTime(1000)
+    expect(dialog.data).toMatchObject({ expired: true, enlarged: false })
+    dialog.toggleSize()
+    expect(dialog.data.enlarged).toBe(false)
+    expect(communityDialog().data.expired).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally { vi.useRealTimers() }
+})
+
+it('retries a failed QR, rechecks on resume and cancels expiry timers when dismissed', () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-12-18T00:00:00Z'))
+    const dialog = communityDialog()
+    dialog.imageFailed()
+    expect(dialog.data.failed).toBe(true)
+    dialog.retry()
+    expect(dialog.data.failed).toBe(false)
+    expect(vi.getTimerCount()).toBe(1)
+    dialog.close()
+    expect(dialog.data.visible).toBe(false)
+    dialog.afterClose()
+    expect(dialog.triggerEvent).toHaveBeenCalledWith('close')
+    dialog.detached()
+    expect(vi.getTimerCount()).toBe(0)
+    const resumed = communityDialog()
+    vi.setSystemTime(new Date('2026-12-24T00:00:00Z'))
+    resumed.show()
+    expect(resumed.data.expired).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally { vi.useRealTimers() }
+})
+
 it('shows the account before points finish, handles an old server and retries only the balance', async () => {
   const { page, api, auth } = profile(bound)
   let fail!: (reason: unknown) => void

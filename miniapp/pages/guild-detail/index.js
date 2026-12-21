@@ -6,7 +6,7 @@ const share = require('../../services/share')
 const mobileExport = require('../../services/mobileExport')
 
 const GUILD_HISTORY_RANGES = [7, 15, 30, 60, 90]
-const ALL_COMPARISON_ALLIANCES = 'all'
+const RANK_LIMITS = [0, 5, 10, 20, 30]
 const NO_COMPARISON_ALLIANCE = 'none'
 const COMPARISON_VISIBLE_LIMIT = 120
 const MEMBER_SORT_FIELDS = new Set([
@@ -60,40 +60,37 @@ function allianceTagStyle(tag) {
   return `--tag-color:${color};border-color:${color};background-color:${color}1c;`
 }
 
-function comparisonAllianceLabel(rows, selectedAlliance) {
-  if (selectedAlliance === ALL_COMPARISON_ALLIANCES) return '全部'
-  if (selectedAlliance === NO_COMPARISON_ALLIANCE) return '无联盟'
-  return (rows || []).find((row) => row.allianceKey === selectedAlliance)?.allianceTag?.name || '全部'
+function comparisonAllianceLabel(rows, selected) {
+  if (!selected.length) return '全部'
+  if (selected.length > 1) return '已选 ' + selected.length + ' 项'
+  if (selected[0] === NO_COMPARISON_ALLIANCE) return '无联盟'
+  return rows.find(row => row.allianceKey === selected[0])?.allianceTag?.name || '全部'
 }
 
-function buildComparisonAllianceOptions(rows, selectedAlliance) {
+function buildComparisonAllianceOptions(rows, selected, search) {
   const options = new Map()
-  for (const row of rows || []) {
-    if (!row.allianceTag || row.minSid == null || row.maxSid == null) continue
-    const key = allianceTagKey(row.allianceTag)
-    const current = options.get(key)
-    options.set(key, {
-      key,
-      name: row.allianceTag.name,
-      color: row.allianceTag.color,
-      minSid: Math.min(current?.minSid ?? row.minSid, row.minSid),
-      maxSid: Math.max(current?.maxSid ?? row.maxSid, row.maxSid),
-      count: (current?.count ?? 0) + 1,
-    })
+  const keyword = search.trim().toLowerCase()
+  const sid = /^\d+$/.test(keyword) ? Number(keyword) : null
+  for (const row of rows) {
+    const key = row.allianceKey
+    const entry = options.get(key) || {
+      key, name: row.allianceTag?.name || '无联盟', count: 0, minSid: Infinity, maxSid: 0, matches: false,
+    }
+    entry.count++
+    if (row.minSid > 0 && row.maxSid >= row.minSid) {
+      entry.minSid = Math.min(entry.minSid, row.minSid)
+      entry.maxSid = Math.max(entry.maxSid, row.maxSid)
+      if (sid !== null && sid >= row.minSid && sid <= row.maxSid) entry.matches = true
+    }
+    if (entry.name.toLowerCase().includes(keyword) || String(row.regionName || '').toLowerCase().includes(keyword)) entry.matches = true
+    options.set(key, entry)
   }
-  const sorted = [...options.values()].sort((left, right) => left.minSid - right.minSid || left.name.localeCompare(right.name, 'zh-CN'))
-  const optionCount = sorted.length + 2
-  return {
-    comparisonAllianceOptions: sorted.map((option, index) => ({
-      ...option,
-      tagStyle: allianceTagStyle(option),
-      summary: `${option.minSid}-${option.maxSid}山头 · ${option.count}盟`,
-      optionClass: `comparison-filter-option${selectedAlliance === option.key ? ' comparison-filter-option--active' : ''}${optionCount % 2 === 1 && index === sorted.length - 1 ? ' comparison-filter-option--wide' : ''}`,
-    })),
-    comparisonAllianceLabel: comparisonAllianceLabel(rows, selectedAlliance),
-    comparisonAllAllianceClass: `comparison-filter-option${selectedAlliance === ALL_COMPARISON_ALLIANCES ? ' comparison-filter-option--active' : ''}`,
-    comparisonNoneAllianceClass: `comparison-filter-option${selectedAlliance === NO_COMPARISON_ALLIANCE ? ' comparison-filter-option--active' : ''}`,
-  }
+  return [...options.values()].filter(option => option.matches)
+    .sort((a, b) => a.minSid - b.minSid || a.name.localeCompare(b.name, 'zh-CN'))
+    .map(({ key, name, minSid, maxSid, count }) => ({
+      key, name, active: selected.includes(key),
+      summary: (Number.isFinite(minSid) ? minSid + '-' + maxSid + '山头 · ' : '') + count + '盟',
+    }))
 }
 
 function normalizedRate(value) {
@@ -125,7 +122,7 @@ function normalizeMember(member) {
     levelText: formatNumber(member.role_level),
     rateText: rateLabel(rate),
     hasRate: rate !== null,
-    rateClass: `member-rate member-rate--${rate === null ? 'missing' : rate}`,
+    rateClass: rate === null ? 'member-rate' : `member-rate player-rating--${rate}`,
     attributes: [
       { label: '增伤', value: formatAttrPercent(member.damage_buff) },
       { label: '减伤', value: formatAttrPercent(member.damage_reduction) },
@@ -195,12 +192,11 @@ function normalizeGuildPayload(payload) {
       updatedAtText: displayDate(guild.last_update_at),
       regionText: regionParts.filter(Boolean).join(' · '),
       gradeRows: [
-        { label: '至尊', value: `${guild.grades?.S?.current ?? guild.grade_s_num ?? 0}${guild.rating_has_quota === false ? '' : `/${guild.grades?.S?.max ?? guild.grade_s_max ?? 0}`}` },
-        { label: '巅峰', value: `${guild.grades?.A?.current ?? guild.grade_a_num ?? 0}${guild.rating_has_quota === false ? '' : `/${guild.grades?.A?.max ?? guild.grade_a_max ?? 0}`}` },
-        { label: '精锐', value: `${guild.grades?.B?.current ?? guild.grade_b_num ?? 0}${guild.rating_has_quota === false ? '' : `/${guild.grades?.B?.max ?? guild.grade_b_max ?? 0}`}` },
-        { label: '逍遥', value: `${guild.grades?.C?.current ?? guild.grade_c_num ?? 0}${guild.rating_has_quota === false ? '' : `/${guild.grades?.C?.max ?? guild.grade_c_max ?? 0}`}` },
+        { label: '至尊', rate: 4, value: `${guild.grades?.S?.current ?? guild.grade_s_num ?? 0}${guild.rating_has_quota === false ? '' : `/${guild.grades?.S?.max ?? guild.grade_s_max ?? 0}`}` },
+        { label: '巅峰', rate: 3, value: `${guild.grades?.A?.current ?? guild.grade_a_num ?? 0}${guild.rating_has_quota === false ? '' : `/${guild.grades?.A?.max ?? guild.grade_a_max ?? 0}`}` },
+        { label: '精锐', rate: 2, value: `${guild.grades?.B?.current ?? guild.grade_b_num ?? 0}${guild.rating_has_quota === false ? '' : `/${guild.grades?.B?.max ?? guild.grade_b_max ?? 0}`}` },
+        { label: '逍遥', rate: 1, value: `${guild.grades?.C?.current ?? guild.grade_c_num ?? 0}${guild.rating_has_quota === false ? '' : `/${guild.grades?.C?.max ?? guild.grade_c_max ?? 0}`}` },
       ],
-      leaders: (guild.leaders || []).map((leader) => ({ ...leader, powerText: formatPower(leader.power) })),
     },
     members,
     departed: premiumAccess ? (payload.departed || []).map(normalizeDeparted) : [],
@@ -407,13 +403,48 @@ function buildPowerDistributionSeries(members, guildName) {
   return [...(members || [])]
     .filter((member) => numeric(member.latest_power) > 0)
     .sort((left, right) => -comparePowerValues(left.latest_power, right.latest_power))
-    .map((member, index) => ({ ...member, member, guildName, x: index + 1, y: numeric(member.latest_power) / 1000000000000 }))
+    .map((member, index) => ({ ...member, member, guildName, rank: index + 1, x: index + 1, y: numeric(member.latest_power) / 1000000000000 }))
 }
 
 function buildBonusDistributionSeries(members, guildName) {
   return (members || [])
     .filter((member) => numeric(member.damage_buff) > 0 && numeric(member.damage_reduction) > 0)
     .map((member, index) => ({ ...member, member, guildName, x: numeric(member.damage_buff), y: numeric(member.damage_reduction), rank: index + 1 }))
+}
+
+// Each side takes its own top N first. Incomplete bonus pairs leave a hole at that rank.
+function buildRankChart(data) {
+  const { members, guild, comparison, chartMode, rankLimit } = data
+  const bonus = chartMode === 'bonus'
+  const sides = [{ name: guild.name, members, colors: ['#178b73', '#66caae'] }]
+  if (comparison) sides.push({ name: comparison.guild.name, members: comparison.members, colors: ['#d78414', '#f2bb56'] })
+  const ranked = sides.map(side => buildPowerDistributionSeries(side.members, side.name).slice(0, rankLimit))
+  const count = Math.max(...ranked.map(list => list.length))
+  const legend = sides.flatMap(({ name, colors }) => bonus
+    ? [{ label: name + ' · 增伤', color: colors[0] }, { label: name + ' · 减伤', color: colors[1] }]
+    : [{ label: name, color: colors[0] }])
+  let max = 0
+  const rows = Array.from({ length: count }, (_, index) => {
+    const bars = []
+    const details = sides.map(({ name, colors }, side) => {
+      const member = ranked[side][index]?.member
+      const valid = member && (!bonus || (numeric(member.damage_buff) > 0 && numeric(member.damage_reduction) > 0))
+      const metrics = bonus ? ['damage_buff', 'damage_reduction'] : ['latest_power']
+      const values = metrics.map((field, i) => {
+        const value = valid ? numeric(member[field]) : 0
+        max = Math.max(max, value)
+        bars.push({ value, color: colors[i] })
+        return valid ? (bonus ? formatAttrPercent(member[field]) : formatPower(member[field])) : '—'
+      })
+      return { side, guild: name, role: member?.role_name || '—', value: values.join(' / ') }
+    })
+    return { rank: index + 1, details, bars }
+  })
+  if (!max) return null
+  for (const row of rows) {
+    for (const bar of row.bars) bar.height = bar.value ? Math.max(1, Math.round(bar.value / max * 1000) / 10) : 0
+  }
+  return { rows, legend, width: Math.max(600, count * (bonus && comparison ? 126 : 90)) }
 }
 
 function buildScatterAxisDomain(values) {
@@ -550,6 +581,7 @@ function memberChartDetail(target, chart) {
     rank: target?.rank,
     powerText: member.powerText || formatPower(member.latest_power),
     levelText: member.levelText || formatNumber(member.role_level),
+    rate: normalizedRate(member.rate),
     rateText: member.rateText || rateLabel(member.rate),
     damageBuffText: formatAttrPercent(member.damage_buff),
     damageReductionText: formatAttrPercent(member.damage_reduction),
@@ -561,6 +593,7 @@ function memberChartDetail(target, chart) {
 
 Page({
   data: {
+    memberTarget: null,
     loading: true,
     error: '',
     accessDenied: false,
@@ -576,6 +609,13 @@ Page({
     changes: { days: 30, joined: 0, left: 0 },
     history: [],
     historyDays: 30,
+    historyLoading: false,
+    chartMode: 'history',
+    rankLimits: RANK_LIMITS,
+    rankLimit: 0,
+    rankChart: null,
+    rankIndex: 0,
+    distributionEmpty: false,
     historyRanges: GUILD_HISTORY_RANGES,
     activeTab: 'active',
     ownGuild: false,
@@ -586,13 +626,13 @@ Page({
     comparisonOpen: false,
     comparisonLoading: false,
     comparisonQuery: '',
-    comparisonAlliance: ALL_COMPARISON_ALLIANCES,
+    comparisonAlliances: [],
+    comparisonDraft: [],
+    comparisonAllianceQuery: '',
     comparisonAllianceLabel: '全部',
     comparisonAllianceFilterOpen: false,
     comparisonAllianceOptions: [],
-    comparisonAllAllianceClass: 'comparison-filter-option comparison-filter-option--active',
-    comparisonNoneAllianceClass: 'comparison-filter-option',
-    comparisonCandidates: [],
+    comparisonError: '',
     comparisonVisible: [],
     comparisonVisibleLimit: COMPARISON_VISIBLE_LIMIT,
     comparisonTotal: 0,
@@ -602,6 +642,10 @@ Page({
     ratingSubmitting: false,
     chartDetail: null,
     theme: 'light',
+  },
+
+  closeMember() {
+    this.setData({ memberTarget: null }, () => this.drawCharts())
   },
 
   onShareAppMessage() {
@@ -624,7 +668,10 @@ Page({
     theme.syncPage(this)
   },
 
-  onUnload() { this._supremeRequest = (this._supremeRequest || 0) + 1 },
+  onUnload() {
+    this._supremeRequest = (this._supremeRequest || 0) + 1
+    this._comparisonRequest = this._listRequest = this._historyRequest = this._chartRequest = -1
+  },
 
   exportMembers() {
     const options = this.data.exportOptions || []
@@ -653,7 +700,9 @@ Page({
     const unionId = this._unionId
     if (!regionId || !unionId) return
     this._supremeRequest = (this._supremeRequest || 0) + 1
-    this.setData({ loading: true, error: '', accessDenied: false, comparison: null, exportOptions: [], supremeLines: null })
+    this._comparisonRequest = (this._comparisonRequest || 0) + 1
+    this._historyRequest = (this._historyRequest || 0) + 1
+    this.setData({ loading: true, error: '', accessDenied: false, comparison: null, comparisonHistory: [], comparisonLoading: false, exportOptions: [], supremeLines: null })
     try {
       await auth.ensureLogin()
       const result = await api.get(`/api/mini/data/cross/${regionId}/union/${unionId}`, { visit: this._pointsVisit })
@@ -708,13 +757,20 @@ Page({
     const regionId = this._regionId
     const unionId = this._unionId
     if (!regionId || !unionId || !this.data.premiumAccess) return
+    const request = this._historyRequest = (this._historyRequest || 0) + 1
+    this.setData({ historyDays: days, history: [], comparisonHistory: [], chartDetail: null, historyLoading: true })
+    const comparison = this.data.comparison
+    const secondary = this.loadComparisonHistory(comparison, days)
+    let history = []
     try {
       const result = await api.get(`/api/mini/data/cross/${regionId}/${unionId}/power-history?days=${days}`, { visit: this._pointsVisit })
-      const comparisonHistory = await this.loadComparisonHistory(this.data.comparison, days)
-      this.setData({ historyDays: days, history: normalizeHistory(result.rows || []), comparisonHistory }, () => this.drawCharts())
-    } catch {
-      this.setData({ historyDays: days, history: [], comparisonHistory: [] }, () => this.drawCharts())
-    }
+      history = normalizeHistory(result.rows || [])
+    } catch { /* Show the empty state for unavailable history. */ }
+    const comparisonHistory = await secondary
+    if (request !== this._historyRequest) return
+    const patch = { history, historyLoading: false }
+    if (comparison === this.data.comparison) patch.comparisonHistory = comparisonHistory
+    this.setData(patch, () => { if (this.data.chartMode === 'history') this.drawCharts() })
   },
 
   async loadComparisonHistory(comparison, days) {
@@ -787,7 +843,9 @@ Page({
     const regionId = this._regionId
     const unionId = this._unionId
     if (!regionId || !unionId || !validRouteId(member.id)) return
-    wx.navigateTo({ url: `/pages/member-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}&memberId=${encodeURIComponent(member.id)}${this._pointsVisit ? `&visit=${this._pointsVisit}` : ''}` })
+    const row = this.data.members.find((entry) => String(entry.id) === String(member.id))
+    if (!row) return
+    this.setData({ memberTarget: { regionId, unionId, memberId: String(row.id), visit: this._pointsVisit || '', member: row }, chartDetail: null })
   },
 
   openGuildTrends() {
@@ -832,24 +890,21 @@ Page({
   },
 
   async openComparison() {
-    if (!this.data.premiumAccess) return
+    if (!this.data.premiumAccess || this.data.comparisonLoading) return
+    const request = this._listRequest = (this._listRequest || 0) + 1
+    this._comparisonCandidates = []
     this.setData({
-      comparisonOpen: true,
-      comparisonLoading: true,
-      comparisonQuery: '',
-      comparisonAlliance: ALL_COMPARISON_ALLIANCES,
-      comparisonAllianceLabel: '全部',
-      comparisonAllianceFilterOpen: false,
-      comparisonCandidates: [],
-      comparisonVisible: [],
-      comparisonVisibleLimit: COMPARISON_VISIBLE_LIMIT,
-      comparisonTotal: 0,
+      comparisonOpen: true, comparisonLoading: true, comparisonError: '', chartDetail: null,
+      comparisonQuery: '', comparisonAllianceFilterOpen: false, comparisonVisible: [],
+      comparisonVisibleLimit: COMPARISON_VISIBLE_LIMIT, comparisonTotal: 0,
     })
     try {
       const result = await api.get('/api/mini/data/cross/regions?all=1')
+      if (request !== this._listRequest) return
       const candidates = (result.rows || []).flatMap((region) => (region.alliances || [])
         .filter((alliance) => Number(region.id) !== this._regionId || String(alliance.unionId) !== this._unionId)
         .map((alliance) => ({
+          key: String(region.id) + ':' + String(alliance.unionId),
           regionId: Number(region.id),
           regionName: region.label || region.name || `跨服 ${region.id}`,
           minSid: region.minSid == null ? null : Number(region.minSid),
@@ -862,59 +917,73 @@ Page({
           allianceTag: alliance.allianceTag || null,
           allianceKey: allianceTagKey(alliance.allianceTag),
           tagStyle: allianceTagStyle(alliance.allianceTag),
-          searchText: `${alliance.name || ''} ${region.label || ''} ${alliance.unionId || ''}`.toLowerCase(),
+          searchText: [alliance.name, region.label, region.name, region.id, alliance.unionId].join(' ').toLowerCase(),
         })))
         .sort((left, right) => -comparePowerValues(left.totalPower, right.totalPower) || String(left.name || '').localeCompare(String(right.name || ''), 'zh-CN'))
+      this._comparisonCandidates = candidates
+      const selected = this.data.comparisonAlliances.filter(key => candidates.some(row => row.allianceKey === key))
       this.setData({
-        comparisonLoading: false,
-        comparisonCandidates: candidates,
-        ...buildComparisonAllianceOptions(candidates, ALL_COMPARISON_ALLIANCES),
+        comparisonLoading: false, comparisonAlliances: selected, comparisonAllianceLabel: comparisonAllianceLabel(candidates, selected),
       }, () => this.applyComparisonFilters())
     } catch {
-      this.setData({ comparisonLoading: false, comparisonVisible: [] })
+      if (request !== this._listRequest) return
+      this.setData({ comparisonLoading: false, comparisonError: '妖盟列表加载失败，请重试' })
     }
   },
 
   closeComparison() {
-    this.setData({ comparisonOpen: false, comparisonAllianceFilterOpen: false, chartDetail: null }, () => this.drawCharts())
+    this._listRequest = (this._listRequest || 0) + 1
+    this._comparisonCandidates = []
+    this.setData({ comparisonOpen: false, comparisonLoading: false, comparisonAllianceFilterOpen: false, comparisonVisible: [], chartDetail: null }, () => this.drawCharts())
   },
 
   toggleComparisonAllianceFilter() {
-    this.setData({ comparisonAllianceFilterOpen: !this.data.comparisonAllianceFilterOpen })
+    const open = !this.data.comparisonAllianceFilterOpen
+    const draft = this.data.comparisonAlliances.slice()
+    this.setData({
+      comparisonAllianceFilterOpen: open, comparisonAllianceQuery: '', comparisonDraft: draft,
+      comparisonAllianceOptions: open ? buildComparisonAllianceOptions(this._comparisonCandidates, draft, '') : [],
+    })
   },
 
   onComparisonInput(event) {
-    this.setData({ comparisonQuery: String(event.detail.value || ''), comparisonVisibleLimit: COMPARISON_VISIBLE_LIMIT }, () => this.applyComparisonFilters())
+    const value = String(event.detail.value || '')
+    if (this.data.comparisonAllianceFilterOpen) {
+      this.setData({ comparisonAllianceQuery: value,
+        comparisonAllianceOptions: buildComparisonAllianceOptions(this._comparisonCandidates, this.data.comparisonDraft, value) })
+      return
+    }
+    this.setData({ comparisonQuery: value, comparisonVisibleLimit: COMPARISON_VISIBLE_LIMIT }, () => this.applyComparisonFilters())
   },
 
   selectComparisonAlliance(event) {
-    const comparisonAlliance = String(event.currentTarget.dataset.alliance || ALL_COMPARISON_ALLIANCES)
-    const validAlliance = comparisonAlliance === ALL_COMPARISON_ALLIANCES
-      || comparisonAlliance === NO_COMPARISON_ALLIANCE
-      || (this.data.comparisonCandidates || []).some((candidate) => candidate.allianceKey === comparisonAlliance)
-    if (!validAlliance) return
+    const key = event.currentTarget.dataset.alliance
+    const selected = new Set(this.data.comparisonDraft)
+    if (!key) selected.clear()
+    else if (selected.has(key)) selected.delete(key)
+    else if (this._comparisonCandidates.some(row => row.allianceKey === key)) selected.add(key)
+    const draft = [...selected]
+    this.setData({ comparisonDraft: draft,
+      comparisonAllianceOptions: buildComparisonAllianceOptions(this._comparisonCandidates, draft, this.data.comparisonAllianceQuery) })
+  },
+
+  confirmComparisonAlliances() {
+    const selected = this.data.comparisonDraft
     this.setData({
-      comparisonAlliance,
-      comparisonAllianceFilterOpen: false,
-      comparisonVisibleLimit: COMPARISON_VISIBLE_LIMIT,
-      ...buildComparisonAllianceOptions(this.data.comparisonCandidates, comparisonAlliance),
+      comparisonAlliances: selected, comparisonAllianceLabel: comparisonAllianceLabel(this._comparisonCandidates, selected),
+      comparisonAllianceFilterOpen: false, comparisonVisibleLimit: COMPARISON_VISIBLE_LIMIT,
     }, () => this.applyComparisonFilters())
   },
 
   applyComparisonFilters() {
     const keyword = String(this.data.comparisonQuery || '').trim().toLowerCase()
-    const alliance = this.data.comparisonAlliance || ALL_COMPARISON_ALLIANCES
-    const rows = (this.data.comparisonCandidates || [])
-      .filter((row) => {
-        const keywordMatches = !keyword || String(row.searchText || '').includes(keyword)
-        const allianceMatches = alliance === ALL_COMPARISON_ALLIANCES
-          || (alliance === NO_COMPARISON_ALLIANCE ? row.allianceKey === NO_COMPARISON_ALLIANCE : row.allianceKey === alliance)
-        return keywordMatches && allianceMatches
-      })
-      .sort((left, right) => -comparePowerValues(left.totalPower, right.totalPower) || String(left.name || '').localeCompare(String(right.name || ''), 'zh-CN'))
+    const selected = new Set(this.data.comparisonAlliances)
+    const rows = this._comparisonCandidates.filter(row =>
+      (!keyword || row.searchText.includes(keyword)) && (!selected.size || selected.has(row.allianceKey)))
     const comparisonVisibleLimit = Math.max(COMPARISON_VISIBLE_LIMIT, Number(this.data.comparisonVisibleLimit) || COMPARISON_VISIBLE_LIMIT)
     const comparisonVisible = rows.slice(0, comparisonVisibleLimit).map((row, index) => ({
-      ...row,
+      key: row.key, unionId: row.unionId, name: row.name, powerText: row.powerText,
+      allianceTag: row.allianceTag, tagStyle: row.tagStyle,
       rankLabel: index + 1,
       rankClass: index < 3 ? 'comparison-row__rank--top' : '',
       subline: `${row.regionName || '—'} · ${formatNumber(row.memberCount || 0)} 人`,
@@ -927,48 +996,99 @@ Page({
   },
 
   showMoreComparisons() {
+    if (this.data.comparisonVisibleLimit >= this.data.comparisonTotal) return
     this.setData({ comparisonVisibleLimit: (Number(this.data.comparisonVisibleLimit) || COMPARISON_VISIBLE_LIMIT) + COMPARISON_VISIBLE_LIMIT }, () => this.applyComparisonFilters())
   },
 
   async selectComparison(event) {
-    const candidate = event.currentTarget.dataset.candidate || {}
-    if (!Number.isInteger(Number(candidate.regionId)) || !validRouteId(candidate.unionId)) return
-    this._comparisonVisit = api.newVisit?.()
-    this.setData({ comparisonOpen: false, comparisonAllianceFilterOpen: false, comparisonLoading: true, chartDetail: null }, () => this.drawCharts())
+    if (!this.data.comparisonOpen || this.data.comparisonLoading) return
+    const candidate = this._comparisonCandidates.find(row => row.key === event.currentTarget.dataset.key)
+    if (!candidate || !Number.isInteger(candidate.regionId) || !validRouteId(candidate.unionId)) return
+    if (this.data.comparison?.historyRegionId === candidate.regionId && this.data.comparison.historyUnionId === candidate.unionId) {
+      this.closeComparison()
+      return
+    }
+    const request = this._comparisonRequest = (this._comparisonRequest || 0) + 1
+    this._comparisonCandidates = []
+    this.setData({ comparisonOpen: false, comparisonVisible: [], comparisonAllianceFilterOpen: false, comparisonLoading: true, chartDetail: null }, () => this.drawCharts())
     try {
-      const result = await api.get(`/api/mini/data/cross/${candidate.regionId}/union/${candidate.unionId}`, { visit: this._comparisonVisit })
+      const visit = api.newVisit?.()
+      const result = await api.get(`/api/mini/data/cross/${candidate.regionId}/union/${candidate.unionId}`, { visit })
+      if (request !== this._comparisonRequest) return
+      const view = normalizeGuildPayload(result)
+      if (!view.premiumAccess) throw new Error('comparison unavailable')
+      this._comparisonVisit = visit
       const comparison = {
-        ...normalizeGuildPayload(result),
-        historyRegionId: Number(candidate.regionId),
-        historyUnionId: String(candidate.unionId),
+        guild: view.guild, members: view.members,
+        historyRegionId: candidate.regionId, historyUnionId: candidate.unionId,
       }
-      const comparisonHistory = await this.loadComparisonHistory(comparison, this.data.historyDays)
-      this.setData({ comparison, comparisonHistory, comparisonLoading: false }, () => this.drawCharts())
+      const days = this.data.historyDays
+      this.setData({ comparison, comparisonHistory: [], comparisonLoading: false }, () => this.drawCharts())
+      const comparisonHistory = await this.loadComparisonHistory(comparison, days)
+      if (request !== this._comparisonRequest || days !== this.data.historyDays) return
+      this.setData({ comparisonHistory }, () => { if (this.data.chartMode === 'history') this.drawCharts() })
     } catch (error) {
-      this.setData({ comparisonHistory: [], comparisonLoading: false }, () => this.drawCharts())
+      if (request !== this._comparisonRequest) return
+      this.setData({ comparisonLoading: false })
       wx.showToast({ title: api.pointsError?.(error) || '对比妖盟暂不可用', icon: 'none' })
     }
   },
 
+  clearComparison() {
+    this._comparisonRequest = (this._comparisonRequest || 0) + 1
+    this._comparisonVisit = null
+    this.setData({ comparison: null, comparisonHistory: [], comparisonLoading: false }, () => this.drawCharts())
+  },
+
+  switchChart(event) {
+    const mode = event.currentTarget.dataset.mode
+    if (!['history', 'power', 'bonus'].includes(mode) || mode === this.data.chartMode) return
+    this.setData({ chartMode: mode, chartDetail: null, rankIndex: 0 }, () => this.drawCharts())
+  },
+
+  selectRankLimit(event) {
+    const limit = Number(event.currentTarget.dataset.limit)
+    if (!RANK_LIMITS.includes(limit) || limit === this.data.rankLimit) return
+    this.setData({ rankLimit: limit, rankIndex: 0, chartDetail: null }, () => this.drawCharts())
+  },
+
+  selectRank(event) {
+    const index = Number(event.currentTarget.dataset.index)
+    if (this.data.rankChart?.rows[index]) this.setData({ rankIndex: index })
+  },
+
   drawCharts() {
+    const request = this._chartRequest = (this._chartRequest || 0) + 1
+    const { chartMode: mode, memberTarget, comparisonOpen, ratingDialogOpen, rankLimit, premiumAccess } = this.data
+    if (!premiumAccess || memberTarget || comparisonOpen || ratingDialogOpen) return
+    this._chartHitTargets = {}
+    this._chartRects = {}
+    if (mode !== 'history' && rankLimit) {
+      const rankChart = buildRankChart(this.data)
+      const rankIndex = rankChart?.rows[this.data.rankIndex] ? this.data.rankIndex : 0
+      this.setData({ rankChart, rankIndex, chartDetail: null })
+      return
+    }
     const comparisonMembers = this.data.comparison?.members || []
-    this._chartHitTargets = { history: [], power: [], bonus: [] }
-    this._chartRects = { history: null, power: null, bonus: null }
-    this.setData({ chartDetail: null })
+    const complete = (member) => mode === 'bonus'
+      ? numeric(member.damage_buff) > 0 && numeric(member.damage_reduction) > 0
+      : numeric(member.latest_power) > 0
+    const distributionEmpty = mode !== 'history' && !this.data.members.some(complete) && !comparisonMembers.some(complete)
+    this.setData({ chartDetail: null, distributionEmpty, rankChart: null })
     const primaryGuildName = this.data.guild?.name || '当前妖盟'
     const comparisonGuildName = this.data.comparison?.guild?.name || '对比妖盟'
-    drawGuildPowerHistory(this.data.history, this.data.comparisonHistory, primaryGuildName, comparisonGuildName, (targets) => {
-      this._chartHitTargets.history = targets
-      this._chartRects.history = targets[0] ? { left: targets[0].left, top: targets[0].top } : null
-    })
-    drawMemberPowerDistribution(this.data.members, comparisonMembers, primaryGuildName, comparisonGuildName, (targets) => {
-      this._chartHitTargets.power = targets
-      this._chartRects.power = targets[0] ? { left: targets[0].left, top: targets[0].top } : null
-    })
-    drawMemberBonusDistribution(this.data.members, comparisonMembers, primaryGuildName, comparisonGuildName, (targets) => {
-      this._chartHitTargets.bonus = targets
-      this._chartRects.bonus = targets[0] ? { left: targets[0].left, top: targets[0].top } : null
-    })
+    const record = (targets) => {
+      if (this._chartRequest !== request) return
+      this._chartHitTargets[mode] = targets
+      this._chartRects[mode] = targets[0] ? { left: targets[0].left, top: targets[0].top } : null
+    }
+    if (mode === 'history') {
+      if (this.data.historyLoading || this.data.history.length < 2) return
+      drawGuildPowerHistory(this.data.history, this.data.comparisonHistory, primaryGuildName, comparisonGuildName, record)
+    } else {
+      const draw = mode === 'bonus' ? drawMemberBonusDistribution : drawMemberPowerDistribution
+      draw(this.data.members, comparisonMembers, primaryGuildName, comparisonGuildName, record)
+    }
   },
 
   onChartTouch(event) {

@@ -985,6 +985,10 @@ it('starts configured scopes without enabling the saved schedule and reloads the
       method: 'POST', headers: { Origin: fixture.base, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     })
     expect((await post({ primaryAccounts: { '0:upper': 'fixture-ready-a' } })).status).toBe(400)
+    expect((await post({
+      primaryAccounts: { '1:upper': 'fixture-ready-a', '1:lower': 'fixture-ready-b' }, refreshLogin: true, mode: 'block',
+    })).status).toBe(400)
+    expect((await post({ primaryAccounts: { '1:upper': 'fixture-ready-a' }, mode: 'unknown' })).status).toBe(400)
     const response = await post({ primaryAccounts: { '1:upper': 'fixture-ready-a', '2:upper': 'fixture-ready-a' }, refreshLogin: true })
     const started = await response.json() as { jobId: string }
     expect(response.status, JSON.stringify(started)).toBe(202)

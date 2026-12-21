@@ -3,7 +3,7 @@ import vm from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import { ATTRIBUTE_SECTIONS, EXTRA_ATTRIBUTES, formatExtraAttributeValue } from '../src/localData/attributeCatalog'
 
-const pageSource = fs.readFileSync(new URL('./pages/member-detail/index.js', import.meta.url), 'utf8')
+const pageSource = fs.readFileSync(new URL('./pages/member-detail/model.js', import.meta.url), 'utf8')
 const pageView = fs.readFileSync(new URL('./pages/member-detail/index.wxml', import.meta.url), 'utf8')
 const pageStyles = fs.readFileSync(new URL('./pages/member-detail/index.wxss', import.meta.url), 'utf8')
 
@@ -14,12 +14,11 @@ const extras = { exports: {} as Record<string, any> }
 vm.runInNewContext(fs.readFileSync(new URL('./services/extraAttributes.js', import.meta.url), 'utf8'), { module: extras })
 
 function loadPage(member: Record<string, unknown> = {}) {
-  let definition: Record<string, any> | null = null
+  const controller = { exports: {} as Record<string, any> }
   const modalCalls: Record<string, unknown>[] = []
   vm.runInNewContext(pageSource, {
-    Page: (page: Record<string, any>) => { definition = page },
     wx: { showModal: (options: Record<string, unknown>) => modalCalls.push(options) },
-    module: { exports: {} },
+    module: controller,
     exports: {},
     require: (request: string) => {
       if (request.endsWith('/api')) {
@@ -33,7 +32,7 @@ function loadPage(member: Record<string, unknown> = {}) {
       return {}
     },
   })
-  if (!definition) throw new Error('member detail page was not registered')
+  const definition = controller.exports
   return { page: definition, modalCalls }
 }
 
@@ -89,6 +88,15 @@ describe('miniapp member detail attributes', () => {
     expect(partial.instance.data.member.attributeSections.map((s: any) => s.name)).toEqual(['核心', '战斗'])
     expect(pageView).toContain('bindtap="selectAttributeSection"')
     expect(pageView).toContain('member.attributeSections[attributeSectionIndex].groups')
+  })
+
+  it('uses the same two-column grid for all six basic values without losing the full-number toggle', () => {
+    expect(pageView).toContain('class="member-attribute-grid member-attribute-grid--paired"')
+    expect(pageView).not.toContain("group.id === 'basic' ? 'wide'")
+    expect(pageStyles).not.toContain('member-attribute-grid--wide')
+    expect(pageStyles).toMatch(/\.member-attribute-grid--paired\s*\{[^}]*repeat\(2, minmax\(0, 1fr\)\)/)
+    expect(pageView).toContain('bindtap="toggleAttributeValue"')
+    expect(pageView).toContain('expandedAttribute !== item.key ? item.compactValue : item.value')
   })
 
   it('keeps the six legacy percentages and adds four exact raw combat values', async () => {
@@ -185,5 +193,103 @@ describe('miniapp member detail attributes', () => {
     expect(pageView).not.toContain('高于对方抗破甲时')
     expect(pageView).not.toContain('用于与对方破甲比较')
     expect(pageView).toContain('theme-{{theme}}')
+  })
+})
+
+function mountDialog(target: Record<string, any>, get: (...args: any[]) => Promise<unknown>) {
+  const controller = { exports: {} }
+  const service: Record<string, unknown> = {
+    api: { get, newVisit: () => 'new-visit-123456789' },
+    auth: { ensureLogin: async () => {} },
+    format,
+    extraAttributes: extras.exports,
+  }
+  vm.runInNewContext(pageSource, {
+    module: controller, wx: {},
+    require: (name: string) => service[name.split('/').pop()!] || {},
+  })
+  let component: any
+  vm.runInNewContext(fs.readFileSync(new URL('./components/member-dialog/index.js', import.meta.url), 'utf8'), {
+    require: () => controller.exports, Component: (value: any) => { component = value },
+  })
+  const events: string[] = []
+  const instance: any = {
+    ...component.methods, data: { ...component.data }, properties: { target },
+    triggerEvent: (event: string) => events.push(event),
+    setData(patch: Record<string, unknown>, callback?: () => void) {
+      Object.assign(this.data, patch)
+      callback?.()
+    },
+  }
+  component.lifetimes.attached.call(instance)
+  return { instance, events, detach: () => component.lifetimes.detached.call(instance) }
+}
+
+describe('member dialog lifecycle', () => {
+  const route = { regionId: 407, unionId: 'union-1', memberId: 'member-1' }
+  const member = { id: route.memberId, extra_attributes: { attack: '9007199254740993123456789', crit_damage_buff: '22' } }
+  const tap = (dataset: Record<string, string>) => ({ currentTarget: { dataset } })
+
+  it('reuses a guild visit and row; local switches preserve the exact integer and do not issue another request', async () => {
+    const requests: any[] = []
+    const visit = 'existing-visit-12345678'
+    const { instance, events } = mountDialog({ ...route, member, visit }, async (...args) => {
+      requests.push(args)
+      return { rows: [] }
+    })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(requests).toEqual([['/api/mini/data/cross/407/union-1/member/member-1/history?days=30', { visit }]])
+    const attr = instance.data.member.attributeSections[1].groups[0].attributes[0]
+    expect(attr.compactValue).toBe(format.formatPower(member.extra_attributes.attack))
+    expect(instance.data.member.attributeSections[1].groups[0].attributes[1]).toMatchObject({ value: '2.2%' })
+    expect(instance.data.member.attributeSections[1].groups[0].attributes[1].compactValue).toBeUndefined()
+    instance.toggleAttributeValue(tap({ key: 'attack' }))
+    expect(instance.data.expandedAttribute).toBe('attack')
+    expect(attr.value).toBe(member.extra_attributes.attack)
+    instance.toggleAttributeValue(tap({ key: 'attack' }))
+    expect(instance.data.expandedAttribute).toBe('')
+    instance.switchHistoryMode(tap({ mode: 'bonus' }))
+    expect(instance.data.historyMode).toBe('bonus')
+    instance.switchHistoryMode(tap({ mode: 'power' }))
+    expect(instance.data.historyMode).toBe('power')
+    expect(requests).toHaveLength(1)
+    instance.close()
+    expect(instance.data.visible).toBe(false)
+    instance.afterClose()
+    expect(events).toEqual(['close'])
+  })
+
+  it('checks access from search and rankings and uses a single new visit for the detail and history', async () => {
+    for (const allowed of [true, false]) {
+      const calls: any[] = []
+      const { instance } = mountDialog(route, async (path, options) => {
+        calls.push([path, options.visit])
+        return { access: { pointsRead: allowed }, members: [member], rows: [] }
+      })
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(instance.data.accessDenied).toBe(!allowed)
+      expect(calls).toHaveLength(allowed ? 2 : 1)
+      expect(calls[0][0]).toBe('/api/mini/data/cross/407/union/union-1')
+      expect(calls.every(([, visit]) => visit === 'new-visit-123456789')).toBe(true)
+      expect(instance.data.member?.id).toBe(allowed ? member.id : undefined)
+    }
+  })
+
+  it('ignores out-of-order responses and those received after the dialog detaches', async () => {
+    const finish: Array<(result: unknown) => void> = []
+    const { instance, detach } = mountDialog({ ...route, member }, () => new Promise(resolve => finish.push(resolve)))
+    const next = instance.loadHistory(7)
+    const result = (power: string) => ({ rows: [{ recorded_at: '2026-12-01', power, role_level: 1 }] })
+    finish[1](result('7'))
+    await next
+    finish[0](result('30'))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(instance.data.historyDays).toBe(7)
+    expect(instance.data.history[0].power).toBe('7')
+    const last = instance.loadHistory(90)
+    detach()
+    finish[2](result('90'))
+    await last
+    expect(instance.data.history[0].power).toBe('7')
   })
 })

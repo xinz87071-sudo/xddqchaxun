@@ -52,7 +52,8 @@ export function AdminJiuyouTaskCard({ scopeLabel, account, result, jobId, busy, 
       {result?.partial && <small className="jiuyou-task-card__warning">部分数据缺失，请查看任务详情</small>}
     </div>
     <div className="jiuyou-task-card__actions">
-      <button type="button" className="btn btn-secondary btn-sm" disabled={busy || !account} onClick={onStart}>启动本组</button>
+      <button type="button" className="btn btn-secondary btn-sm" disabled={busy || !account} onClick={onStart}
+        aria-label={`采集所属完整区块：${scopeLabel}所在区块，覆盖两个战区和四个半区`}>采集区块</button>
       <button type="button" className="btn btn-ghost btn-sm" disabled={busy || !account} onClick={onRefresh}>{refreshing ? '刷新中…' : '刷新 JSON'}</button>
       {jobId && result?.status === 'success' && result.exportRelativePath && <a className="btn btn-ghost btn-sm"
         href={`/local-admin/jiuyou/jobs/${encodeURIComponent(jobId)}/exports/${result.index}`}>下载采集包</a>}

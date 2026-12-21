@@ -11,20 +11,35 @@
     <view class="surface member-hero">
       <view class="member-hero__heading">
         <view class="member-hero__identity">
-          <text>成员信息</text>
-          <strong>{{member.role_name}}</strong>
-          <view wx:if="{{member.server_label}}" class="muted member-server">{{member.server_label}}</view>
+          <view class="member-hero__name-row">
+            <text class="member-hero__name">{{member.role_name}}</text>
+            <text wx:if="{{member.hasRate}}" class="member-hero__rate player-rating--{{member.rate}}">{{member.rateText}}</text>
+          </view>
+          <view wx:if="{{member.server_label}}" class="member-server">{{member.server_label}}</view>
         </view>
-        <view class="member-hero__actions">
-          <view wx:if="{{member.hasRate}}" class="member-hero__rate">{{member.rateText}}</view>
-          <button class="button-secondary member-compare-button" bindtap="compareMember">加入属性对比</button>
+        <button class="member-compare-button" bindtap="compareMember" hover-class="member-compare-button--pressed">加入属性对比</button>
+      </view>
+      <scroll-view scroll-x class="member-hero__stats">
+        <view class="member-hero__stats-row">
+          <view class="member-hero__stat">
+            <text class="member-hero__stat-label">战力</text>
+            <text>{{member.powerText}}</text>
+          </view>
+          <view class="member-hero__stat">
+            <text class="member-hero__stat-label">LV</text>
+            <text>{{member.levelText}}</text>
+            <text wx:if="{{member.realmText && member.realmText !== '—'}}" class="member-hero__stat-realm">{{member.realmText}}</text>
+          </view>
+          <view wx:if="{{member.hasWorldLevel}}" class="member-hero__stat">
+            <text class="member-hero__stat-label">小世界</text>
+            <text>{{member.worldLevelText}}级</text>
+          </view>
+          <view wx:if="{{member.hasSpinalLevel}}" class="member-hero__stat">
+            <text class="member-hero__stat-label">神脊</text>
+            <text>{{member.spinalLevelText}}阶</text>
+          </view>
         </view>
-      </view>
-      <view class="member-power"><view><text>当前战力</text><strong>{{member.powerText}}</strong></view><view class="member-power__level"><text>LV {{member.levelText}}</text><strong>{{member.realmText}}</strong></view></view>
-      <view wx:if="{{member.hasWorldLevel || member.hasSpinalLevel}}" class="member-world-levels">
-        <text wx:if="{{member.hasWorldLevel}}">小世界：{{member.worldLevelText}}级</text>
-        <text wx:if="{{member.hasSpinalLevel}}">神脊：{{member.spinalLevelText}}阶</text>
-      </view>
+      </scroll-view>
     </view>
     <view class="detail-section member-attribute-panel">
       <view class="detail-section__heading">
@@ -43,24 +58,31 @@
       <block wx:else>
         <view wx:for="{{member.attributeSections[attributeSectionIndex].groups}}" wx:key="id" wx:for-item="group" class="member-attribute-group">
           <view wx:if="{{group.id !== 'basic' && group.id !== 'gameplay'}}" class="member-attribute-group__title">{{group.name}}</view>
-          <view class="member-attribute-grid member-attribute-grid--{{group.id === 'basic' ? 'wide' : 'paired'}}">
-            <view wx:for="{{group.attributes}}" wx:key="key" class="surface member-attribute member-attribute--{{item.tone}}">
-              <text>{{item.label}}</text><text class="member-attribute-value" user-select="{{group.id === 'basic'}}">{{item.value}}</text>
+          <view class="member-attribute-grid member-attribute-grid--paired">
+            <view wx:for="{{group.attributes}}" wx:key="key" class="surface member-attribute member-attribute--{{item.tone}}"
+              aria-label="{{item.label}} {{item.compactValue && expandedAttribute !== item.key ? item.compactValue + '，点按展开完整数值' : item.value}}"
+              data-key="{{item.compactValue ? item.key : ''}}" bindtap="toggleAttributeValue">
+              <text>{{item.label}}</text>
+              <text class="member-attribute-value" user-select="{{!item.compactValue || expandedAttribute === item.key}}">{{item.compactValue && expandedAttribute !== item.key ? item.compactValue : item.value}}</text>
             </view>
           </view>
         </view>
       </block>
     </view>
     <view class="detail-section member-history-section">
-      <view class="detail-section__heading"><view class="detail-section__title member-history-title">战力与等级变化</view></view>
+      <view class="member-history-modes">
+        <button data-mode="power" class="{{historyMode === 'power' ? 'is-active' : ''}}" bindtap="switchHistoryMode">战力与等级变化</button>
+        <button data-mode="bonus" class="{{historyMode === 'bonus' ? 'is-active' : ''}}" bindtap="switchHistoryMode">增伤 & 减伤变化</button>
+      </view>
       <view class="member-history-tabs"><button wx:for="{{historyRanges}}" wx:key="*this" data-days="{{item}}" class="member-history-tab {{historyDays === item ? 'member-history-tab--active' : ''}}" bindtap="selectHistoryRange">{{item}}天</button></view>
-      <view class="surface member-history-card">
+      <view wx:if="{{historyLoading}}" class="member-history-placeholder muted">加载中…</view>
+      <view wx:elif="{{historyMode === 'power'}}" class="surface member-history-card">
         <view class="member-history-legend"><text><i class="member-history-legend__power"></i>战力（万亿）</text><text><i class="member-history-legend__level"></i>等级</text></view>
         <canvas type="2d" id="memberHistoryCanvas" class="member-history-chart" data-chart="member-history" bindtouchstart="onHistoryChartTouch" bindtouchmove="onHistoryChartTouch" bindtouchend="onHistoryChartTouch"></canvas>
         <view wx:if="{{!history.length}}" class="member-chart-empty">暂无历史数据</view>
+        <view wx:elif="{{historyDetail}}" class="member-history-detail"><text>{{historyDetail.recordedAtText}}</text><text>战力 {{historyDetail.powerText}} · LV {{historyDetail.levelText}}</text></view>
       </view>
-      <view class="surface member-history-card member-history-card--bonus">
-        <view class="member-history-card__title">增伤 & 减伤变化</view>
+      <view wx:else class="surface member-history-card member-history-card--bonus">
         <view wx:if="{{bonusSelection.startIndex !== null}}" class="member-bonus-comparison">
           <view class="member-bonus-comparison__metrics">
             <view class="member-bonus-comparison__metric member-bonus-comparison__metric--buff"><text class="member-bonus-comparison__label">增伤</text><strong>{{bonusComparison ? bonusComparison.damageBuff.deltaText : '待选择终点'}}</strong></view>
@@ -70,10 +92,10 @@
         </view>
         <view class="member-history-legend"><text><i class="member-history-legend__buff"></i>增伤</text><text><i class="member-history-legend__reduction"></i>减伤</text></view>
         <canvas wx:if="{{bonusHistory.length >= 2}}" type="2d" id="memberBonusHistoryCanvas" class="member-history-chart" data-chart="member-bonus-history" bindtouchstart="onHistoryChartTouch" bindtouchmove="onHistoryChartTouch" bindtouchend="onHistoryChartTouch"></canvas>
-        <view wx:else class="member-chart-empty">{{history.length ? '历史属性样本不足' : '暂无增伤/减伤历史数据'}}</view>
+        <view wx:else class="member-history-placeholder muted">{{history.length ? '历史属性样本不足' : '暂无增伤/减伤历史数据'}}</view>
         <view wx:if="{{historyDetail}}" class="member-history-detail"><text>{{historyDetail.recordedAtText}}</text><text>增伤 {{historyDetail.damageBuffText}} · 减伤 {{historyDetail.damageReductionText}}</text></view>
       </view>
     </view>
   </view>
 </view>
-<points-notice id="points-notice" />
+<block wx:if="{{!embedded}}"><points-notice id="points-notice" /></block>

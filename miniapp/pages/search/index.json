@@ -1,5 +1,6 @@
 {
   "usingComponents": {
-    "cross-region-card": "/components/cross-region-card/index"
+    "cross-region-card": "/components/cross-region-card/index",
+    "member-dialog": "/components/member-dialog/index"
   }
 }

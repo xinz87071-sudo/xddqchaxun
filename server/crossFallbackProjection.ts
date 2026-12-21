@@ -6,7 +6,7 @@ import {
   unionHomeServerId,
   type RegionMemberEvidenceRow,
 } from './regionMergeInference.ts'
-import { normaliseObservedMountainRanges, observedMergeGridBase, observedRangeIsCovered } from './observedCrossCatalog.ts'
+import { normaliseObservedMountainRanges, observedMergeGridBase, observedRangeIsCovered, observedServerLabel } from './observedCrossCatalog.ts'
 
 export interface CrossFallbackTarget {
   sourceRegionId: number
@@ -20,22 +20,9 @@ export interface CrossFallbackPlacementInput {
   mountainReference: Pick<ReferenceUnionIndex, 'mountains'>
 }
 
-interface MountainServerRange {
-  sid: number
-  name: string
-  bid: number
-  eid: number
-}
-
 function integer(value: unknown): number | null {
   const parsed = Number(value)
   return Number.isSafeInteger(parsed) ? parsed : null
-}
-
-function serverLabel(serverId: number, mountain: MountainServerRange): string {
-  const zone = serverId - mountain.bid + 1
-  const name = mountain.name.endsWith('山') ? mountain.name : `${mountain.name}山`
-  return `${name}${zone}服`
 }
 
 export function buildCrossFallbackPlacements(
@@ -85,8 +72,8 @@ export function buildCrossFallbackPlacements(
     const lastMountain = sequenceMountains.find((mountain) => eid >= mountain.bid && eid <= mountain.eid)
     if (!firstMountain || !lastMountain) continue
 
-    const firstLabel = serverLabel(bid, firstMountain)
-    const lastLabel = serverLabel(eid, lastMountain)
+    const firstLabel = observedServerLabel(bid, firstMountain)
+    const lastLabel = observedServerLabel(eid, lastMountain)
     const label = bid === eid ? firstLabel : `${firstLabel}-${lastLabel}`
     placements.set(key, {
       sourceRegionId: target.sourceRegionId,

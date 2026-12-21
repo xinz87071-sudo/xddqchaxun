@@ -111,6 +111,7 @@ function fallbackChunks(result, meta) {
 
 Page({
   data: {
+    memberTarget: null,
     input: '',
     query: '',
     scope: 'all',
@@ -135,6 +136,10 @@ Page({
     sortIndex: 0, directionIndex: 1, directions: ['升序', '降序'],
     offset: 0, memberTotal: 0, page: 1, pages: 1, filterError: '',
     batchOpen: false, batchText: '', batchPending: false, batchError: '', batchReport: null,
+  },
+
+  closeMember() {
+    this.setData({ memberTarget: null })
   },
 
   onShareAppMessage() {
@@ -533,7 +538,7 @@ Page({
     const unionId = String(row.unionId || '')
     const memberId = String(row.playerId || '')
     if (!Number.isInteger(regionId) || regionId < 1 || !unionId || !memberId) return
-    wx.navigateTo({ url: `/pages/member-detail/index?regionId=${encodeURIComponent(regionId)}&unionId=${encodeURIComponent(unionId)}&memberId=${encodeURIComponent(memberId)}` })
+    this.setData({ memberTarget: { regionId, unionId, memberId } })
   },
 
   compareMember(event) {

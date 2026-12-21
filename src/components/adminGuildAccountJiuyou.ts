@@ -43,14 +43,11 @@ export async function requestCurrentJsonJiuyouGroupCapture(
   account: Pick<SafeCrossAccount, 'id' | 'label' | 'crossServerName' | 'canUseExistingLoginJson'>,
   options: {
     busy: boolean
-    confirmStart: (message: string) => boolean
     startRequest: (accountId: string) => Promise<{ ok: true; jobId: string; status: 'queued' }>
     onConfirmed?: () => void
   },
 ) {
   if (account.canUseExistingLoginJson !== true || options.busy) return null
-  const name = account.crossServerName || account.label
-  if (!options.confirmStart(`优先使用“${name}”当前已有 JSON 采集九幽分组、积分排名与妖盟战力，链路与本地 MuMu 一致；会话失效时仅重新登录一次，渠道要求验证码时自动处理；验证码处理失败、超时或取消即停止。采集后入库并补齐已有分组，结果齐全时结算，可由管理员审核发布，不自动发布。继续吗？`)) return null
   options.onConfirmed?.()
   return options.startRequest(account.id)
 }

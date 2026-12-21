@@ -5,6 +5,7 @@ import type {
   MountainReference,
 } from '../src/localData/types.ts'
 import { getSpecialLinkedRanges } from '../src/localData/specialLinkedRanges.ts'
+import { mountainSlices } from '../src/localData/mountainSlices.ts'
 
 const VALID_REGION_SIZES = new Set([1, 4, 8, 16, 32])
 
@@ -96,9 +97,14 @@ function sequenceIndex(reference: MountainReference): ServerSequenceIndex | null
     if (sid == null) return null
     sidCounts.set(sid, (sidCounts.get(sid) ?? 0) + 1)
 
-    const row = parseMountain(rawRow as ReferenceMountain)
-    if (!row) return null
-    parsedRows.push(row)
+    if (rawRow.unnumbered) continue
+    const slices = mountainSlices(rawRow)
+    if (!slices.length) return null
+    for (const slice of slices) {
+      const row = parseMountain(slice)
+      if (!row) return null
+      parsedRows.push(row)
+    }
   }
 
   if ([...sidCounts.values()].some((count) => count !== 1)) return null

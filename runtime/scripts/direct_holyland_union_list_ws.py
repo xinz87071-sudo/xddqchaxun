@@ -1187,7 +1187,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-include-members", dest="include_members", action="store_false")
     p.add_argument("--include-join-server", action="store_true", default=False)
     p.add_argument("--save-raw-frames", action="store_true", default=False)
-    p.add_argument("--sleep", type=float, default=0.05)
+    p.add_argument("--sleep", type=float, default=0.03)
     return p
 
 

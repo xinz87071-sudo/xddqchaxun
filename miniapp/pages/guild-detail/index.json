@@ -1,3 +1,6 @@
 {
-  "navigationBarTitleText": "妖盟详情"
+  "navigationBarTitleText": "妖盟详情",
+  "usingComponents": {
+    "member-dialog": "/components/member-dialog/index"
+  }
 }

@@ -3,7 +3,7 @@ import type {
   MergeBandLabel,
   MergeTier,
 } from '../src/localData/types.ts'
-import type { ObservedMountainRange } from './observedCrossCatalog.ts'
+import { observedServerLabel, type ObservedMountainRange } from './observedCrossCatalog.ts'
 
 const VALID_TIERS = new Set<number>([1, 4, 8, 16, 32])
 // A merge candidate is at most 32 slots. Refuse exceptionally broad mountain
@@ -298,17 +298,12 @@ function tierLabel(tier: MergeTier): MergeBandLabel {
   return tier === 1 ? '不合区' : `${tier}合区` as MergeBandLabel
 }
 
-function endpointLabel(serverId: number, mountain: ObservedMountainRange): string {
-  const mountainName = mountain.name.endsWith('山') ? mountain.name : `${mountain.name}山`
-  return `${mountainName}${serverId - mountain.bid + 1}服`
-}
-
 function rangeName(bid: number, eid: number, mountains: readonly ObservedMountainRange[]): string | null {
   const first = mountains.find((mountain) => bid >= mountain.bid && bid <= mountain.eid)
   const last = mountains.find((mountain) => eid >= mountain.bid && eid <= mountain.eid)
   if (!first || !last) return null
-  const firstLabel = endpointLabel(bid, first)
-  const lastLabel = endpointLabel(eid, last)
+  const firstLabel = observedServerLabel(bid, first)
+  const lastLabel = observedServerLabel(eid, last)
   return bid === eid ? firstLabel : `${firstLabel}-${lastLabel}`
 }
 

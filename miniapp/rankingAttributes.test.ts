@@ -314,7 +314,6 @@ describe('miniapp attribute ranking modes', () => {
         rows: [{
           board,
           attributeMode,
-          growthDays: Number(url.searchParams.get('days')),
           attributeFirst: attributeMode === 'damage' ? '400' : null,
           attributeSecond: attributeMode === 'damage' ? '-40' : null,
           attributeSum: attributeMode === 'damage' ? '360' : null,
@@ -346,16 +345,17 @@ describe('miniapp attribute ranking modes', () => {
       showGrowthPaired: true,
       showGrowthScalar: false,
       primaryMetric: '+36%',
-      growthFirstLabel: '近30日 平均增伤增幅',
+      growthPeriodLabel: '近30日增幅',
+      firstLabel: '平均增伤',
       growthFirstText: '+40%',
-      growthSecondLabel: '平均减伤增幅',
+      secondLabel: '平均减伤',
       growthSecondText: '-4%',
     })
 
     await page.selectGrowthDays({ currentTarget: { dataset: { days: '7' } } })
     expect(requests.at(-1)?.searchParams.get('days')).toBe('7')
     expect(page.data.growthDays).toBe(7)
-    expect(page.data.rows[0].growthFirstLabel).toBe('近7日 平均增伤增幅')
+    expect(page.data.rows[0].growthPeriodLabel).toBe('近7日增幅')
 
     await page.selectAttributeMode({ currentTarget: { dataset: { mode: 'dodge' } } })
     expect(requests.at(-1)?.searchParams.get('attribute')).toBe('dodge')

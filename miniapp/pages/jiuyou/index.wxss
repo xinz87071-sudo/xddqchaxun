@@ -1,11 +1,22 @@
+@import "../../components/header-action.wxss";
+
 .page-header { margin: 12rpx 0 28rpx; }
 .jiuyou-page--guest .page-header { margin-top: 42rpx; margin-bottom: 36rpx; }
-.jiuyou-page-actions { display: flex; align-items: stretch; gap: 14rpx; margin: -4rpx 0 24rpx; }
-.jiuyou-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); flex: 1; min-width: 0; gap: 10rpx; }
-.jiuyou-tab { display: flex !important; flex: 1; align-items: center; justify-content: center; width: 100%; min-height: 72rpx; margin: 0; padding: 0 !important; box-sizing: border-box; border: 1rpx solid var(--border); border-radius: 8rpx; color: var(--fg-secondary); background: var(--bg-s1); font-size: 25rpx; line-height: 1.2; text-align: center; }
-.jiuyou-tab--active { border-color: var(--primary); color: #fff; background: var(--primary); }
-.jiuyou-refresh { display: flex !important; flex: 0 0 116rpx; align-items: center; justify-content: center; min-height: 72rpx; margin: 0; padding: 0; box-sizing: border-box; border: 1rpx solid var(--border-strong); border-radius: 8rpx; color: var(--fg); background: var(--bg-s1); font-size: 24rpx; line-height: 1.2; text-align: center; }
-.jiuyou-refresh[disabled] { color: var(--fg-tertiary); background: var(--bg-s2); }
+.jiuyou-header-tools { display: flex; flex: none; align-items: center; gap: 12rpx; }
+.jiuyou-refresh:not(.header-action--pressed) .header-action__face { border-color: #d3e0dd; color: #466760; background: #fff; }
+.jiuyou-refresh__icon--busy { animation: jiuyou-spin 1s linear infinite; }
+@keyframes jiuyou-spin { to { transform: rotate(360deg); } }
+.jiuyou-page-actions { margin: -4rpx 0 24rpx; }
+.jiuyou-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12rpx; }
+.jiuyou-tabs .jiuyou-tab {
+  display: flex !important; align-items: center; justify-content: center; box-sizing: border-box;
+  width: 100% !important; min-width: 0; max-width: 100%; min-height: 70rpx; margin: 0; padding: 0 !important;
+  border: 1rpx solid var(--border); border-radius: 14rpx; color: var(--fg-secondary); background: var(--bg-s1);
+  font-size: 25rpx; line-height: 1.2; white-space: nowrap;
+}
+.jiuyou-tab::after { border: 0; }
+.jiuyou-tabs .jiuyou-tab--active { border-color: var(--primary); color: #fff; background: var(--primary); }
+.jiuyou-refresh[disabled] { color: var(--fg-tertiary); background: transparent; }
 .jiuyou-filters { display: grid; gap: 18rpx; padding: 24rpx; }
 .jiuyou-filter-field { display: grid; gap: 10rpx; min-width: 0; }
 .jiuyou-filter-picker { display: block; width: 100%; min-height: 78rpx; }
@@ -57,6 +68,5 @@
 .empty-state { padding-top: 8rpx; }
 .refreshing { position: fixed; right: 28rpx; bottom: 40rpx; padding: 12rpx 18rpx; border-radius: 8rpx; color: #fff; background: rgba(24, 35, 38, .78); font-size: 23rpx; }
 
-.jiuyou-tabs .jiuyou-tab { min-width: 0; min-height: 64rpx; white-space: nowrap; }
 .jiuyou-group .jiuyou-forecast-row { min-height: 80rpx; }
 .jiuyou-forecast-row .jiuyou-power { font-variant-numeric: tabular-nums; }

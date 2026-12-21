@@ -148,6 +148,14 @@
         <button class="profile-mini-binding__unbind" loading="{{unbinding}}" disabled="{{unbinding || pointsAdBusy || passwordBusy}}" bindtap="unbindMini">解除小程序绑定</button>
       </view>
     </view>
+
+    <view class="profile-sheet account-panel">
+      <button class="menu-row" bindtap="openCommunity" aria-label="微信交流群，查看入群二维码">
+        <image class="row-icon" src="/assets/profile/community.png" aria-hidden="true" /><text>微信交流群</text>
+        <text class="row-value row-value--green">入群二维码</text><view class="row-arrow"></view>
+      </button>
+    </view>
   </block>
   <membership-dialog wx:if="{{membershipOpen}}" active="{{user && user.flagship_active}}" bind:close="closeMembership" />
+  <community-dialog wx:if="{{communityOpen}}" bind:close="closeCommunity" />
 </view>

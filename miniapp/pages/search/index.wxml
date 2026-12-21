@@ -1,3 +1,4 @@
+<page-meta page-style="{{memberTarget ? 'overflow:hidden;' : ''}}" />
 <view class="page theme-{{theme}} search-page">
   <view class="page-header page-header--with-share">
     <view class="page-header__copy">
@@ -98,4 +99,5 @@
   <view wx:if="{{searched && scope === 'regions' && crossDone && !resultCount && !crossError && !accessDenied}}" class="surface empty">未找到匹配数据</view>
   <view wx:if="{{!searched && !loading && !crossLoading}}" class="surface empty">输入关键词或有效筛选条件开始搜索</view>
 </view>
+<member-dialog wx:if="{{memberTarget}}" target="{{memberTarget}}" bind:close="closeMember" />
 <points-notice id="points-notice" />
