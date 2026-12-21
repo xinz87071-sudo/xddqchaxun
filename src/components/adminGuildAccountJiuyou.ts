@@ -19,6 +19,7 @@ export function projectJiuyouGroupAccountData(job: JiuyouGroupAccountData): Jiuy
 export interface JiuyouGroupAccountJobStatus extends JiuyouGroupAccountData {
   accountId: string
   status: 'queued' | 'running' | 'success' | 'failed'
+  progress?: number
   groupCount?: number
   addedGroupCount?: number
   sessionRefreshAttempted?: boolean
@@ -36,7 +37,14 @@ export type JiuyouGroupAccountJobResponse = Pick<
   'status' | 'groupCount' | 'addedGroupCount' | 'sessionRefreshAttempted' | 'sessionRefreshRecovered' | 'originalWSFailureReason'
 > & JiuyouGroupAccountData & {
   id?: string
+  progress?: number
   accounts?: JiuyouGroupAccountRecoveryFields[]
+}
+
+/** Keep a rendered progress bar inside 0..100 and drop non-numeric poll noise. */
+export function normalizeJiuyouCaptureProgress(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  return Math.min(100, Math.max(0, Math.round(value)))
 }
 
 export async function requestCurrentJsonJiuyouGroupCapture(
@@ -80,7 +88,12 @@ export function createJiuyouGroupAccountJobPoller(options: {
       if (disposed || finished) return
       if (job.id != null && job.id !== options.jobId) throw new Error('采集任务编号不匹配')
       if (job.status === 'queued' || job.status === 'running') {
-        options.onStatus({ accountId: options.accountId, status: job.status })
+        const progress = normalizeJiuyouCaptureProgress(job.progress)
+        options.onStatus({
+          accountId: options.accountId,
+          status: job.status,
+          ...(progress != null ? { progress } : {}),
+        })
         return
       }
       finished = true

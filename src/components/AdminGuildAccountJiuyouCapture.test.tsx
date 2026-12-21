@@ -37,6 +37,7 @@ function renderCaptureControl(input: {
   busy?: boolean
   starting?: boolean
   running?: boolean
+  progress?: number
   result?: Parameters<typeof CrossAccountJiuyouGroupCaptureControl>[0]['result']
   onStart?: (account: SafeCrossAccount) => void | Promise<void>
 }) {
@@ -45,6 +46,7 @@ function renderCaptureControl(input: {
     busy: input.busy ?? false,
     starting: input.starting ?? false,
     running: input.running ?? false,
+    progress: input.progress,
     result: input.result,
     onStart: input.onStart || (() => undefined),
   })
@@ -134,6 +136,43 @@ describe('current-JSON Jiuyou group capture on cross-account cards', () => {
       startRequest,
     })
     expect(startRequest).toHaveBeenCalledExactlyOnceWith('cross/account-a')
+  })
+
+  it('shows a small running progress bar and ignores non-numeric progress updates', async () => {
+    const statuses: JiuyouGroupAccountJobStatus[] = []
+    const runningPoller = createJiuyouGroupAccountJobPoller({
+      accountId: account.id,
+      jobId: 'running-progress-job',
+      fetchJob: async () => ({ status: 'running' as const, progress: 42.6 }),
+      onStatus: status => statuses.push(status),
+      schedule: () => 'running-timer',
+      cancel: vi.fn(),
+    })
+    await runningPoller.start()
+    expect(statuses).toEqual([{ accountId: account.id, status: 'running', progress: 43 }])
+    const running = renderToStaticMarkup(renderCaptureControl({ running: true, progress: statuses[0].progress }))
+    expect(running).toContain('九幽分组采集进度')
+    expect(running).toContain('value="43"')
+    expect(running).toContain('43%')
+    expect(running).toContain('九幽分组采集中')
+
+    const clamped = renderToStaticMarkup(renderCaptureControl({ running: true, progress: 140 }))
+    expect(clamped).toContain('value="100"')
+    expect(clamped).toContain('100%')
+    const idle = renderToStaticMarkup(renderCaptureControl({ running: true }))
+    expect(idle).toContain('value="0"')
+
+    const noisy: JiuyouGroupAccountJobStatus[] = []
+    const noisyPoller = createJiuyouGroupAccountJobPoller({
+      accountId: account.id,
+      jobId: 'noisy-progress-job',
+      fetchJob: async () => ({ status: 'running' as const, progress: '42' as unknown as number }),
+      onStatus: status => noisy.push(status),
+      schedule: () => 'noisy-timer',
+      cancel: vi.fn(),
+    })
+    await noisyPoller.start()
+    expect(noisy).toEqual([{ accountId: account.id, status: 'running' }])
   })
 
   it('independently polls queued and running Jiuyou status, then displays this account group count', async () => {

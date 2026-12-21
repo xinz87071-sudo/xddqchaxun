@@ -41,7 +41,7 @@ import {
   saveCurrentManualRatingRangeAndStart,
   type ManualRatingRange,
 } from './adminGuildAccountManualRating'
-import type { JiuyouGroupAccountData } from './adminGuildAccountJiuyou'
+import { normalizeJiuyouCaptureProgress, type JiuyouGroupAccountData } from './adminGuildAccountJiuyou'
 import { useAccountJiuyouGroupJobs } from './adminGuildAccountJiuyouJobs'
 import { jiuyouSettlementStateLabel } from './adminJiuyouSettlement'
 import { MountainRangeFilter } from './MountainRangeFilter'
@@ -162,6 +162,7 @@ export function CrossAccountJiuyouGroupCaptureControl({
   busy,
   starting,
   running,
+  progress,
   queryError,
   result,
   onStart,
@@ -170,10 +171,12 @@ export function CrossAccountJiuyouGroupCaptureControl({
   busy: boolean
   starting: boolean
   running: boolean
+  progress?: number
   queryError?: string
   result?: JiuyouGroupAccountResult
   onStart: (account: SafeCrossAccount) => void | Promise<void>
 }) {
+  const captureProgress = normalizeJiuyouCaptureProgress(progress)
   return (
     <>
       <button
@@ -185,7 +188,15 @@ export function CrossAccountJiuyouGroupCaptureControl({
         <Layers3 size={14} aria-hidden="true" />
         {starting ? '启动中…' : running ? '九幽分组采集中…' : '当前 JSON 采集九幽分组'}
       </button>
-      {(running || starting) && <small role="status">九幽分组采集中</small>}
+      {(running || starting) && (
+        <>
+          <small role="status">九幽分组采集中</small>
+          <div className="admin-account-jiuyou-progress">
+            <progress max={100} value={captureProgress ?? 0} aria-label="九幽分组采集进度" />
+            <span>{captureProgress ?? 0}%</span>
+          </div>
+        </>
+      )}
       {running && queryError && <small role="alert">任务进度查询异常，将继续查询原任务（不会重新启动）：{queryError}</small>}
       {!running && !starting && result && (
         <>
@@ -1034,6 +1045,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
                           busy={accountJobBusy}
                           starting={startingJiuyouGroups}
                           running={collectingJiuyouGroups}
+                          progress={jiuyouJob?.progress}
                           queryError={jiuyouJob?.queryError}
                           result={jiuyouResult}
                           onStart={startJiuyouGroupCapture}
