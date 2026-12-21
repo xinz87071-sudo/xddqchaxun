@@ -2438,9 +2438,48 @@ describe('jiuyou zone power board and mountain range', () => {
     expect(board!.mountainRange).toEqual({ minSid: 1, maxSid: 6, startName: '蓬莱山', endName: '嵩山' })
   })
 
+  it('merges same-week group retries without losing untouched groups or restoring removed members', () => {
+    const original = makeCapture('a', 2, 'upper', [
+      makeGroup('divine', '神威A', [
+        { id: 'keep', name: '旧名', power: '1000' },
+        { id: 'gone', name: '已移出', power: '5000' },
+      ]),
+      makeGroup('elite', '精锐A', [{ id: 'other', name: '未重采', power: '200' }]),
+    ])
+    const retry = makeCapture('b', 2, 'upper', [
+      makeGroup('divine', '神威A', [
+        { id: 'keep', name: '新名', power: '' },
+        { id: 'new', name: '新盟', power: '400' },
+      ]),
+    ], { createdAt: '2026-08-02T03:00:00Z' })
+    const board = buildJiuyouZonePowerBoard([retry, original], { zone: 1 })
+    expect(board?.rows.map(row => [row.unionId, row.name, row.power])).toEqual([
+      ['keep', '新名', '1000'], ['new', '新盟', '400'], ['other', '未重采', '200'],
+    ])
+  })
+
+  it('lists all normal zones for the chosen month and selects the latest regular week per zone', () => {
+    const groups = [makeGroup('elite', '精锐A', [{ id: 'z', name: '参赛盟', power: '99' }])]
+    const captures = [
+      makeCapture('older-zone', 2, 'lower', groups, { zone: 8 }),
+      makeCapture('newer-zone', 3, 'upper', groups, { zone: 7 }),
+      makeCapture('other-half', 3, 'lower', groups, { zone: 7 }),
+      makeCapture('final', 4, 'final', groups, { zone: 1 }),
+      makeCapture('pending', 4, 'upper', groups, { zone: 9, publishedAt: null }),
+      makeCapture('bad-week', 5, 'upper', groups, { zone: 8 }),
+      makeCapture('other-month', 4, 'upper', groups, { zone: 6, eventMonth: '2026-07' }),
+    ]
+    expect(buildJiuyouZonePowerBoard(captures, { zone: 8 })).toMatchObject({ availableZones: [7, 8], weekIndex: 2 })
+    expect(buildJiuyouZonePowerBoard(captures, { zone: 7 })).toMatchObject({ availableZones: [7, 8], weekIndex: 3 })
+    expect(buildJiuyouZonePowerBoard(captures, { zone: 1 })).toMatchObject({ availableZones: [7, 8], rows: [] })
+    expect(buildJiuyouZonePowerBoard(captures, { zone: 7, eventMonth: '2026-06' })).toMatchObject({
+      eventMonth: '2026-06', availableZones: [], rows: [],
+    })
+  })
+
   it('returns an empty board for a zone without published captures and null without a zone', () => {
     const board = buildJiuyouZonePowerBoard([], { zone: 4, eventMonth: '2026-08' })
-    expect(board).toEqual({ zone: 4, eventMonth: '2026-08', weekIndex: 0, mountainRange: null, rows: [] })
+    expect(board).toEqual({ zone: 4, eventMonth: '2026-08', availableZones: [], weekIndex: 0, mountainRange: null, rows: [] })
     expect(buildJiuyouZonePowerBoard([], {})).toBeNull()
   })
 })

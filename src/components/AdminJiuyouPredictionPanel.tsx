@@ -25,11 +25,11 @@ export function AdminJiuyouPredictionPanel({ captures, eventMonth, zone, disable
   const result = useMemo(() => {
     if (!source.capture) return { prediction: null, message: source.message }
     try {
-      return { prediction: predictJiuyouNextWeek(source.capture), message: source.message }
+      return { prediction: predictJiuyouNextWeek(source.capture, undefined, captures), message: source.message }
     } catch (error) {
       return { prediction: null, message: error instanceof Error ? error.message : '快照不完整，暂时无法预测' }
     }
-  }, [source])
+  }, [source, captures])
   // Reset both the preview and in-flight exports when the input actually changes.
   const revision = useMemo(() => JSON.stringify([source.capture?.id, result.prediction]), [source.capture, result.prediction])
   return (

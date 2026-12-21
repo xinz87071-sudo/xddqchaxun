@@ -19,6 +19,34 @@ export function group(tier: JiuyouTier, label: string, alliances: JiuyouAlliance
 
 export const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 
+/** Three published snapshots. W1/W2 promotion points are cleared, W3 board is complete. */
+export function week4Inputs(): JiuyouCapture[] {
+  return [1, 2, 3].map(n => {
+    const groups: JiuyouGroupCapture[] = []
+    const count = n + 1
+    for (let j = 0; j < count; j++) {
+      const rows = Array.from({ length: 12 }, (_, seed) => {
+        const id = seed * count + j
+        return alliance(id, { seedRank: seed + 1, power: String(5000 - id) })
+      })
+      groups.push(group('divine', '神威' + LETTERS[j], rows))
+    }
+    for (let j = 0; j < 12 - count; j++) {
+      const rows = Array.from({ length: 12 }, (_, seed) => {
+        const index = seed * (12 - count) + j
+        const id = count * 12 + index
+        const promoted = n < 3 && index < 12
+        return alliance(id, { seedRank: seed + 1, power: String(5000 - id), score: promoted ? 0 :
+          n === 1 ? 11 : n === 2 ? 10 : index < 12 ? 22 : 8,
+          weeklyPoints: promoted ? null : 12 - seed, overallRank: index + 1 })
+      })
+      groups.push(group('elite', '精锐' + LETTERS[j], rows))
+    }
+    return capture({ id: 'w' + n, weekIndex: n, resultWeekIndex: n, publishedAt: '2026-12-0' + n + 'T00:00:00Z',
+      hasSettledScores: n !== 1, groups })
+  })
+}
+
 export function capture(overrides: Partial<JiuyouCapture> = {}): JiuyouCapture {
   return {
     id: 'capture-1',

@@ -1,11 +1,12 @@
 import type { JiuyouAllianceRow, JiuyouCapture, JiuyouTier } from '../../localData/types.ts'
+import { week4Draw, type Week4Method } from './week4.ts'
 
 /**
- * 九幽争霸 第 2-4 周分组预测（客户端版本，与脚本 predict_jiuyou_groups.py 规则一致）。
+ * 九幽争霸 第 2-4 周分组预测（管理端预览、批量导出和服务端发布共用）。
  *
  * 规则：
  * 1. 原神威：按快照 power 降序循环分配到下周神威组（组数 = 本周 + 1）；
- *    目标周为第 4 周时整体后移一组（第 1 名去神威B，E 组第一去神威A）。
+ *    第 4 周按晋升批次从新到旧连续轮排，优先使用同月同半区前两周历史。
  * 2. 精锐晋升 12 盟：按精锐周榜顺序（周榜积分降序，同分战力降序）取前 12，
  *    按周榜顺序循环分配，独立从神威A起排。
  * 3. 精锐未晋升者：按快照 overallRank 升序（同分战力降序）循环分配到新精锐组
@@ -56,6 +57,7 @@ export interface JiuyouNextWeekPrediction {
   eliteGroupCount: number
   promotionMode: JiuyouPredictionPromotionMode
   divineOffset: number
+  week4Method?: Week4Method
   promoted: JiuyouPredictionPromoted[]
   groups: JiuyouPredictionGroup[]
 }
@@ -135,7 +137,9 @@ export function pickJiuyouPromoted(
 /**
  * 用第 W 周采集快照预测第 W+1 周分组。
  */
-export function predictJiuyouNextWeek(input: PredictionInput, targetWeek?: number): JiuyouNextWeekPrediction {
+export function predictJiuyouNextWeek(
+  input: PredictionInput, targetWeek?: number, history: PredictionInput[] = [],
+): JiuyouNextWeekPrediction {
   const capture: JiuyouCapture = { ...input, publishedAt: input.publishedAt ?? null }
   if (capture.half !== 'upper' && capture.half !== 'lower') {
     throw new Error('只有上下半区常规周采集可以做下周分组预测')
@@ -178,11 +182,12 @@ export function predictJiuyouNextWeek(input: PredictionInput, targetWeek?: numbe
   const buckets = new Map<string, JiuyouPredictionMember[]>()
   for (const label of [...divineLabels, ...eliteLabels]) buckets.set(label, [])
 
-  // 原神威：战力降序循环，目标第 4 周整体后移一组。
+  // sourceRank 仍是原神威战力名次，落组位置另由第 4 周分批模型计算。
   const divineOffset = target === 4 ? 1 : 0
   const oldDivine = divine.sort(byPower)
+  const draw = target === 4 ? week4Draw(capture, history, oldDivine) : null
   oldDivine.forEach((alliance, index) => {
-    const label = divineLabels[(index + divineOffset) % divineGroupCount]
+    const label = divineLabels[draw ? draw.positions.get(alliance.unionId)! : index % divineGroupCount]
     buckets.get(label)!.push({
       seed: 0,
       unionId: alliance.unionId,
@@ -216,6 +221,9 @@ export function predictJiuyouNextWeek(input: PredictionInput, targetWeek?: numbe
     })
   })
 
+  if (draw && divineLabels.some(label => buckets.get(label)!.length !== 12)) {
+    throw new Error('第 4 周神威分组人数异常，已停止生成')
+  }
   // 精锐未晋升者：overallRank 升序（同分战力降序）循环。
   const remainingElite = elite.filter(alliance => !promotedIds.has(alliance.unionId))
   if (remainingElite.length < eliteGroupCount || remainingElite.some(row => !Number.isInteger(row.overallRank) || row.overallRank! < 1)) {
@@ -254,6 +262,7 @@ export function predictJiuyouNextWeek(input: PredictionInput, targetWeek?: numbe
     eliteGroupCount,
     promotionMode: mode,
     divineOffset,
+    ...(draw && { week4Method: draw.method }),
     promoted: promotedOut,
     groups,
   }
@@ -309,7 +318,9 @@ export function resolveJiuyouPredictionSource(
 export function predictionNotes(prediction: JiuyouPosterData): string[] {
   const notes: string[] = []
   if (prediction.promotionMode === 'preslotted') notes.push('周榜积分缺失，晋升顺序按占位名次估算，落组仅供参考。')
-  if (prediction.divineOffset) notes.push('第 4 周原神威从 B 组起排，晋升盟仍从 A 组起排。')
+  if (prediction.week4Method === 'balanced') notes.push('第 4 周历史不足，已预留晋升名额，按战力均衡分组。')
+  if (prediction.week4Method === 'seed') notes.push('第 4 周分批轮排，部分晋升积分缺失，按组内种子估算。')
+  if (prediction.week4Method === 'cohorts') notes.push('第 4 周按晋升批次和积分推算，神威每组 12 盟。')
   if (prediction.fromWeek === 1) notes.push('首周排名可能受上月结算影响。')
   return notes
 }

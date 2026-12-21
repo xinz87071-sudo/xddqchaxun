@@ -460,6 +460,40 @@ describe('Jiuyou forecast and zone board', () => {
       expect(p.data.visibleGroups).toEqual([])
     }
   })
+  it('keeps a shared older zone when the latest week only has another zone and switches boards', async () => {
+    const get = vi.fn().mockImplementation(async (path: string) => {
+      const zone = Number(new URL(path, 'https://fixture.invalid').searchParams.get('zone'))
+      return { ...base, capture: null, zonePower: { zone, eventMonth: '2026-12', availableZones: [1, 8],
+        weekIndex: zone === 8 ? 2 : 3, rows: [{ rank: 1, name: '参赛盟' + zone, half: 'lower', power: '7500' }] } }
+    })
+    const p = page('jiuyou', get)
+    await p.onLoad({ jy: '1', view: 'power', eventMonth: '2026-12', zone: '8' })
+    expect(p.data.zoneOptions.map((option: any) => option.value)).toEqual(['1', '8'])
+    expect(p.data.selectedZoneLabel).toBe('第 8 战区')
+    expect(p.data.zoneBoard).toMatchObject({ zone: 8, weekIndex: 2, range: '山头范围暂缺' })
+    expect(p.onShareAppMessage().path).toContain('view=power&zone=8')
+    p.selectZone({ detail: { value: '0' } })
+    await vi.waitFor(() => expect(p.data.zoneBoard?.rows[0].name).toBe('参赛盟1'))
+    expect(p.data.selectedZoneLabel).toBe('第 1 战区')
+  })
+
+  it('loads the available zone after a month change and keeps refresh valid on an empty board', async () => {
+    const empty = { zone: 1, eventMonth: '2026-12', availableZones: [8], rows: [] }
+    const get = vi.fn()
+      .mockResolvedValueOnce({ ...base, zonePower: empty })
+      .mockResolvedValueOnce({ ...base, zonePower: { ...empty, zone: 8, rows: [{ name: '第八战区', power: '9' }] } })
+      .mockResolvedValue({ ...base, zonePower: { ...empty, zone: 8, availableZones: [] } })
+    const p = page('jiuyou', get)
+    await p.onLoad({ jy: '1', view: 'power', eventMonth: '2026-12', zone: '1' })
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(get.mock.lastCall?.[0]).toContain('view=power&zone=8')
+    expect(p.data.zoneBoard.zone).toBe(8)
+    await p.load()
+    expect(p.data.zoneBoard).toBeNull()
+    await p.load()
+    expect(get.mock.lastCall?.[0]).toContain('view=power&zone=8')
+  })
+
   it('requests zone power without a half filter and ignores a late forecast', async () => {
     let finish!: (value: unknown) => void
     const get = vi.fn().mockResolvedValueOnce(base).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))

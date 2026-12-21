@@ -83,7 +83,7 @@ function zoneBoard(board, request) {
   const mountain = (name, sid) => name ? `${name}（#${sid}）` : `#${sid}`
   return {
     eventMonth: board.eventMonth, zone: board.zone, weekIndex: board.weekIndex,
-    range: range ? `${mountain(range.startName, range.minSid)} ～ ${mountain(range.endName, range.maxSid)}` : '',
+    range: range ? `${mountain(range.startName, range.minSid)} ～ ${mountain(range.endName, range.maxSid)}` : '山头范围暂缺',
     rows: board.rows.map(row => ({ ...row, powerText: formatPower(row.power), halfLabel: halfLabel(row.half) })),
   }
 }
@@ -153,10 +153,13 @@ function presentGroup(group, resultView, finalPhase) {
   }
 }
 
-function buildNavigationOptions({ navigation, capture, monthly, predictions, view, eventMonth, weekIndex, finalPhase, zone, half, groupLabel, monthlyTier, resultOverrides }) {
+function buildNavigationOptions({ navigation, capture, monthly, predictions, powerZones, view, eventMonth, weekIndex, finalPhase, zone, half, groupLabel, monthlyTier, resultOverrides }) {
   const periods = Array.isArray(navigation?.periods) ? navigation.periods : []
   const rows = Array.isArray(navigation?.rows) ? navigation.rows : []
   const periodOptions = periods.map((period) => ({ value: period.eventMonth, label: period.eventMonth }))
+  if (view === 'power' && eventMonth && !periodOptions.some(item => item.value === eventMonth)) {
+    periodOptions.unshift({ value: eventMonth, label: eventMonth })
+  }
   const month = selectedOption(periodOptions, eventMonth, navigation?.eventMonth)?.value || ''
   const period = periods.find((item) => item.eventMonth === month)
   const weeks = Array.isArray(period?.weeks) ? period.weeks : []
@@ -174,10 +177,11 @@ function buildNavigationOptions({ navigation, capture, monthly, predictions, vie
     ? finalWeekIndex
     : Number(selectedOption(weekOptions, weekIndex, navigation?.weekIndex)?.value || 0)
   const sourceRows = view === 'monthly' && monthly.length ? monthly : rows
-  const zoneOptions = [...new Set(sourceRows.map((row) => Number(row.zone)).filter((value) => value > 0))]
+  const zones = view === 'power' ? powerZones : sourceRows.map(row => row.zone)
+  const zoneOptions = [...new Set(zones.map(Number).filter((value) => value > 0))]
     .sort((left, right) => left - right)
     .map((value) => ({ value: String(value), label: `第 ${value} 战区` }))
-  const selectedZone = Number(selectedOption(zoneOptions, zone, capture?.zone)?.value || 0)
+  const selectedZone = Number(selectedOption(zoneOptions, zone, capture?.zone)?.value || (view === 'power' ? zone || 1 : 0))
   const halfOptions = ['upper', 'lower']
     .filter((value) => rows.some((row) => Number(row.zone) === selectedZone && row.half === value))
     .map((value) => ({ value, label: halfLabel(value) }))
@@ -294,6 +298,7 @@ Page({
     monthlyTabClass: 'jiuyou-tab',
     predictions: [],
     zoneBoard: null,
+    powerZones: [],
     theme: 'light',
     capture: null,
     navigation: null,
@@ -369,7 +374,7 @@ Page({
     return this.load()
   },
 
-  async load() {
+  async load({ retriedZone = false } = {}) {
     const loadId = (this._loadId || 0) + 1
     this._loadId = loadId
     this._groupOffsets = null
@@ -398,6 +403,16 @@ Page({
         return this.load()
       }
       const predicting = request.view === 'forecast'
+      const board = request.view === 'power' ? zoneBoard(result.zonePower, request) : null
+      const powerZones = request.view !== 'power' ? [] : result.zonePower?.availableZones ?? [
+        ...[...(result.monthly?.rows || []), ...(result.navigation?.rows || [])]
+          .filter(row => row.half !== 'final').map(row => row.zone),
+        ...(board ? [board.zone] : []),
+      ]
+      if (!retriedZone && powerZones.length && !powerZones.includes(request.zone)) {
+        this.setData({ zone: Number(powerZones[0]) })
+        return this.load({ retriedZone: true })
+      }
       const matchesRequest = capture && (!request.eventMonth || capture.eventMonth === request.eventMonth)
         && (!request.weekIndex || Number(capture.weekIndex) === Number(request.weekIndex))
         && (!request.zone || Number(capture.zone) === Number(request.zone))
@@ -415,7 +430,8 @@ Page({
         refreshing: false,
         capture,
         predictions,
-        zoneBoard: request.view === 'power' ? zoneBoard(result.zonePower, request) : null,
+        zoneBoard: board,
+        powerZones,
         navigation: result.navigation || null,
         monthly: flattenMonthly(result.monthly),
         groupLabel: linkedGroup?.label || (scopeChanged || shared ? '' : this.data.groupLabel),
@@ -448,6 +464,7 @@ Page({
       capture: this.data.capture,
       monthly: this.data.monthly,
       predictions: this.data.predictions,
+      powerZones: this.data.powerZones,
       view: this.data.view,
       eventMonth: this.data.eventMonth,
       weekIndex: this.data.weekIndex,
