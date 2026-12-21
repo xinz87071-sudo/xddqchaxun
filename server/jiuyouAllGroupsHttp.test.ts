@@ -179,9 +179,6 @@ args = sys.argv[1:]
 account_id = args[args.index('--account-id') + 1]
 job_id = args[args.index('--job-id') + 1]
 outputs = Path(os.environ['XDDQ_OUTPUTS_ROOT'])
-if (Path(os.environ['XDDQ_TEST_CAPTURE_DIR']) / 'hold-single-capture').exists():
-    import time
-    time.sleep(2)
 captures_path = outputs / 'jiuyou_admin' / 'captures.json'
 job_path = outputs / 'jiuyou_jobs' / (job_id + '.json')
 captures_path.parent.mkdir(parents=True, exist_ok=True)
@@ -631,6 +628,19 @@ it('exercises the configured-pool all-groups HTTP contract with offline fixture 
       if (account.password) expect(planJson).not.toContain(account.password)
     }
 
+    // HTTP admission is no longer a site-wide mutex. Actual game-account
+    // contention is enforced inside the Python worker, tested separately.
+    const concurrentBatch = await postAllGroups(fixture)
+    expect(concurrentBatch.status).toBe(202)
+    const concurrentStart = await concurrentBatch.json() as { jobId: string }
+    const singleAccountCapture = await fixture.adminRequest('/local-admin/jiuyou/captures', {
+      method: 'POST',
+      headers: { Origin: fixture.base, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accountId: 'fixture-ready-a' }),
+    })
+    expect(singleAccountCapture.status).toBe(202)
+    await singleAccountCapture.arrayBuffer()
+
     // Discovery is not rejected merely because an unrelated batch is running.
     const guildDiscovery = await fixture.request('/api/registration/discovery', {
       method: 'POST', headers: { Origin: fixture.base, 'Content-Type': 'application/json' },
@@ -640,6 +650,7 @@ it('exercises the configured-pool all-groups HTTP contract with offline fixture 
     await guildDiscovery.arrayBuffer()
 
     const summaryJob = await waitForStatus(fixture, started.jobId!, 'success')
+    await waitForStatus(fixture, concurrentStart.jobId, 'success')
     expect(summaryJob).toMatchObject({
       id: started.jobId,
       type: 'jiuyou-all-group-capture',
@@ -827,13 +838,13 @@ it('starts single-account and pool-wide existing-JSON captures from runtime fixt
     expect(singlePlanJson).not.toContain('login_materials')
     expect(singlePlanJson).not.toContain('loginMaterialPath')
 
-    // Capture jobs are serialized at HTTP admission: a batch or a single-account
-    // capture while one is active is rejected with 409 collection_busy.
+    // A targeted run does not reserve the entire pool at the HTTP layer.
     const bulkDuringTarget = await postAllGroups(fixture, { existingLoginJsonOnly: true })
-    expect(bulkDuringTarget.status).toBe(409)
-    expect(await bulkDuringTarget.json()).toMatchObject({ ok: false, error: 'collection_busy' })
+    expect(bulkDuringTarget.status).toBe(202)
+    const concurrentBulk = await bulkDuringTarget.json() as { jobId: string }
     const singleJsonJob = await waitForStatus(fixture, singleJsonStart.jobId!, 'success')
     expect(singleJsonJob).toMatchObject({ type: 'jiuyou-all-group-capture', accountSuccess: 1 })
+    await waitForStatus(fixture, concurrentBulk.jobId, 'success')
     await waitForIdle(fixture)
 
     const existingJsonBatchResponse = await postAllGroups(fixture, {
@@ -898,23 +909,10 @@ it('resolves ordinary successful capture scopes from the saved capture IDs and g
       headers: { Origin: fixture.base, 'Content-Type': 'application/json' },
       body: JSON.stringify({ accountId: 'fixture-ready-a' }),
     })
-    const holdMarker = path.join(fixture.captureRoot, 'hold-single-capture')
-    await writeFile(holdMarker, 'hold first child while the second request is rejected', 'utf8')
-    let firstResponse: Response
-    let first: { jobId?: string; status?: string }
-    let blockedResponse: Response
-    try {
-      firstResponse = await startCapture()
-      first = await firstResponse.json() as { jobId?: string; status?: string }
-      expect(firstResponse.status, JSON.stringify(first)).toBe(202)
-      expect(first.jobId).toMatch(/^[0-9a-f-]{36}$/i)
-      // A second single-account capture while the first is active is rejected.
-      blockedResponse = await startCapture()
-    } finally {
-      await unlink(holdMarker).catch(() => undefined)
-    }
-    expect(blockedResponse!.status).toBe(409)
-    expect(await blockedResponse!.json()).toMatchObject({ ok: false, error: 'collection_busy' })
+    const firstResponse = await startCapture()
+    const first = await firstResponse.json() as { jobId?: string; status?: string }
+    expect(firstResponse.status, JSON.stringify(first)).toBe(202)
+    expect(first.jobId).toMatch(/^[0-9a-f-]{36}$/i)
     const firstJob = await waitForStatus(fixture, first.jobId!, 'success')
     expect(firstJob).toMatchObject({
       type: 'jiuyou-group-capture',
@@ -995,13 +993,13 @@ it('starts configured scopes without enabling the saved schedule and reloads the
     const started = await response.json() as { jobId: string }
     expect(response.status, JSON.stringify(started)).toBe(202)
     const concurrentResponse = await post({ primaryAccounts: { '3:upper': 'fixture-ready-b' }, refreshLogin: true })
-    const concurrent = await concurrentResponse.json() as { ok?: boolean; error?: string }
-    expect(concurrentResponse.status, JSON.stringify(concurrent)).toBe(409)
-    expect(concurrent).toMatchObject({ ok: false, error: 'collection_busy' })
+    const concurrent = await concurrentResponse.json() as { jobId: string }
+    expect(concurrentResponse.status, JSON.stringify(concurrent)).toBe(202)
     await waitForStatus(fixture, started.jobId, 'success')
+    await waitForStatus(fixture, concurrent.jobId, 'success')
     const after = await (await fixture.adminRequest('/local-admin/jiuyou/schedule')).json() as { config: unknown; lastRun: { id: string; accounts: unknown[] } }
     expect(after.config).toEqual(before.config)
-    expect(after.lastRun.id).toBe(started.jobId)
+    expect(after.lastRun.id).toBe(concurrent.jobId)
     const original = await (await fixture.adminRequest(`/local-admin/jiuyou/jobs/${started.jobId}`)).json() as typeof after.lastRun
     expect(original.accounts).toHaveLength(2)
     expect(original.accounts[0]).toMatchObject({ scopeKey: '1:upper', progress: 45 })
