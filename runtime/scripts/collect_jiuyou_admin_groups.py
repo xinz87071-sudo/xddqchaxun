@@ -49,7 +49,7 @@ JOBS_DIR = OUTPUTS_ROOT / 'jiuyou_jobs'
 CAPTURES_FILE = OUTPUTS_ROOT / 'jiuyou_admin' / 'captures.json'
 CHINA_TZ = dt.timezone(dt.timedelta(hours=8))
 MAX_BUSINESS_SESSION_RECOVERIES = 3
-BUSINESS_SESSION_RECOVERY_DELAY = 0.8
+BUSINESS_SESSION_RECOVERY_DELAY = 2.0
 JIUYOU_ZONE_COUNT = 20
 JIUYOU_WEEKLY_RANGE_COUNT = JIUYOU_ZONE_COUNT * 2
 JIUYOU_FINAL_RANGE_START = 16
@@ -67,6 +67,12 @@ JIUYOU_GROUP_NOT_FOUND_RET = 9501
 # it, so ranges other than the role's own half zone can only be inferred from
 # this structure (the role's own range always uses 209501's exact targets).
 JIUYOU_DIVINE_GROUPS_PER_RANGE = 4
+# One block capture reads four half zones and then every alliance's member
+# power, roughly four times the request volume of a single-half capture.
+# Keep its own pacing below the game server's 209503 rate limit (ret=30)
+# instead of relying on the global collector --sleep value.
+JIUYOU_BLOCK_COLLECT_SLEEP_SECONDS = 0.15
+JIUYOU_BLOCK_COLLECT_MEMBER_SLEEP_SECONDS = 0.25
 
 
 class JiuyouBusinessRequestError(RuntimeError):
@@ -2826,6 +2832,13 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
     ws, player_id, raw_frames = await reconnect(args)
     retry_delay = retry_delay_seconds(args)
     business_recoveries = 0
+    block_collect = bool(getattr(args, 'block_collect', False))
+    try:
+        base_sleep = max(0.0, float(getattr(args, 'sleep', 0) or 0))
+    except (TypeError, ValueError):
+        base_sleep = 0.0
+    request_sleep = max(base_sleep, JIUYOU_BLOCK_COLLECT_SLEEP_SECONDS) if block_collect else base_sleep
+    member_sleep = max(request_sleep, JIUYOU_BLOCK_COLLECT_MEMBER_SLEEP_SECONDS) if block_collect else base_sleep
 
     async def request_with_session_recovery(request_id: int, request: Callable, *params: int):
         nonlocal ws, player_id, raw_frames, business_recoveries
@@ -2969,7 +2982,7 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                     response['groupInfo'] = valid_group_rows
                     response['groupId'] = group_id
                     cells.append((offset, response))
-                    await asyncio.sleep(args.sleep)
+                    await asyncio.sleep(request_sleep)
                 discovered[range_index] = cells
                 update(
                     15 + round(24 * range_position / len(sweep_ranges)),
@@ -3009,7 +3022,7 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             groups.append(response)
             if not sweep_ranges:
                 update(15 + round(25 * index / len(direct_targets)), f'已读取分组 {index}/{len(direct_targets)}')
-            await asyncio.sleep(args.sleep)
+            await asyncio.sleep(request_sleep)
 
         if getattr(args, 'groups_only', False):
             # The all-account coordinator intentionally makes one WSS session
@@ -3038,7 +3051,7 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             targets,
             args.timeout,
             raw_frames,
-            args.sleep,
+            request_sleep,
             update,
             rank_error,
             rank_request=rank_request,
@@ -3126,7 +3139,7 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                 f'已处理妖盟战力请求 {index}/{len(union_ids)}，已获取 {power_collected_count}/{len(union_ids)}',
             )
             if not member_collection_stopped:
-                await asyncio.sleep(args.sleep)
+                await asyncio.sleep(member_sleep)
         try:
             capture = build_capture(
                 base_info,

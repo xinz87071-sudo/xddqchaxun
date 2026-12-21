@@ -423,6 +423,11 @@ let activeFullMemberUpdateMode: 'all-existing' | 'only-pending-today' | null = n
 const fullPoolControl = new CollectionJobControl(LOCAL_COLLECTION_JOBS_ROOT)
 let activeJiuyouJobId: string | null = null
 const activeJiuyouJobIds = new Set<string>()
+// Capture jobs open game WSS sessions and read 209503 member lists.  More
+// than one capture at a time from the same server IP trips the game server's
+// ret=30 throttle, so only one capture job is admitted at a time.  Local
+// export/settlement jobs stay outside this capture gate.
+const activeJiuyouCaptureJobIds = new Set<string>()
 let activeManualRatingJobId: string | null = null
 const activeManualRatingJobIds = new Set<string>()
 const pendingScopeWrites = createManualRatingScopeWrites(accountStorage, activeCollectionAccounts)
@@ -3234,6 +3239,7 @@ async function startJiuyouAllGroupsJob(
   plan: Omit<ReturnType<typeof buildJiuyouAllGroupsPlan>, 'loginMode'> & { loginMode?: 'existing_json' | 'refresh_credentials' },
   settings: JiuyouAllGroupsSettings = { concurrency: 16, intervalSeconds: 0 },
 ) {
+  if (activeJiuyouCaptureJobIds.size > 0) throw new Error('已有九幽采集任务正在执行，请稍后重试')
   const jobId = randomUUID()
   const jobFile = path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`)
   const planFile = path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.plan.json`)
@@ -3281,6 +3287,7 @@ async function startJiuyouAllGroupsJob(
   })
   activeJiuyouJobIds.add(jobId)
   activeJiuyouJobId = jobId
+  activeJiuyouCaptureJobIds.add(jobId)
   let finishing = false
   const finish = async () => {
     if (finishing) return
@@ -3293,6 +3300,7 @@ async function startJiuyouAllGroupsJob(
       // Keep an explicit terminal result even if the child wrote malformed data.
       await writeJsonAtomic(jobFile, failInterruptedJiuyouAllGroupsJob(initialJob, new Date().toISOString())).catch(() => undefined)
     } finally {
+      activeJiuyouCaptureJobIds.delete(jobId)
       activeJiuyouJobIds.delete(jobId)
       if (activeJiuyouJobId === jobId) activeJiuyouJobId = [...activeJiuyouJobIds].at(-1) ?? null
       await fs.unlink(planFile).catch(() => undefined)
@@ -3304,6 +3312,7 @@ async function startJiuyouAllGroupsJob(
 }
 
 async function startJiuyouCaptureJob(accountId: string) {
+  if (activeJiuyouCaptureJobIds.size > 0) throw new Error('已有九幽采集任务正在执行，请稍后重试')
   const jobId = randomUUID()
   await writeJsonAtomic(path.join(LOCAL_JIUYOU_JOBS_ROOT, `${jobId}.json`), {
     id: jobId,
@@ -3331,8 +3340,10 @@ async function startJiuyouCaptureJob(accountId: string) {
   })
   activeJiuyouJobIds.add(jobId)
   activeJiuyouJobId = jobId
+  activeJiuyouCaptureJobIds.add(jobId)
   activeCollectionAccounts.set(accountId, jobId)
   const clear = () => {
+    activeJiuyouCaptureJobIds.delete(jobId)
     activeJiuyouJobIds.delete(jobId)
       if (activeJiuyouJobId === jobId) activeJiuyouJobId = [...activeJiuyouJobIds].at(-1) ?? null
     if (activeCollectionAccounts.get(accountId) === jobId) activeCollectionAccounts.delete(accountId)
