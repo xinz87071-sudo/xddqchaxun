@@ -49,6 +49,7 @@ JOBS_DIR = OUTPUTS_ROOT / 'jiuyou_jobs'
 CAPTURES_FILE = OUTPUTS_ROOT / 'jiuyou_admin' / 'captures.json'
 CHINA_TZ = dt.timezone(dt.timedelta(hours=8))
 MAX_BUSINESS_SESSION_RECOVERIES = 3
+MAX_BLOCK_BUSINESS_SESSION_RECOVERIES = 12
 BUSINESS_SESSION_RECOVERY_DELAY = 2.0
 JIUYOU_ZONE_COUNT = 20
 JIUYOU_WEEKLY_RANGE_COUNT = JIUYOU_ZONE_COUNT * 2
@@ -87,7 +88,6 @@ JIUYOU_GROUP_POINT_HISTORY_MAX_CONSECUTIVE_FAILURES = 3
 JIUYOU_MEMBER_POWER_RETRIES = 1
 JIUYOU_MEMBER_POWER_RETRY_DELAY_SECONDS = 0.5
 JIUYOU_MEMBER_POWER_MAX_CONSECUTIVE_FAILURES = 3
-JIUYOU_BLOCK_GROUP_RETRY_DELAY_SECONDS = 1.0
 
 
 class JiuyouBusinessRequestError(RuntimeError):
@@ -3058,15 +3058,36 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
         cancel = getattr(args, 'login_cancel_event', None)
         if cancel is not None and cancel.is_set():
             raise asyncio.CancelledError
-        response = await request(ws, player_id, *params, args.timeout, raw_frames)
-        if response.get('ret') != 30 or not getattr(args, 'stop_on_request_error', False):
+        transient_error: BaseException | None = None
+        try:
+            response = await request(ws, player_id, *params, args.timeout, raw_frames)
+        except Exception as error:
+            if not block_collect or isinstance(error, (JiuyouBusinessRequestError, holy.LoginStageError)):
+                raise
+            # A block capture issues hundreds of reads in one capture; the
+            # game service can close the long-lived WSS connection or drop a
+            # single response mid-way. Rebuild the same authenticated socket
+            # and retry this read rather than discarding the whole block.
+            response = None
+            transient_error = error
+        if (
+            transient_error is None
+            and (response.get('ret') != 30 or not getattr(args, 'stop_on_request_error', False))
+        ):
             return response
-        if business_recoveries >= MAX_BUSINESS_SESSION_RECOVERIES:
+        max_recoveries = (
+            MAX_BLOCK_BUSINESS_SESSION_RECOVERIES if block_collect
+            else MAX_BUSINESS_SESSION_RECOVERIES
+        )
+        if business_recoveries >= max_recoveries:
+            if transient_error is not None:
+                raise transient_error
             raise JiuyouBusinessRequestError(request_id, 30)
-        # A real 209503/209517 ret=30 can recover on a fresh socket using the
-        # same already-authenticated material. Retry only this read, once;
-        # retain prior groups/ranks/power and bound recovery over the capture.
-        # No SDK/player-login refresh, account switch, or expiry inference.
+        # A real 209503/209517 ret=30 (or a dropped block read) can recover on
+        # a fresh socket using the same already-authenticated material. Retry
+        # only this read; retain prior groups/ranks/power and bound recovery
+        # over the capture. No SDK/player-login refresh, account switch, or
+        # expiry inference.
         business_recoveries += 1
         args._jiuyou_business_session_recoveries = business_recoveries
         try:
@@ -3141,29 +3162,14 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
         collection_warnings: list[dict[str, Any]] = []
 
         async def fetch_group(game_type: int, group_id: int) -> dict[str, Any]:
-            try:
+            if block_collect:
+                response = await request_with_session_recovery(
+                    holy.S_HOLY_LAND_GROUP, holy.request_group, game_type, group_id,
+                )
+            else:
                 response = await holy.request_group(
                     ws, player_id, game_type, group_id, args.timeout, raw_frames
                 )
-            except Exception:
-                if not block_collect:
-                    raise
-                # A single transient 209502 timeout/drop must not discard the
-                # whole block scan; retry the same cell once before failing.
-                await asyncio.sleep(JIUYOU_BLOCK_GROUP_RETRY_DELAY_SECONDS)
-                response = await holy.request_group(
-                    ws, player_id, game_type, group_id, args.timeout, raw_frames
-                )
-            if block_collect and response.get('ret') == 30:
-                # A single 209502 ret=30 is recovered once after a short
-                # cooldown; persistent throttling still fails the capture.
-                await asyncio.sleep(BUSINESS_SESSION_RECOVERY_DELAY)
-                try:
-                    response = await holy.request_group(
-                        ws, player_id, game_type, group_id, args.timeout, raw_frames
-                    )
-                except Exception:
-                    raise
             if response.get('ret') == 0 and _is_retryable_group_response(game_type, response):
                 initial_row_count = len(_valid_group_info_rows(response))
                 if initial_row_count == 0 and not getattr(args, 'skip_group_retry', False):
@@ -3331,9 +3337,17 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             succeeded = False
             for attempt in range(JIUYOU_GROUP_POINT_HISTORY_RETRIES + 1):
                 try:
-                    response = await holy.request_group_point_info(
-                        ws, player_id, union_id, args.timeout, raw_frames
-                    )
+                    if block_collect:
+                        response = await request_with_session_recovery(
+                            holy.S_HOLY_LAND_UNION_GROUP_POINT_INFO,
+                            holy.request_group_point_info, union_id,
+                        )
+                    else:
+                        response = await holy.request_group_point_info(
+                            ws, player_id, union_id, args.timeout, raw_frames
+                        )
+                except (JiuyouBusinessRequestError, holy.LoginStageError):
+                    raise
                 except Exception as error:
                     add_collection_warning(
                         collection_warnings, phase='group_point_history', error=error,
