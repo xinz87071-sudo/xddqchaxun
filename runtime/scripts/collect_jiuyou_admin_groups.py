@@ -80,6 +80,14 @@ JIUYOU_BLOCK_COLLECT_MEMBER_SLEEP_SECONDS = 0.12
 JIUYOU_GROUP_POINT_HISTORY_SLEEP_SECONDS = 0.12
 JIUYOU_GROUP_POINT_HISTORY_RETRIES = 1
 JIUYOU_GROUP_POINT_HISTORY_MAX_CONSECUTIVE_FAILURES = 3
+# A whole block reads hundreds of alliances' member rosters in one capture.
+# An occasional dropped/timed-out 209503 response must not discard the entire
+# block: retry the single lookup once in place, then skip it and stop only
+# after repeated consecutive failures indicate the session itself is unusable.
+JIUYOU_MEMBER_POWER_RETRIES = 1
+JIUYOU_MEMBER_POWER_RETRY_DELAY_SECONDS = 0.5
+JIUYOU_MEMBER_POWER_MAX_CONSECUTIVE_FAILURES = 3
+JIUYOU_BLOCK_GROUP_RETRY_DELAY_SECONDS = 1.0
 
 
 class JiuyouBusinessRequestError(RuntimeError):
@@ -3133,16 +3141,29 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
         collection_warnings: list[dict[str, Any]] = []
 
         async def fetch_group(game_type: int, group_id: int) -> dict[str, Any]:
-            response = await holy.request_group(
-                ws, player_id, game_type, group_id, args.timeout, raw_frames
-            )
+            try:
+                response = await holy.request_group(
+                    ws, player_id, game_type, group_id, args.timeout, raw_frames
+                )
+            except Exception:
+                if not block_collect:
+                    raise
+                # A single transient 209502 timeout/drop must not discard the
+                # whole block scan; retry the same cell once before failing.
+                await asyncio.sleep(JIUYOU_BLOCK_GROUP_RETRY_DELAY_SECONDS)
+                response = await holy.request_group(
+                    ws, player_id, game_type, group_id, args.timeout, raw_frames
+                )
             if block_collect and response.get('ret') == 30:
                 # A single 209502 ret=30 is recovered once after a short
                 # cooldown; persistent throttling still fails the capture.
                 await asyncio.sleep(BUSINESS_SESSION_RECOVERY_DELAY)
-                response = await holy.request_group(
-                    ws, player_id, game_type, group_id, args.timeout, raw_frames
-                )
+                try:
+                    response = await holy.request_group(
+                        ws, player_id, game_type, group_id, args.timeout, raw_frames
+                    )
+                except Exception:
+                    raise
             if response.get('ret') == 0 and _is_retryable_group_response(game_type, response):
                 initial_row_count = len(_valid_group_info_rows(response))
                 if initial_row_count == 0 and not getattr(args, 'skip_group_retry', False):
@@ -3270,7 +3291,7 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             rank_request=rank_request,
         )
         if any(warning.get('phase') == 'rank_snapshot' for warning in collection_warnings):
-            if getattr(args, 'stop_on_request_error', False):
+            if getattr(args, 'stop_on_request_error', False) and not block_collect:
                 raise RuntimeError('Proxy collection stopped after rank request failure')
             update(50, '分组已读取，部分积分榜暂未获取，继续读取妖盟战力')
 
@@ -3361,8 +3382,14 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
         powers: dict[int, str | None] = {}
         member_collection_stopped = False
         power_collected_count = 0
+        # Batch block captures read hundreds of member rosters in one shot;
+        # tolerate an isolated dropped/timed-out 209503 instead of discarding
+        # the whole block. Non-block captures keep the fail-fast strict path.
+        tolerate_member_failures = block_collect and bool(getattr(args, 'stop_on_request_error', False))
+        member_consecutive_failures = 0
         for index, union_id in enumerate(union_ids, 1):
             response: dict[str, Any] = {'ret': None, 'joinMemberList': []}
+            member_request_error: BaseException | None = None
             if not member_collection_stopped:
                 for attempt in range(1 if getattr(args, 'stop_on_request_error', False) else 2):
                     try:
@@ -3370,13 +3397,20 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                             holy.S_HOLY_LAND_UNION_GET_MEMBER_LIST,
                             holy.request_member_list, union_id,
                         )
+                        member_request_error = None
                     except (JiuyouBusinessRequestError, holy.LoginStageError):
                         raise
-                    except Exception:
+                    except Exception as error:
+                        member_request_error = error
                         response = {'ret': None, 'joinMemberList': []}
+                        if tolerate_member_failures:
+                            break
                     if response.get('ret') == 0:
+                        member_request_error = None
                         break
                     if getattr(args, 'stop_on_request_error', False):
+                        if tolerate_member_failures:
+                            break
                         raise RuntimeError('Proxy collection stopped after member request failure')
                     if attempt == 0:
                         try:
@@ -3394,7 +3428,27 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                             member_collection_stopped = True
                             response = {'ret': None, 'joinMemberList': []}
                             break
+            if (
+                tolerate_member_failures
+                and not member_collection_stopped
+                and response.get('ret') != 0
+            ):
+                # One in-place retry for the failed lookup before leaving its
+                # power empty and moving on to the next alliance.
+                await asyncio.sleep(JIUYOU_MEMBER_POWER_RETRY_DELAY_SECONDS)
+                try:
+                    response = await request_with_session_recovery(
+                        holy.S_HOLY_LAND_UNION_GET_MEMBER_LIST,
+                        holy.request_member_list, union_id,
+                    )
+                    member_request_error = None
+                except (JiuyouBusinessRequestError, holy.LoginStageError):
+                    raise
+                except Exception as error:
+                    member_request_error = error
+                    response = {'ret': None, 'joinMemberList': []}
             if response.get('ret') == 0:
+                member_consecutive_failures = 0
                 power = 0
                 members = response.get('joinMemberList')
                 valid_member_count = 0
@@ -3424,7 +3478,13 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                     add_collection_warning(collection_warnings, phase='member_power')
             else:
                 powers[union_id] = None
-                add_collection_warning(collection_warnings, phase='member_power')
+                add_collection_warning(
+                    collection_warnings, phase='member_power', error=member_request_error,
+                )
+                if tolerate_member_failures:
+                    member_consecutive_failures += 1
+                    if member_consecutive_failures >= JIUYOU_MEMBER_POWER_MAX_CONSECUTIVE_FAILURES:
+                        raise RuntimeError('九幽妖盟战力请求连续失败，已停止采集')
             update(
                 58 + round(37 * index / max(1, len(union_ids))),
                 f'已处理妖盟战力请求 {index}/{len(union_ids)}，已获取 {power_collected_count}/{len(union_ids)}',
@@ -3580,6 +3640,11 @@ def safe_failure_details(
         return {
             'code': 'group_data_error',
             'message': '九幽分组响应异常，采集已停止，请待管理员确认后再试',
+        }
+    if '妖盟战力请求连续失败' in text:
+        return {
+            'code': 'collection_runtime_error',
+            'message': '妖盟战力请求连续失败，已停止本账号采集，请稍后重试',
         }
     if any(marker in lowered for marker in (
         '网络错误', 'connection', 'connect', 'timeout', 'timed out', '超时',

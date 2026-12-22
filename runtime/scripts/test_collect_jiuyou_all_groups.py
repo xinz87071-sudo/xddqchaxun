@@ -56,6 +56,55 @@ class JiuyouAllGroupsCoordinatorTests(unittest.TestCase):
             self.assertEqual(result['status'], 'failed')
             self.assertIn('所有所选账号均正在执行其他任务', result['message'])
 
+    def test_block_mode_queues_blocks_sharing_login_account_instead_of_skipping(self):
+        events = []
+        started = []
+
+        async def collect(args, update):
+            started.append(args.account_id)
+            events.append(('start', args.account_id))
+            await asyncio.sleep(0.05 if args.account_id == 'shared-1' else 0.01)
+            events.append(('finish', args.account_id))
+            return self._capture(args.account_id, [100001])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            accounts_file = root / 'accounts.json'
+            accounts_file.write_text(json.dumps([
+                {'id': 'shared-1', 'playerId': 12345, 'label': 'a'},
+                {'id': 'shared-2', 'playerId': 12345, 'label': 'b'},
+                {'id': 'other-3', 'playerId': 54321, 'label': 'c'},
+            ]), encoding='utf-8')
+            csv_file = root / 'accounts.csv'
+            csv_file.write_text(
+                'account_id,region_id,account,password\n'
+                'shared-1,1,userA,p\nshared-2,2,userA,p\nother-3,3,userB,p\n',
+                encoding='utf-8',
+            )
+            accounts = [
+                {**self._account('shared-1', 1), 'accountsFile': str(accounts_file), 'privateCsv': str(csv_file)},
+                {**self._account('shared-2', 2), 'accountsFile': str(accounts_file), 'privateCsv': str(csv_file)},
+                {**self._account('other-3', 3), 'accountsFile': str(accounts_file), 'privateCsv': str(csv_file)},
+            ]
+
+            async def scenario(job_id, plan_accounts, jobs, database):
+                return await coordinator.run_batch(job_id, plan_accounts, concurrency=3, block_mode=True)
+
+            with mock.patch.dict(os.environ, {'XDDQ_ACCOUNT_LOCK_ROOT': str(root / 'locks')}):
+                result, persisted_job, _ = self._run_with_temp_store(
+                    root, accounts, collect, scenario=scenario,
+                )
+        self.assertEqual(result['status'], 'success')
+        self.assertEqual(result['accountSuccess'], 3)
+        self.assertEqual(result['accountSkipped'], 0)
+        self.assertEqual(persisted_job['blockMode'], True)
+        self.assertEqual(len(started), 3)
+        self.assertEqual(started[0], 'shared-1')
+        self.assertIn('other-3', started[:2])
+        self.assertEqual(started[2], 'shared-2')
+        self.assertLess(events.index(('finish', 'shared-1')), events.index(('start', 'shared-2')))
+        self.assertTrue(all(row['status'] == 'success' for row in persisted_job['accounts']))
+
     def test_scope_for_group_uses_bracket_aware_twenty_zone_mapping(self):
         self.assertEqual(
             coordinator._scope_for_group(1, 4000001),

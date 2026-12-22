@@ -351,6 +351,33 @@ describe('eight-block all-zone account selection', () => {
     ])
   })
 
+  it('reserves a shared login identity for constrained blocks and prefers distinct logins elsewhere', () => {
+    const captures = [
+      { zone: 1, half: 'upper', accountId: 'a1', createdAt: '2026-12-21T00:00:00Z' },
+      { zone: 3, half: 'upper', accountId: 'a2', createdAt: '2026-12-21T00:00:00Z' },
+      { zone: 5, half: 'upper', accountId: 'a3', createdAt: '2026-12-21T00:00:00Z' },
+      { zone: 7, half: 'upper', accountId: 'shared4', createdAt: '2026-12-22T09:00:00Z' },
+      { zone: 8, half: 'upper', accountId: 'shared4', createdAt: '2026-12-22T09:00:00Z' },
+      { zone: 7, half: 'upper', accountId: 'alt4', createdAt: '2026-12-20T09:00:00Z' },
+      { zone: 9, half: 'upper', accountId: 's5', createdAt: '2026-12-21T00:00:00Z' },
+      { zone: 11, half: 'upper', accountId: 's6', createdAt: '2026-12-21T00:00:00Z' },
+      { zone: 13, half: 'upper', accountId: 's7', createdAt: '2026-12-21T00:00:00Z' },
+      { zone: 15, half: 'upper', accountId: 's8', createdAt: '2026-12-21T00:00:00Z' },
+    ]
+    const options = ['a1', 'a2', 'a3', 'shared4', 'alt4', 's5', 's6', 's7', 's8'].map(id => option(id))
+    const loginKeys = new Map<string, string>([
+      ['shared4', 'login:shared'], ['s5', 'login:shared'], ['s6', 'login:shared'],
+      ['s7', 'login:shared'], ['s8', 'login:shared'], ['alt4', 'login:alt'],
+      ['a1', 'login:1'], ['a2', 'login:2'], ['a3', 'login:3'],
+    ])
+    const result = selectJiuyouBlockCaptureAccounts(captures, options, 8, loginKeys)
+    expect(result.missingBlocks).toEqual([])
+    expect(result.accounts.map(row => [row.block, row.accountId])).toEqual([
+      [1, 'a1'], [2, 'a2'], [3, 'a3'], [4, 'alt4'],
+      [5, 's5'], [6, 's6'], [7, 's7'], [8, 's8'],
+    ])
+  })
+
   it('reports blocks without any ready captured account instead of reusing an account', () => {
     const result = selectJiuyouBlockCaptureAccounts(
       [{ zone: 1, half: 'upper', accountId: 'only', createdAt: '2026-12-22T00:00:00Z' }],

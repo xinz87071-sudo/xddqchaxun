@@ -6293,11 +6293,17 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups, browserAdmin)) return
 
             try {
-              const [runtimeAccounts, regions, captureStore] = await Promise.all([
-                loadStoredAccounts(), loadRoutingRegions(), loadJiuyouCaptureStore(),
+              const [runtimeAccounts, regions, captureStore, privateRows] = await Promise.all([
+                loadStoredAccounts(), loadRoutingRegions(), loadJiuyouCaptureStore(), readPrivateAccountCsvRows(),
               ])
+              const loginKeys = new Map<string, string>()
+              for (const row of privateRows) {
+                const accountId = cleanText(row.account_id)
+                const loginName = cleanText(row.account).toLowerCase()
+                if (accountId && loginName) loginKeys.set(accountId, `login:${loginName}`)
+              }
               const options = await buildJiuyouExistingJsonPoolOptions(runtimeAccounts, regions, LOCAL_SECRETS_ROOT)
-              const selection = selectJiuyouBlockCaptureAccounts(captureStore.captures, options)
+              const selection = selectJiuyouBlockCaptureAccounts(captureStore.captures, options, 8, loginKeys)
               if (selection.missingBlocks.length) {
                 return sendJson(res, 400, {
                   ok: false,

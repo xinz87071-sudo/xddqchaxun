@@ -42,6 +42,7 @@ export function selectJiuyouBlockCaptureAccounts(
   captures: ReadonlyArray<{ createdAt?: string | null; zone?: unknown; half?: unknown; accountId?: unknown }>,
   options: ReadonlyArray<JiuyouAccountOption & { status?: string }>,
   blockCount = 8,
+  loginKeys: ReadonlyMap<string, string> = new Map(),
 ): { accounts: JiuyouBlockCaptureAccount[]; missingBlocks: number[] } {
   const ready = new Map<string, JiuyouAccountOption & { status?: string }>()
   for (const option of options) {
@@ -65,19 +66,41 @@ export function selectJiuyouBlockCaptureAccounts(
     list.push({ block, accountId, label: option.crossServerName || option.label || accountId })
     candidates.set(block, list)
   }
-  const accounts: JiuyouBlockCaptureAccount[] = []
+  const loginKeyOf = (accountId: string) => loginKeys.get(accountId) || `account:${accountId}`
+  const selected = new Map<number, { row: JiuyouBlockCaptureAccount; loginKey: string }>()
   const missingBlocks: number[] = []
-  const used = new Set<string>()
   for (let block = 1; block <= blockCount; block += 1) {
-    const row = (candidates.get(block) || []).find(candidate => !used.has(candidate.accountId))
-    if (!row) {
+    if (!(candidates.get(block) || []).length) missingBlocks.push(block)
+  }
+  // Assign the most constrained blocks first (those whose candidates share
+  // the fewest distinct login identities) so their accounts are reserved;
+  // less constrained blocks then prefer an unused login identity when one
+  // exists, maximizing how many blocks can run concurrently.
+  const blockOrder = [...candidates.keys()].sort((left, right) => {
+    const distinct = (block: number) => new Set(
+      (candidates.get(block) || []).map(row => loginKeyOf(row.accountId)),
+    ).size
+    return distinct(left) - distinct(right) || left - right
+  })
+  const usedLoginKeys = new Set<string>()
+  const usedAccounts = new Set<string>()
+  for (const block of blockOrder) {
+    const rows = (candidates.get(block) || []).filter(row => !usedAccounts.has(row.accountId))
+    if (!rows.length) {
       missingBlocks.push(block)
       continue
     }
-    used.add(row.accountId)
-    accounts.push(row)
+    const preferred = rows.find(row => !usedLoginKeys.has(loginKeyOf(row.accountId))) || rows[0]
+    usedAccounts.add(preferred.accountId)
+    usedLoginKeys.add(loginKeyOf(preferred.accountId))
+    selected.set(block, { row: preferred, loginKey: loginKeyOf(preferred.accountId) })
   }
-  return { accounts, missingBlocks }
+  const accounts: JiuyouBlockCaptureAccount[] = []
+  for (let block = 1; block <= blockCount; block += 1) {
+    const row = selected.get(block)
+    if (row) accounts.push(row.row)
+  }
+  return { accounts, missingBlocks: [...new Set(missingBlocks)].sort((left, right) => left - right) }
 }
 
 const skipMessages: Record<string, string> = {

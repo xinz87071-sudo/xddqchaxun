@@ -3352,7 +3352,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
 
 class JiuyouBusinessSessionRecoveryTests(unittest.TestCase):
     def _run(self, *, member_failures=None, rank_failures=None, reconnect_error=None,
-             cancel_on_failure=False, stop_on_request_error=True):
+             cancel_on_failure=False, stop_on_request_error=True, block_collect=False):
         import threading
 
         class Socket:
@@ -3369,6 +3369,7 @@ class JiuyouBusinessSessionRecoveryTests(unittest.TestCase):
             account_id='fixture', timeout=1, sleep=0, retry_sleep=0,
             existing_login_json_only=True, skip_group_retry=True,
             stop_on_request_error=stop_on_request_error, login_cancel_event=threading.Event(),
+            block_collect=block_collect,
         )
 
         async def reconnect(owner, *, reuse_authenticated_material=False):
@@ -3488,8 +3489,77 @@ class JiuyouBusinessSessionRecoveryTests(unittest.TestCase):
     def test_legacy_partial_export_ret30_keeps_its_existing_retry_policy(self):
         capture = self._run(member_failures={3100010001: [30, 30]}, stop_on_request_error=False)
         self.assertEqual(self.reconnect_modes, [False, False])
+        self.assertIn('powerMissingCount', collector.capture_collection_summary(capture))
         self.assertEqual(collector.capture_collection_summary(capture)['powerMissingCount'], 1)
         self.assertTrue(collector.capture_collection_summary(capture)['partial'])
+
+    def test_block_member_timeout_is_retried_once_and_keeps_all_power(self):
+        capture = self._run(
+            member_failures={3100010001: [TimeoutError('fixture timeout'), 0]},
+            block_collect=True,
+        )
+        self.assertEqual(self.reconnect_modes, [False])
+        failed_union_calls = [c for c in self.calls if c[0] == 'member' and c[2] == 3100010001]
+        self.assertEqual(len(failed_union_calls), 2)
+        summary = collector.capture_collection_summary(capture)
+        self.assertEqual(summary['powerCollectedCount'], 768)
+        self.assertEqual(summary['powerMissingCount'], 0)
+        self.assertFalse(summary['partial'])
+        self.assertEqual(capture['loginDiagnostics']['stages']['business']['status'], 'passed')
+
+    def test_block_member_persistent_single_failure_skips_one_union_and_continues(self):
+        capture = self._run(
+            member_failures={3100010001: [TimeoutError('fixture timeout'), TimeoutError('fixture timeout')]},
+            block_collect=True,
+        )
+        self.assertEqual(self.reconnect_modes, [False])
+        failed_union_calls = [c for c in self.calls if c[0] == 'member' and c[2] == 3100010001]
+        self.assertEqual(len(failed_union_calls), 2)
+        self.assertEqual(len([c for c in self.calls if c[0] == 'member']), 13)
+        summary = collector.capture_collection_summary(capture)
+        self.assertEqual(summary['powerCollectedCount'], 704)
+        self.assertEqual(summary['powerMissingCount'], 64)
+        self.assertTrue(summary['partial'])
+        self.assertIn('member_power', [w['phase'] for w in capture.get('collectionWarnings', [])])
+
+    def test_block_member_consecutive_failures_abort_with_clear_reason(self):
+        with self.assertRaises(RuntimeError) as caught:
+            self._run(
+                member_failures={
+                    3100010001: [7, 7],
+                    3100010002: [7, 7],
+                    3100010003: [7, 7],
+                },
+                block_collect=True,
+            )
+        self.assertIn('妖盟战力请求连续失败', str(caught.exception))
+        self.assertEqual(
+            collector.safe_failure_details(caught.exception)['message'],
+            '妖盟战力请求连续失败，已停止本账号采集，请稍后重试',
+        )
+        self.assertFalse(any(c[0] == 'member' and c[2] == 3100010004 for c in self.calls))
+
+    def test_block_member_success_resets_consecutive_failure_count(self):
+        capture = self._run(
+            member_failures={
+                3100010001: [7, 7],
+                3100010002: [7, 7],
+                3100010004: [7, 7],
+                3100010005: [7, 7],
+            },
+            block_collect=True,
+        )
+        summary = collector.capture_collection_summary(capture)
+        self.assertEqual(summary['powerCollectedCount'], 512)
+        self.assertEqual(summary['powerMissingCount'], 256)
+        self.assertEqual(self.reconnect_modes, [False])
+
+    def test_block_rank_timeout_keeps_grouping_and_continues_members(self):
+        capture = self._run(rank_failures=[TimeoutError('fixture timeout')], block_collect=True)
+        self.assertEqual(self.reconnect_modes, [False])
+        self.assertEqual(len([c for c in self.calls if c[0] == 'member']), 12)
+        self.assertEqual(collector.capture_collection_summary(capture)['powerCollectedCount'], 768)
+        self.assertIn('rank_snapshot', [w['phase'] for w in capture.get('collectionWarnings', [])])
 
 
 class JiuyouBlockCollectionTests(unittest.TestCase):

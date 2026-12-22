@@ -398,6 +398,15 @@ def _merge_captured_scopes(scopes: Any) -> list[dict[str, Any]]:
     ]
 
 
+def _account_lease_keys(account: dict[str, Any]) -> set[str]:
+    """Return the OS lease identities held while this account is collecting."""
+    return set(account_keys(
+        account['accountId'],
+        accounts_file=account.get('accountsFile') or collector.holy.DEFAULT_ACCOUNTS_FILE,
+        private_csv=account.get('privateCsv') or collector.holy.DEFAULT_PRIVATE_CSV,
+    ))
+
+
 async def run_batch(
     job_id: str,
     accounts: list[dict[str, Any]],
@@ -433,6 +442,20 @@ async def run_batch(
     completion_order = itertools.count()
     loop = asyncio.get_running_loop()
     last_start_time: float | None = None
+    # Block-mode plans pick one account per two-zone block from the latest
+    # captures. Several block roles can belong to the same game login account
+    # (shared username/player lease), so they cannot run simultaneously. Keep
+    # such blocks queued until the conflicting in-flight block finishes
+    # instead of getting them skipped as account_busy.
+    block_lease_keys: dict[int, set[str]] = {}
+    if block_mode:
+        for account in accounts:
+            if account.get('status') != 'queued':
+                continue
+            try:
+                block_lease_keys[account['index']] = _account_lease_keys(account)
+            except Exception:
+                block_lease_keys[account['index']] = set()
 
     @task_lease(lambda b: account_keys(b['account']['accountId'],
         accounts_file=b['account'].get('accountsFile') or collector.holy.DEFAULT_ACCOUNTS_FILE,
@@ -770,6 +793,18 @@ async def run_batch(
                 continue
             if any(accounts[index]['accountId'] == account['accountId'] for index, _event in in_flight.values()):
                 continue
+            if block_mode:
+                keys = block_lease_keys.get(account['index']) or set()
+                if keys:
+                    active_keys: set[str] = set()
+                    for owner_index, _event in in_flight.values():
+                        active_keys.update(block_lease_keys.get(accounts[owner_index]['index']) or ())
+                    if active_keys & keys:
+                        waiting_block = public_rows[account_index]
+                        if waiting_block.get('message') != '等待同一登录账号的区块任务完成':
+                            waiting_block['message'] = '等待同一登录账号的区块任务完成'
+                            _write_job(job_id, job)
+                        continue
             now = loop.time()
             if (last_start_time is not None
                     and now - last_start_time < interval_seconds):
