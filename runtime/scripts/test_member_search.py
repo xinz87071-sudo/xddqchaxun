@@ -135,6 +135,56 @@ class MemberSearchTests(unittest.TestCase):
     def test_excludes_hidden_unions_before_counting_and_paging(self):
         self.assertEqual(search_members(self.conn, '', {}, excluded_unions=['u'])['total'], 0)
 
+    def seed_current_status(self):
+        rows = [
+            (1, 'old-u', 'a', 311099, 'a', '妖盟', '1', 100, None, None, '2026-09-01', '2026-09-01', '2026-09-01 00:00:00'),
+            (1, 'u', 'a', 311100, 'a', '妖盟', '22000000000000', 100, None, None, '2026-09-01', '2026-09-02', None),
+            (1, 'u', 'b', 311099, 'b', '妖盟', '20000000000001', 100, None, None, '2026-09-01', '2026-09-01', None),
+            (1, 'u', 'c', 311101, 'c', '妖盟', '20000000000000', 100, None, None, '2026-09-02', '2026-09-02', None),
+            (1, 'u', 'd', 311099, 'd', '妖盟', '9000000000000', 100, None, None, '2026-09-02', '2026-09-02', None),
+        ]
+        self.conn.executemany(
+            '''insert into member_union_status
+               (region_id, union_id, player_id, server_id, player_name, union_name,
+                last_power, realm_id, position, rate, first_seen_at, last_seen_at, departed_at)
+               values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+            rows,
+        )
+
+    def test_current_member_tables_reproduce_daily_latest_results(self):
+        self.seed_current_status()
+        legacy_options = {'prefer_current_members': False}
+        self.assertEqual(
+            search_members(self.conn, '', {}, **legacy_options),
+            search_members(self.conn, '', {}),
+        )
+        for filters in (
+            {'servers': [311099]},
+            {'conditions': [{'field': 'power', 'op': 'gt', 'value': '20'}]},
+            {'conditions': [{'field': 'damage_buff', 'op': 'gte', 'value': '3000'}]},
+            {'sort': 'name', 'direction': 'asc'},
+        ):
+            raw = search_members(self.conn, '', filters, **legacy_options)
+            fast = search_members(self.conn, '', filters)
+            self.assertEqual([row['player_id'] for row in fast['rows']], [row['player_id'] for row in raw['rows']])
+            self.assertEqual(fast['total'], raw['total'])
+
+    def test_current_member_snapshot_avoids_daily_history_group_by(self):
+        self.seed_current_status()
+        statements = []
+        self.conn.set_trace_callback(statements.append)
+        result = search_members(self.conn, 'a', {})
+        self.assertEqual([row['player_id'] for row in result['rows']], ['a'])
+        self.assertEqual(result['rows'][0]['server_id'], 311100)
+        self.assertFalse(any('from member_daily_history group by player_id' in sql for sql in statements))
+        self.assertTrue(any('from member_union_status' in sql for sql in statements))
+
+    def test_current_member_snapshot_keeps_departed_players_and_old_only_exclusion(self):
+        self.seed_current_status()
+        self.conn.execute("update member_union_status set departed_at = '2026-09-05 00:00:00' where player_id = 'd'")
+        result = search_members(self.conn, '', {}, limit=10)
+        self.assertEqual(sorted(row['player_id'] for row in result['rows']), ['a', 'b', 'c', 'd'])
+
     def test_streams_page_in_sorted_batches_before_the_total_scan(self):
         statements = []
         self.conn.set_trace_callback(statements.append)

@@ -108,7 +108,91 @@ def compare_decimal(a, b):
     return None if left is None or right is None else (left > right) - (left < right)
 
 
-def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_unions=(), batch_size=20, rating_month=None):
+def _current_members_cte(conn, tables, available_columns):
+    """Build the member source from the one-row-per-player current tables.
+
+    ``member_union_status`` keeps one row per player/union (including departed
+    rows) and covers every player that ``member_daily_history`` has, while
+    ``member_daily_history`` holds one row per player per day (tens of
+    millions).  Searching the current tables avoids rebuilding the latest-day
+    snapshot over the whole daily history on every request.  Returns None when
+    an older database does not have these tables/columns or they are empty, so
+    the caller keeps the original daily-history query.
+    """
+    if 'member_union_status' not in tables or 'member_latest_attributes' not in tables:
+        return None
+    status_columns = {row[1] for row in conn.execute('pragma table_info(member_union_status)')}
+    required = {
+        'region_id', 'union_id', 'player_id', 'server_id', 'player_name', 'union_name',
+        'last_power', 'realm_id', 'position', 'rate', 'last_seen_at', 'departed_at',
+    }
+    if not required <= status_columns:
+        return None
+    if conn.execute('select 1 from member_union_status limit 1').fetchone() is None:
+        return None
+    attr_columns = available_columns['member_latest_attributes']
+
+    def attr(column):
+        return f'a.{column}' if column in attr_columns else 'null'
+
+    attr_select = ', '.join(
+        f'{attr(column)} as {column}'
+        for column in ('damage_buff', 'damage_reduction', 'strong_heal', 'weak_heal',
+                       'strong_spirit', 'weak_spirit', 'parry', 'reduce_parry',
+                       'breaking_armor', 'reduce_breaking_armor', 'universe_level',
+                       'universe_puzzle_level', 'divine_spinal_level')
+    )
+    legacy_cte = ''
+    legacy_union = ''
+    if 'member_attr_history' in tables:
+        legacy_cte = ''', legacy_latest as (
+        select h.rowid as legacy_id, h.player_id,
+          row_number() over (
+            partition by h.player_id order by h.recorded_at desc, h.rowid desc
+          ) as legacy_rank
+        from member_attr_history h
+        where not exists (select 1 from member_union_status s where s.player_id = h.player_id)
+      )'''
+        legacy_columns = available_columns.get('member_attr_history', set())
+        legacy_combat = ', '.join(
+            f'h.{column}' if column in legacy_columns else f'null as {column}'
+            for column in COMBAT_COLUMNS
+        )
+        legacy_union = f'''
+        union all
+        select h.region_id, h.union_id, h.player_id, h.server_id, h.player_name, h.union_name,
+          h.fight_power, h.realm_id, h.position, h.rate, h.recorded_at,
+          h.damage_buff, h.damage_reduction, h.strong_heal, h.weak_heal,
+          h.strong_spirit, h.weak_spirit, {legacy_combat},
+          h.universe_level, h.universe_puzzle_level, h.divine_spinal_level,
+          h.recorded_at as attrs_updated_at, null as daily_key, l.legacy_id
+        from legacy_latest l join member_attr_history h on h.rowid = l.legacy_id
+        where l.legacy_rank = 1'''
+    return f'''with latest_status as (
+        select region_id, union_id, player_id, server_id, player_name, union_name,
+          last_power, realm_id, position, rate, last_seen_at, departed_at,
+          row_number() over (
+            partition by player_id
+            order by last_seen_at desc,
+                     case when departed_at is null then 0 else 1 end,
+                     region_id asc, union_id asc
+          ) as player_rank
+        from member_union_status
+      ){legacy_cte}, members as (
+        select s.region_id, s.union_id, s.player_id, s.server_id, s.player_name, s.union_name,
+          s.last_power as fight_power, s.realm_id, s.position, s.rate,
+          s.last_seen_at as recorded_at,
+          {attr_select},
+          {attr('updated_at')} as attrs_updated_at,
+          null as daily_key, null as legacy_id
+        from latest_status s
+        left join member_latest_attributes a on a.player_id = s.player_id
+        where s.player_rank = 1{legacy_union}
+      ) '''
+
+
+def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_unions=(), batch_size=20, rating_month=None,
+                        prefer_current_members=True):
     if not isinstance(filters, dict):
         raise ValueError('筛选条件格式错误')
     conditions = filters.get('conditions', [])
@@ -181,7 +265,13 @@ def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_un
         'h.' + column if column in available_columns['member_attr_history'] else 'null'
         for column in COMBAT_COLUMNS
     )
-    base = f'''with latest_legacy as (
+    tables = _table_names(conn)
+    base = (
+        _current_members_cte(conn, tables, available_columns)
+        if prefer_current_members else None
+    )
+    if base is None:
+        base = f'''with latest_legacy as (
         select h.rowid as legacy_id, row_number() over (partition by h.player_id order by h.recorded_at desc, h.rowid desc) as latest_rank
         from member_attr_history h
         where not exists (select 1 from member_daily_history d where d.player_id=h.player_id)
@@ -224,7 +314,6 @@ def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_un
       ) '''
     identity_where = ' where ' + ' and '.join(f'({clause})' for clause in clauses[:identity_count]) if identity_count else ''
     base += ', candidates as materialized (select * from members' + identity_where + ') '
-    tables = _table_names(conn)
     visible_rate = _rating_sql(conn, tables, rating_month)
     if visible_rate != 'c.rate':
         base += f''', rated_candidates as materialized (
@@ -285,10 +374,12 @@ def iter_search_members(conn, query, filters, *, limit=50, offset=0, excluded_un
         conn.execute(f'drop table if exists {table}')
 
 
-def search_members(conn, query, filters, *, limit=50, offset=0, excluded_unions=(), rating_month=None):
+def search_members(conn, query, filters, *, limit=50, offset=0, excluded_unions=(), rating_month=None,
+                   prefer_current_members=True):
     rows, total = [], 0
     for batch in iter_search_members(conn, query, filters, limit=limit, offset=offset,
-                                     excluded_unions=excluded_unions, rating_month=rating_month):
+                                     excluded_unions=excluded_unions, rating_month=rating_month,
+                                     prefer_current_members=prefer_current_members):
         if batch['type'] == 'members':
             rows.extend(batch['rows'])
         else:
