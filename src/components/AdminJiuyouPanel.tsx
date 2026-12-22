@@ -19,6 +19,7 @@ import {
   settleJiuyouCapture,
   startCrossAccountJiuyouGroupCapture,
   startJiuyouAllGroupCapture,
+  startJiuyouAllBlocksCapture,
   startJiuyouCapture,
   startJiuyouLocalExport,
   startJiuyouMumuLocalExport,
@@ -743,6 +744,24 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
     }
   }
 
+  async function startAllBlocksCapture() {
+    if (busyKey) return
+    setBusyKey('all-blocks-capture')
+    setBatchError(null)
+    setError(null)
+    setMessage(null)
+    try {
+      const result = await startJiuyouAllBlocksCapture()
+      setJob(null)
+      setActiveJobId(result.jobId)
+      setMessage(`16 战区 8 区块并发采集已启动（${result.blockCount ?? 8} 个区块账号，0.12 秒请求间隔）。`)
+    } catch (reason) {
+      setBatchError(reason instanceof Error ? reason.message : '启动 16 战区并发采集失败')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
   async function startAllGroupCapture(settings: {
     existingLoginJsonOnly: boolean
     concurrency: number
@@ -1274,6 +1293,15 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
       </form>
 
       <JiuyouBatchEntryPlacement targetId={batchEntryTargetId}>
+        <div className="jiuyou-all-blocks-capture">
+          <button type="button" className="btn" disabled={Boolean(busyKey) || isPublishing
+            || (activeJobId != null && (job?.status === 'queued' || job?.status === 'running'))}
+            onClick={() => void startAllBlocksCapture()}>
+            <Play size={16} fill="currentColor" aria-hidden="true" />
+            {busyKey === 'all-blocks-capture' ? '正在启动…' : '一键采集16战区'}
+          </button>
+          <p className="hint">自动选取 8 个区块账号并发采集 16 个战区（每账号 0.12 秒间隔），跑完后在下方核对/发布新增分组。</p>
+        </div>
         <details className="jiuyou-all-group-capture-entry jiuyou-workbench__settings">
           <summary>全部账号扫描（高级）<small>未配置范围时使用；占用账号自动跳过</small></summary>
           <AdminJiuyouAllGroupCaptureControl

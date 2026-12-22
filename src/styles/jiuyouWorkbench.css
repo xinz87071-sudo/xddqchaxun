@@ -8,6 +8,8 @@
 .jiuyou-workbench__header h3 { margin: 0 0 .5rem; font-size: 1.25rem; }
 .jiuyou-workbench__header p { margin: 0; max-width: 38em; color: var(--fg-secondary); font-size: .875rem; }
 .jiuyou-workbench__actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.jiuyou-all-blocks-capture { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin-bottom: 1rem; }
+.jiuyou-all-blocks-capture .hint { margin: 0; }
 .jiuyou-workbench__summary { justify-content: flex-start; gap: 1.5rem; padding: 1rem 1.25rem; border-radius: var(--radius-control); background: var(--bg-s2); font-size: .875rem; }
 .jiuyou-workbench__summary strong { font-size: 1.125rem; margin-right: .25rem; }
 .jiuyou-workbench__settings { background: var(--bg-s1); border: 1px solid var(--border); border-radius: var(--radius-control); padding: 1rem 1.25rem; }
