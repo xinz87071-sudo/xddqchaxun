@@ -399,6 +399,51 @@ function jiuyouBatchAccountStatusLabel(status: NonNullable<JiuyouCaptureJob['acc
   }
 }
 
+export function AdminJiuyouAllBlocksProgress({ job }: { job: JiuyouCaptureJob }) {
+  if (job.type !== 'jiuyou-all-group-capture' || job.blockMode !== true) return null
+  const accounts = job.accounts || []
+  const total = job.accountTotal ?? accounts.length
+  const completed = job.accountCompleted ?? accounts.filter(account => account.status !== 'queued' && account.status !== 'running').length
+  const succeeded = job.accountSuccess ?? accounts.filter(account => account.status === 'success' || account.status === 'duplicate').length
+  const failed = job.accountFailed ?? accounts.filter(account => account.status === 'failed').length
+  const active = job.status === 'queued' || job.status === 'running'
+  const valueOf = (account: NonNullable<JiuyouCaptureJob['accounts']>[number]) => {
+    if (account.status === 'success' || account.status === 'duplicate') return 100
+    if (typeof account.progress === 'number' && Number.isFinite(account.progress)) {
+      return Math.min(100, Math.max(0, Math.round(account.progress)))
+    }
+    return account.status === 'skipped' || account.status === 'failed' ? 100 : 0
+  }
+  const overall = !active
+    ? 100
+    : accounts.length
+      ? Math.round(accounts.reduce((sum, account) => sum + valueOf(account), 0) / accounts.length)
+      : Math.min(100, Math.max(0, Math.round(job.progress || 0)))
+  return (
+    <section className="jiuyou-all-blocks-progress" aria-label="16战区采集进度">
+      <div className="jiuyou-all-blocks-progress__overall">
+        <div>
+          <strong>总进度 {overall}%</strong>
+          <span>区块 {completed}/{total} 已完成 · 成功 {succeeded} · 失败 {failed}</span>
+        </div>
+        <progress max={100} value={overall} aria-label="16战区采集总进度" />
+      </div>
+      {accounts.length > 0 && <ul className="jiuyou-all-blocks-progress__blocks">
+        {accounts.map(account => {
+          const value = valueOf(account)
+          return <li key={account.index}>
+            <div>
+              <span>区块 {account.index}{account.label ? ` · ${account.label}` : ''}</span>
+              <strong>{jiuyouBatchAccountStatusLabel(account.status)} {value}%</strong>
+            </div>
+            <progress max={100} value={value} aria-label={`区块${account.index}采集进度`} />
+          </li>
+        })}
+      </ul>}
+    </section>
+  )
+}
+
 export function AdminJiuyouAllGroupCaptureSummary({ job }: { job: JiuyouCaptureJob }) {
   if (job.type !== 'jiuyou-all-group-capture') return null
   const accounts = job.accounts || []
@@ -1301,6 +1346,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
             {busyKey === 'all-blocks-capture' ? '正在启动…' : '一键采集16战区'}
           </button>
           <p className="hint">自动选取 8 个区块账号并发采集 16 个战区（每账号 0.12 秒间隔），跑完后在下方核对/发布新增分组。</p>
+          {job?.type === 'jiuyou-all-group-capture' && job.blockMode === true && <AdminJiuyouAllBlocksProgress job={job} />}
         </div>
         <details className="jiuyou-all-group-capture-entry jiuyou-workbench__settings">
           <summary>全部账号扫描（高级）<small>未配置范围时使用；占用账号自动跳过</small></summary>

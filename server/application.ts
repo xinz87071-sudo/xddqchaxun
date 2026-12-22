@@ -3228,6 +3228,7 @@ interface JiuyouAllGroupsSettings {
   concurrency: number
   intervalSeconds: number
   exportPackages?: boolean
+  blockMode?: boolean
 }
 
 async function startJiuyouAllGroupsJob(
@@ -3241,6 +3242,7 @@ async function startJiuyouAllGroupsJob(
   const initialJob = {
     id: jobId,
     type: 'jiuyou-all-group-capture',
+    ...(settings.blockMode ? { blockMode: true } : {}),
     scopeMode: plan.accounts.length > 0 && plan.accounts.every(row => row.scopeKey),
     status: 'queued',
     createdAt: new Date().toISOString(),
@@ -3262,7 +3264,7 @@ async function startJiuyouAllGroupsJob(
   }
   // The plan contains only configured pool IDs, login mode and public labels; no
   // credentials are passed through HTTP, argv or task result payloads.
-  await writeJsonAtomic(planFile, plan)
+  await writeJsonAtomic(planFile, settings.blockMode ? { ...plan, blockMode: true } : plan)
   await writeJsonAtomic(jobFile, initialJob)
   if (initialJob.scopeMode) await writeJsonAtomic(path.join(LOCAL_JIUYOU_JOBS_ROOT, 'schedule-latest.json'), { id: jobId })
   const child = spawn(PYTHON_COMMAND, [
@@ -6314,7 +6316,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                 })),
               }
               const jobId = await startJiuyouAllGroupsJob(plan, {
-                concurrency: 8, intervalSeconds: 0, exportPackages: isLocalJiuyouExportRequest(req),
+                concurrency: 8, intervalSeconds: 0, exportPackages: isLocalJiuyouExportRequest(req), blockMode: true,
               })
               auditRequest(req, 'admin_jiuyou_all_blocks_started', true, { jobId, blockCount: selection.accounts.length }, authUser)
               return sendJson(res, 202, { ok: true, jobId, status: 'queued', blockCount: selection.accounts.length })

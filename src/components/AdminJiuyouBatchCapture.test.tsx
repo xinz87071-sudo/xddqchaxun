@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import {
   AdminJiuyouCaptureJobSummary,
+  AdminJiuyouAllBlocksProgress,
   AdminJiuyouAllGroupCaptureControl,
   AdminJiuyouAllGroupCaptureSummary,
 } from './AdminJiuyouPanel'
@@ -445,5 +446,26 @@ describe('Admin Jiuyou all-account batch behavior', () => {
     }} />)
     expect(running).toContain('并发中 7/16')
     expect(running).toContain('正在并发采集')
+  })
+})
+
+describe('Admin Jiuyou all-blocks progress', () => {
+  it('shows an overall bar and one independent bar per block', () => {
+    const markup = renderToStaticMarkup(<AdminJiuyouAllBlocksProgress job={{
+      id: 'blocks-job', type: 'jiuyou-all-group-capture', blockMode: true, status: 'running',
+      createdAt: '', finishedAt: null, message: '正在并发采集', progress: 40,
+      accountTotal: 2, accountCompleted: 0, accountSuccess: 0, accountFailed: 0,
+      accounts: [
+        { index: 1, label: '区块一账号', status: 'running', progress: 60 },
+        { index: 2, label: '区块二账号', status: 'success', progress: 100 },
+      ],
+    }} />)
+    expect(markup).toContain('总进度 80%')
+    expect(markup).toContain('区块 1 · 区块一账号')
+    expect(markup).toContain('区块 2 · 区块二账号')
+    expect(markup).toContain('aria-label="16战区采集总进度"')
+    expect(markup).toContain('aria-label="区块1采集进度"')
+    expect(markup).toContain('aria-label="区块2采集进度"')
+    expect(markup.match(/<progress/g)).toHaveLength(3)
   })
 })

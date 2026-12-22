@@ -176,7 +176,7 @@ def _safe_public_label(value: Any, index: int) -> str:
     return label[:80] or f'账号 {index}'
 
 
-def read_plan(plan_path: pathlib.Path, job_id: str) -> list[dict[str, Any]]:
+def read_plan(plan_path: pathlib.Path, job_id: str, metadata: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Read the backend-owned account ID plan and remove it after parsing."""
     expected_directory = JOBS_DIR.resolve()
     resolved = plan_path.resolve()
@@ -195,6 +195,10 @@ def read_plan(plan_path: pathlib.Path, job_id: str) -> list[dict[str, Any]]:
     login_mode = root.get('loginMode', 'refresh_credentials')
     if login_mode not in ('refresh_credentials', 'existing_json'):
         raise ValueError('Invalid Jiuyou login mode')
+    if 'blockMode' in root and not isinstance(root['blockMode'], bool):
+        raise ValueError('Invalid Jiuyou block mode')
+    if metadata is not None:
+        metadata['blockMode'] = root.get('blockMode') is True
     allowed_fields = {'accountId', 'label', 'index', 'status', 'reasonCode', 'message', 'scopeKey'}
     scope_mode = any(isinstance(row, dict) and 'scopeKey' in row for row in root['accounts'])
     if scope_mode and len(root['accounts']) > 297:
@@ -261,11 +265,13 @@ def _initial_job(
     created_at: str,
     concurrency: int = MAX_CONCURRENCY,
     interval_seconds: float = 0.0,
+    block_mode: bool = False,
 ) -> dict[str, Any]:
     skipped = sum(account['status'] == 'skipped' for account in accounts)
     return {
         'id': job_id,
         'type': 'jiuyou-all-group-capture',
+        **({'blockMode': True} if block_mode else {}),
         'scopeMode': bool(accounts) and all(account.get('scopeKey') for account in accounts),
         'status': 'running',
         'createdAt': created_at,
@@ -398,6 +404,7 @@ async def run_batch(
     concurrency: int = MAX_CONCURRENCY,
     interval_seconds: float = 0.0,
     export_packages: bool = False,
+    block_mode: bool = False,
 ) -> dict[str, Any]:
     concurrency, interval_seconds = _validate_batch_options(concurrency, interval_seconds)
     scope_mode = bool(accounts) and all(account.get('scopeKey') for account in accounts)
@@ -414,7 +421,7 @@ async def run_batch(
         ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix='jiuyou-login')
     )
     created_at = collector.now_iso()
-    job = _initial_job(job_id, accounts, created_at, concurrency, interval_seconds)
+    job = _initial_job(job_id, accounts, created_at, concurrency, interval_seconds, block_mode)
     _write_job(job_id, job)
     public_rows = job['accounts']
     expected_period = _current_period()
@@ -929,9 +936,10 @@ def _lock_busy_job(
     reason_code: str = 'collection_lock_busy',
     concurrency: int = MAX_CONCURRENCY,
     interval_seconds: float = 0.0,
+    block_mode: bool = False,
 ) -> dict[str, Any]:
     concurrency, interval_seconds = _validate_batch_options(concurrency, interval_seconds)
-    job = _initial_job(job_id, accounts, collector.now_iso(), concurrency, interval_seconds)
+    job = _initial_job(job_id, accounts, collector.now_iso(), concurrency, interval_seconds, block_mode)
     _mark_unfinished_skipped(accounts, job['accounts'], reason_code)
     _refresh_counts(job)
     job.update(
@@ -995,9 +1003,10 @@ def _interrupted_job(
 
 def main(argv: list[str] | None = None) -> int:
     cli = parse_args(argv)
+    plan_metadata: dict[str, Any] = {}
     try:
         job_id = _job_id(cli.job_id)
-        accounts = read_plan(cli.plan_file, job_id)
+        accounts = read_plan(cli.plan_file, job_id, plan_metadata)
     except Exception:
         # Do not serialize path contents or account identifiers on plan errors.
         return 2
@@ -1009,10 +1018,12 @@ def main(argv: list[str] | None = None) -> int:
             concurrency=cli.concurrency,
             interval_seconds=cli.interval_seconds,
             export_packages=os.environ.get('XDDQ_JIUYOU_EXPORT_PACKAGES') == '1',
+            block_mode=bool(plan_metadata.get('blockMode')),
         ))
     except CollectionLockBusy:
         job = _lock_busy_job(
             job_id, accounts, concurrency=cli.concurrency, interval_seconds=cli.interval_seconds,
+            block_mode=bool(plan_metadata.get('blockMode')),
         )
     except AccountPoolLockBusy:
         job = _lock_busy_job(
@@ -1021,6 +1032,7 @@ def main(argv: list[str] | None = None) -> int:
             'account_pool_busy',
             concurrency=cli.concurrency,
             interval_seconds=cli.interval_seconds,
+            block_mode=bool(plan_metadata.get('blockMode')),
         )
     except asyncio.CancelledError:
         _interrupted_job(job_id, accounts, cli.concurrency, cli.interval_seconds)

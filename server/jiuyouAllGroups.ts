@@ -291,7 +291,7 @@ const publicJobFields = [
   'id', 'type', 'status', 'createdAt', 'finishedAt', 'message', 'progress',
   'accountTotal', 'accountCompleted', 'accountSuccess', 'accountFailed', 'accountSkipped',
   'activeAccountCount',
-  'scopeMode',
+  'scopeMode', 'blockMode',
   'groupCount', 'addedGroupCount', 'duplicateGroupCount', 'partial', 'requiresAdminAttention',
   'failureCode', 'failureStage', 'failureType',
 ] as const
