@@ -648,6 +648,51 @@ def same_weekly_block(zone: int, other_zone: int) -> bool:
     )
 
 
+def _power_sort_value(row: dict[str, Any]) -> int:
+    value = optional_int(row.get('power'))
+    return value if value is not None and value >= 0 else -1
+
+
+def derive_missing_overall_ranks(groups: list[dict[str, Any]]) -> int:
+    """Fill ``overallRank`` for half zones without a 209517 leaderboard.
+
+    209517 only returns the collecting role's own half zone.  Every other
+    half zone of the block is fully enumerated by 209502 and its unions get
+    their cumulative score from 209507, so the tier-wide placement can be
+    rebuilt with the ordering observed on 209517: ``unionScore`` descending,
+    union power descending for ties, ``unionId`` ascending as the final
+    deterministic key.  A bucket is only ranked when every union has a score
+    and a unique id; a partially read half stays untouched.  Buckets that
+    already contain a 209517 rank are authoritative and never rewritten.
+    """
+    buckets: dict[tuple[int, int], list[dict[str, Any]]] = {}
+    for group in groups:
+        game_type = clean_int(group.get('gameType'))
+        if game_type not in (1, 2):
+            continue
+        range_index = clean_int(group.get('groupId')) // 100000
+        rows = [row for row in group.get('alliances') or [] if isinstance(row, dict)]
+        buckets.setdefault((range_index, game_type), []).extend(rows)
+    filled = 0
+    for rows in buckets.values():
+        if not rows or any(row.get('overallRank') is not None for row in rows):
+            continue
+        if any(optional_int(row.get('score')) is None for row in rows):
+            continue
+        union_ids = [str(row.get('unionId') or '') for row in rows]
+        if any(not union_id for union_id in union_ids) or len(set(union_ids)) != len(rows):
+            continue
+        ordered = sorted(rows, key=lambda row: (
+            -clean_int(row.get('score')),
+            -_power_sort_value(row),
+            clean_int(row.get('unionId')),
+        ))
+        for rank, row in enumerate(ordered, 1):
+            row['overallRank'] = rank
+            filled += 1
+    return filled
+
+
 def capture_primary_target(
     base_info: dict[str, Any], groups: list[dict[str, Any]],
 ) -> tuple[int, int]:
@@ -742,6 +787,10 @@ def build_capture(
             'tier': classification['tier'],
             'alliances': alliances,
         })
+
+    # 209517 is authoritative for the role's own half.  Sibling halves of a
+    # block get their tier-wide placement rebuilt from 209507 scores + power.
+    derive_missing_overall_ranks(capture_groups)
 
     primary_game_type, primary_group_id = capture_primary_target(base_info, groups)
     primary = classify_group_id(primary_group_id, primary_game_type)

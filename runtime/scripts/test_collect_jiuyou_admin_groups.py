@@ -3740,6 +3740,92 @@ class JiuyouGroupPointHistoryTests(unittest.TestCase):
             # Direct placement needs no cumulative-score baseline metadata.
             self.assertTrue(all('settlementBaselineScore' not in row for row in rows))
 
+    def test_build_capture_derives_overall_rank_for_sibling_halves_from_score_and_power(self):
+        groups = [
+            {
+                'gameType': 2,
+                'groupId': 100001,
+                'groupInfo': [{
+                    'unionId': 3100010001, 'unionName': '本半区盟', 'masterName': '盟主',
+                    'rank': 1, 'cityScore': 10,
+                }],
+            },
+            {
+                'gameType': 2,
+                'groupId': 200001,
+                'groupInfo': [
+                    {'unionId': 3100020001, 'unionName': '半区2甲', 'masterName': '甲', 'rank': 1, 'cityScore': 50},
+                    {'unionId': 3100020002, 'unionName': '半区2乙', 'masterName': '乙', 'rank': 2, 'cityScore': 40},
+                ],
+            },
+            {
+                'gameType': 2,
+                'groupId': 200002,
+                'groupInfo': [
+                    {'unionId': 3100020003, 'unionName': '半区2丙', 'masterName': '丙', 'rank': 1, 'cityScore': 30},
+                    {'unionId': 3100020004, 'unionName': '半区2丁', 'masterName': '丁', 'rank': 2, 'cityScore': 20},
+                ],
+            },
+            {
+                # Same range, other gameType: ranked as its own bucket.
+                'gameType': 1,
+                'groupId': 200003,
+                'groupInfo': [
+                    {'unionId': 3100020005, 'unionName': '精锐甲', 'masterName': '戊', 'rank': 1, 'cityScore': 5},
+                ],
+            },
+        ]
+        ranks = {3100010001: {'unionScore': 30, 'unionRank': 7}}
+        powers = {
+            3100010001: '10',
+            3100020001: '900',
+            3100020002: '800',
+            3100020003: '800',
+            3100020004: '100',
+            3100020005: '1',
+        }
+        history = {
+            3100020001: {'rank': 1, 'point': 50, 'score': 30},
+            3100020002: {'rank': 2, 'point': 40, 'score': 20},
+            3100020003: {'rank': 3, 'point': 30, 'score': 20},
+            3100020004: {'rank': 4, 'point': 20, 'score': 10},
+            3100020005: {'rank': 1, 'point': 5, 'score': 12},
+        }
+        capture = collector.build_capture(
+            {'gameType': 2, 'group': 100001}, groups, ranks, powers,
+            captured_at=dt.datetime(2026, 12, 19, 13, 30, tzinfo=dt.timezone.utc),
+            history_points=history,
+        )
+        rows = {
+            row['unionId']: row
+            for group in capture['groups']
+            for row in group['alliances']
+        }
+        # Own half keeps the authoritative 209517 rank untouched.
+        self.assertEqual(rows['3100010001']['overallRank'], 7)
+        # Sibling half: score desc, then captured power desc (same score),
+        # then union id asc.  200002 is a separate group of the same half.
+        self.assertEqual(rows['3100020001']['overallRank'], 1)
+        self.assertEqual(rows['3100020002']['overallRank'], 2)
+        self.assertEqual(rows['3100020003']['overallRank'], 3)
+        self.assertEqual(rows['3100020004']['overallRank'], 4)
+        # Different gameType in the same range has its own leaderboard.
+        self.assertEqual(rows['3100020005']['overallRank'], 1)
+
+    def test_overall_rank_derivation_skips_halves_with_missing_scores(self):
+        groups = [
+            {
+                'gameType': 2,
+                'groupId': 200001,
+                'alliances': [
+                    {'unionId': '3100020001', 'score': 20, 'power': '10', 'overallRank': None},
+                    {'unionId': '3100020002', 'score': None, 'power': '20', 'overallRank': None},
+                ],
+            },
+        ]
+        self.assertEqual(collector.derive_missing_overall_ranks(groups), 0)
+        self.assertTrue(all(group_row.get('overallRank') is None for group_row in groups[0]['alliances']))
+
     def test_collection_summary_accepts_group_rank_and_city_score_as_rank_evidence(self):
         capture = self._capture(week=2, result_week=0, scores=[None] * 12)
         for index, row in enumerate(capture['groups'][0]['alliances']):
