@@ -1071,6 +1071,10 @@ export interface JiuyouAllianceRow {
   power: string | null
   score: number | null
   overallRank: number | null
+  /** 组内名次（最近一次结算的组内排名 1-12）。 */
+  groupRank?: number | null
+  /** 组内分数（最近一次结算的占地积分）。 */
+  cityScore?: number | null
   finalRank?: number | null
   weeklyPoints?: number | null
 }
@@ -1395,7 +1399,7 @@ export interface JiuyouCaptureJob {
   powerMissingCount?: number
   exportFileName?: string
   collectionWarnings?: Array<{
-    phase: 'rank_snapshot' | 'member_power'
+    phase: 'rank_snapshot' | 'member_power' | 'group_point_history'
     code: string
   }>
   scoreUpdateCount?: number

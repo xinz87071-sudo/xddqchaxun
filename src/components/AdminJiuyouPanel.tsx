@@ -1678,6 +1678,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
                         <th className="num">战力</th>
                         <th>盟主</th>
                         {!isFinalCapture && <th className="num">{selectedSettled ? '结束累计积分' : '当前累计积分'}</th>}
+                        {!isFinalCapture && <th className="num">组内分数</th>}
                         {!isFinalCapture && <th className="num">总榜</th>}
                         <th>阵营</th>
                         <th className="num">gameType</th>
@@ -1694,6 +1695,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
                         <td className="num">{alliance.power ? formatPower(alliance.power) : '—'}</td>
                         <td>{alliance.leaderName || '—'}</td>
                           {!isFinalCapture && <td className="num">{alliance.score == null ? '—' : `${alliance.score} 分`}</td>}
+                          {!isFinalCapture && <td className="num">{alliance.cityScore == null ? '—' : `${alliance.cityScore} 分`}</td>}
                           {!isFinalCapture && <td className="num">{alliance.overallRank || '—'}</td>}
                           <td className="jiuyou-faction-assignment">
                             <select

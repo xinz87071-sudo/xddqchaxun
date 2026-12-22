@@ -39,9 +39,12 @@ CAPTURE_FIELDS = frozenset({
     "primaryGroupId", "hasSettledScores", "groups",
 })
 GROUP_FIELDS = frozenset({"gameType", "groupId", "groupLabel", "tier", "alliances"})
-ALLIANCE_FIELDS = frozenset({
+LEGACY_ALLIANCE_FIELDS = frozenset({
     "seedRank", "unionId", "name", "leaderName", "power", "score", "overallRank",
 })
+# Newer collector exports also carry the latest within-group placement and
+# city score; older archives with only the legacy fields stay importable.
+ALLIANCE_FIELDS = LEGACY_ALLIANCE_FIELDS | frozenset({"groupRank", "cityScore"})
 
 
 class ImportBridgeError(ValueError):
@@ -260,7 +263,11 @@ def validate_package(payload: Any, expected: dict[str, Any] | None = None) -> di
             raise ImportBridgeError("invalid_alliances")
         seed_ranks: set[int] = set()
         for raw_alliance in alliances:
-            _exact_fields(raw_alliance, ALLIANCE_FIELDS)
+            if (
+                not isinstance(raw_alliance, dict)
+                or frozenset(raw_alliance) not in (LEGACY_ALLIANCE_FIELDS, ALLIANCE_FIELDS)
+            ):
+                raise ImportBridgeError("invalid_fields")
             seed_rank = _integer(raw_alliance.get("seedRank"), 1, 12)
             union_id = _text(raw_alliance.get("unionId"), 1, 32, re.compile(r"\d+"))
             _text(raw_alliance.get("name"), 1, MAX_TEXT)
@@ -270,6 +277,8 @@ def validate_package(payload: Any, expected: dict[str, Any] | None = None) -> di
                 _text(power, 1, 40, re.compile(r"\d+"))
             _optional_integer(raw_alliance.get("score"), 0, 10_000)
             _optional_integer(raw_alliance.get("overallRank"), 1, 1_000_000)
+            _optional_integer(raw_alliance.get("groupRank"), 1, 12)
+            _optional_integer(raw_alliance.get("cityScore"), 0, 1_000_000)
             if seed_rank in seed_ranks or union_id in seen_unions:
                 raise ImportBridgeError("duplicate_alliance")
             seed_ranks.add(seed_rank)

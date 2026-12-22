@@ -83,6 +83,8 @@ S_HOLY_LAND_UNION_GET_MEMBER_LIST = 209503
 R_HOLY_LAND_UNION_GET_MEMBER_LIST = 9503
 S_HOLY_LAND_UNION_RANK_LIST = 209517
 R_HOLY_LAND_UNION_RANK_LIST = 9517
+S_HOLY_LAND_UNION_GROUP_POINT_INFO = 209507
+R_HOLY_LAND_UNION_GROUP_POINT_INFO = 9507
 S_HOLY_LAND_ALL_JOIN_SERVER = 209519
 R_HOLY_LAND_ALL_JOIN_SERVER = 9519
 
@@ -571,6 +573,43 @@ def decode_rank_response(buf: bytes) -> Dict[str, Any]:
     return out
 
 
+def decode_group_point_entry(buf: bytes) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for f in base.read_fields(buf):
+        if f.no == 1 and f.wire == 0:
+            out["rank"] = int(f.value)
+        elif f.no == 2 and f.wire == 0:
+            out["point"] = int(f.value)
+        elif f.no == 3 and f.wire == 0:
+            out["gameType"] = int(f.value)
+        elif f.no == 4 and f.wire == 0:
+            out["time"] = int(f.value)
+        else:
+            out.setdefault("unknown", []).append(
+                {"no": f.no, "wire": f.wire, "len": len(f.value) if isinstance(f.value, bytes) else None}
+            )
+    return out
+
+
+def decode_group_point_response(buf: bytes) -> Dict[str, Any]:
+    """209507: one union's group placement / city score records for this month."""
+    out: Dict[str, Any] = {"ret": None, "unionName": "", "info": [], "groupId": None}
+    for f in base.read_fields(buf):
+        if f.no == 1 and f.wire == 0:
+            out["ret"] = int(f.value)
+        elif f.no == 2 and f.wire == 2:
+            out["unionName"] = base.as_utf8(f.value)
+        elif f.no == 3 and f.wire == 2:
+            out["info"].append(decode_group_point_entry(f.value))
+        elif f.no == 4 and f.wire == 0:
+            out["groupId"] = int(f.value)
+        else:
+            out.setdefault("unknown", []).append(
+                {"no": f.no, "wire": f.wire, "len": len(f.value) if isinstance(f.value, bytes) else None}
+            )
+    return out
+
+
 def decode_join_member(buf: bytes) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     for f in base.read_fields(buf):
@@ -805,6 +844,27 @@ async def request_rank_list(
     )
     rsp = await request_one(ws, player_id, S_HOLY_LAND_UNION_RANK_LIST, R_HOLY_LAND_UNION_RANK_LIST, payload, timeout, raw_frames)
     return decode_rank_response(rsp)
+
+
+async def request_group_point_info(
+    ws: Any,
+    player_id: int,
+    union_id: int,
+    timeout: float,
+    raw_frames: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Read a union's within-group weekly records (same block as the role)."""
+    payload = base.enc_int(1, int(union_id))
+    rsp = await request_one(
+        ws,
+        player_id,
+        S_HOLY_LAND_UNION_GROUP_POINT_INFO,
+        R_HOLY_LAND_UNION_GROUP_POINT_INFO,
+        payload,
+        timeout,
+        raw_frames,
+    )
+    return decode_group_point_response(rsp)
 
 
 async def request_member_list(

@@ -110,7 +110,20 @@ class FullPoolFlowTests(unittest.TestCase):
         saved = self.saved()[0]
         mumu = asyncio.run(collector.collect_live(
             collector.build_holy_args('', 'fixture-mumu-json'), lambda *_: None))
-        self.assertEqual(saved['groups'], mumu['groups'])
+        def collected_groups(capture):
+            return [{
+                **group,
+                'alliances': [
+                    {key: value for key, value in row.items()
+                     if key not in {'finalRank', 'weeklyPoints'}}
+                    for row in group['alliances']
+                ],
+            } for group in capture['groups']]
+        # The saved capture settles immediately from the within-group rank;
+        # its raw collected fields still match a direct MuMu collection.
+        self.assertEqual(collected_groups(saved), collected_groups(mumu))
+        self.assertEqual([row['finalRank'] for row in saved['groups'][0]['alliances']], [1, 2, 3, 4])
+        self.assertEqual([row['weeklyPoints'] for row in saved['groups'][0]['alliances']], [12, 11, 10, 9])
         self.assertEqual(saved['status'], 'pending_review')
         self.assertIsNone(saved.get('publishedAt'))
         for field in ['eventMonth', 'weekIndex', 'resultWeekIndex', 'zone', 'half']:
@@ -143,15 +156,16 @@ class FullPoolFlowTests(unittest.TestCase):
         self.assertEqual(capture['publishedAt'], '2026-10-10T01:01:00Z')
         rows = capture['groups'][0]['alliances']
         self.assertEqual([row['power'] for row in rows], ['777', '2000', '3000', '4000'])
-        self.assertEqual([row['weeklyPoints'] for row in rows], [1, 2, 3, 4])
-        self.assertEqual([row['finalRank'] for row in rows], [12, 11, 10, 9])
+        # 209502 rank for these rows is 1..4, so the direct placement result
+        # is finalRank 1..4 and weekly points 12, 11, 10, 9.
+        self.assertEqual([row['weeklyPoints'] for row in rows], [12, 11, 10, 9])
+        self.assertEqual([row['finalRank'] for row in rows], [1, 2, 3, 4])
         self.assertEqual(job['settlementState'], 'settled')
         self.assertEqual(capture['groups'][0]['factions'][0]['label'], 'fixture阵营')
-        self.assertEqual([row['settlementBaselineScore'] for row in rows], [100, 100, 100, 100])
-        # A second identical collection must not use post-match scores as a
-        # new baseline or lose the previously computed results.
+        self.assertTrue(all('settlementBaselineScore' not in row for row in rows))
+        # A second identical collection must not alter the computed results.
         self.collect_pool()
-        self.assertEqual([row['finalRank'] for row in self.saved()[0]['groups'][0]['alliances']], [12, 11, 10, 9])
+        self.assertEqual([row['finalRank'] for row in self.saved()[0]['groups'][0]['alliances']], [1, 2, 3, 4])
 
     def test_cross_account_duplicate_can_fill_a_prior_missing_power(self):
         self.patches()

@@ -977,6 +977,50 @@ describe('local Jiuyou import packages', () => {
     )
   })
 
+  it('settles an ordinary week directly from group rank and city score without a score baseline', () => {
+    const incoming = localImportFixture({
+      weekIndex: 2, resultWeekIndex: 2, createdAt: '2026-08-08T14:00:00Z',
+      scores: Array(12).fill(0),
+    }) as unknown as { capture: { groups: Array<{ alliances: Array<Record<string, unknown>> }> } }
+    incoming.capture.groups[0].alliances.forEach((row, index) => {
+      row.score = null
+      row.overallRank = null
+      row.groupRank = 12 - index
+      row.cityScore = index * 10
+    })
+    const imported = importJiuyouLocalPackage({ version: 1, captures: [] }, incoming, { id: 'direct-rank' })
+
+    expect(imported.settledGroupCount).toBe(1)
+    const rows = imported.capture.groups[0].alliances
+    expect(rows.map((row) => row.groupRank)).toEqual(Array.from({ length: 12 }, (_, index) => 12 - index))
+    expect(rows.map((row) => row.cityScore)).toEqual(Array.from({ length: 12 }, (_, index) => index * 10))
+    expect(rows.map((row) => row.finalRank)).toEqual(Array.from({ length: 12 }, (_, index) => 12 - index))
+    expect(rows.map((row) => row.weeklyPoints)).toEqual(Array.from({ length: 12 }, (_, index) => index + 1))
+    expect(rows.every((row) => row.settlementBaselineScore === undefined)).toBe(true)
+
+    // A stored capture without persisted finalRank/weeklyPoints is rebuilt
+    // from the same within-group placement evidence.
+    const stored = normalizeJiuyouCaptureStore({ version: 1, captures: [imported.capture] })
+    expect(stored.captures[0].groups[0].alliances.map((row) => row.finalRank)).toEqual(
+      Array.from({ length: 12 }, (_, index) => 12 - index),
+    )
+    expect(stored.captures[0].groups[0].alliances.map((row) => row.weeklyPoints)).toEqual(
+      Array.from({ length: 12 }, (_, index) => index + 1),
+    )
+  })
+
+  it('rejects an invalid group rank or negative city score in an imported package', () => {
+    const badRank = localImportFixture() as { capture: { groups: Array<{ alliances: Array<Record<string, unknown>> }> } }
+    badRank.capture.groups[0].alliances[0].groupRank = 13
+    expect(() => importJiuyouLocalPackage({ version: 1, captures: [] }, badRank, { id: 'bad-rank' }))
+      .toThrow('组内名次')
+
+    const badScore = localImportFixture() as { capture: { groups: Array<{ alliances: Array<Record<string, unknown>> }> } }
+    badScore.capture.groups[0].alliances[0].cityScore = -1
+    expect(() => importJiuyouLocalPackage({ version: 1, captures: [] }, badScore, { id: 'bad-score' }))
+      .toThrow('组内分数')
+  })
+
   it('merges reordered members of the same group by union id without replacing reviewed seats', () => {
     const baseline = localImportFixture({ scores: Array(12).fill(10), resultWeekIndex: 1 })
     baseline.capture.groups[0].alliances.forEach((row, index) => { row.overallRank = index + 20 })

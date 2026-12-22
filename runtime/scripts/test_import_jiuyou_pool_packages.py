@@ -80,6 +80,32 @@ class ImportJiuyouPoolPackagesTests(unittest.TestCase):
         self.assertEqual(summary["allianceCount"], 12)
         self.assertNotIn("alliances", summary)
 
+    def test_validate_accepts_newer_group_rank_and_city_score_fields(self):
+        package = make_package()
+        for index, row in enumerate(package["capture"]["groups"][0]["alliances"]):
+            row["groupRank"] = 12 - index
+            row["cityScore"] = index * 10
+        summary = bridge.validate_package(package)
+        self.assertEqual(summary["allianceCount"], 12)
+
+        invalid = make_package()
+        invalid["capture"]["groups"][0]["alliances"][0].update(groupRank=13, cityScore=0)
+        with self.assertRaises(bridge.ImportBridgeError) as error:
+            bridge.validate_package(invalid)
+        self.assertEqual(error.exception.code, "invalid_integer")
+
+        negative = make_package()
+        negative["capture"]["groups"][0]["alliances"][0].update(groupRank=1, cityScore=-1)
+        with self.assertRaises(bridge.ImportBridgeError) as error:
+            bridge.validate_package(negative)
+        self.assertEqual(error.exception.code, "invalid_integer")
+
+        partial_fields = make_package()
+        partial_fields["capture"]["groups"][0]["alliances"][0]["groupRank"] = 1
+        with self.assertRaises(bridge.ImportBridgeError) as error:
+            bridge.validate_package(partial_fields)
+        self.assertEqual(error.exception.code, "invalid_fields")
+
     def test_validate_uses_weekly_and_final_twenty_zone_ranges(self):
         weekly = make_package(group_id=4000001)
         weekly["capture"].update(zone=20, detectedZone=20, half="lower", detectedHalf="lower")

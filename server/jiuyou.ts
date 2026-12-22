@@ -82,6 +82,10 @@ export interface JiuyouAllianceRow {
   power: string | null
   score: number | null
   overallRank: number | null
+  /** 组内名次（209502 rank / 209507 最新 rank，最近一次结算的组内排名）。 */
+  groupRank?: number | null
+  /** 组内分数（209502 cityScore / 209507 最新 point）。 */
+  cityScore?: number | null
   /** 由赛后累计积分差自动还原的本周结束排名。旧采集文件没有此字段。 */
   finalRank?: number | null
   /** 由赛前、赛后累计积分差得到的本周积分。 */
@@ -479,6 +483,9 @@ function normalizeJiuyouAlliance(value: unknown, fallbackRank: number): JiuyouAl
     && baselineSource.captureId.length <= 128 && sourceWeek != null && sourceWeek >= 0 && sourceWeek <= 3
     ? { kind: baselineSource.kind, captureId: baselineSource.captureId, resultWeekIndex: sourceWeek }
     : undefined
+  const groupRank = normalizeRankForSettlement(rowValue(row, 'groupRank', 'group_rank'))
+  const cityScoreRaw = finiteInteger(rowValue(row, 'cityScore', 'city_score'))
+  const cityScore = cityScoreRaw != null && cityScoreRaw >= 0 ? cityScoreRaw : null
   return {
     seedRank: finiteInteger(rowValue(row, 'seedRank', 'seed_rank', 'rank')) ?? fallbackRank,
     unionId: textValue(rowValue(row, 'unionId', 'union_id')),
@@ -487,6 +494,8 @@ function normalizeJiuyouAlliance(value: unknown, fallbackRank: number): JiuyouAl
     power: normalizeDecimalString(rowValue(row, 'power', 'fightPower', 'fight_value')),
     score: finiteInteger(rowValue(row, 'score', 'unionScore', 'union_score')),
     overallRank: finiteInteger(rowValue(row, 'overallRank', 'unionRank', 'union_rank')),
+    ...(groupRank != null ? { groupRank } : {}),
+    ...(cityScore != null ? { cityScore } : {}),
     finalRank,
     weeklyPoints,
     ...(settlementBaselineScore != null && settlementBaselineScore >= 0 ? { settlementBaselineScore } : {}),
@@ -651,6 +660,7 @@ const LOCAL_IMPORT_CAPTURE_FIELDS = new Set([
 const LOCAL_IMPORT_GROUP_FIELDS = new Set(['gameType', 'groupId', 'groupLabel', 'tier', 'alliances'])
 const LOCAL_IMPORT_ALLIANCE_FIELDS = new Set([
   'seedRank', 'unionId', 'name', 'leaderName', 'power', 'score', 'overallRank',
+  'groupRank', 'cityScore',
 ])
 
 function importRecord(value: unknown, label: string): Record<string, unknown> {
@@ -739,6 +749,12 @@ function mergeLatestKnownGroup(
       if (finiteInteger(result.weeklyPoints) == null && finiteInteger(prior.weeklyPoints) != null) {
         result.weeklyPoints = prior.weeklyPoints
       }
+      if (finiteInteger(result.groupRank) == null && finiteInteger(prior.groupRank) != null) {
+        result.groupRank = prior.groupRank
+      }
+      if (finiteInteger(result.cityScore) == null && finiteInteger(prior.cityScore) != null) {
+        result.cityScore = prior.cityScore
+      }
       return result
     }),
   }
@@ -765,11 +781,15 @@ function sameJiuyouImportScope(left: JiuyouCapture, right: JiuyouCapture): boole
   return sameJiuyouScope(left, right) || sameFinalJiuyouSettlementScope(left, right)
 }
 
-function importScoreSnapshot(capture: JiuyouCapture): Map<string, {
+interface ImportedScoreSnapshot {
   score: number | null
   overallRank: number | null
-}> {
-  const result = new Map<string, { score: number | null; overallRank: number | null }>()
+  groupRank: number | null
+  cityScore: number | null
+}
+
+function importScoreSnapshot(capture: JiuyouCapture): Map<string, ImportedScoreSnapshot> {
+  const result = new Map<string, ImportedScoreSnapshot>()
   const ambiguous = new Set<string>()
   for (const group of capture.groups) {
     const rowIds = new Set<string>()
@@ -792,6 +812,8 @@ function importScoreSnapshot(capture: JiuyouCapture): Map<string, {
       result.set(row.unionId, {
         score: row.score != null && row.score >= 0 ? row.score : null,
         overallRank: row.overallRank != null && row.overallRank > 0 ? row.overallRank : null,
+        groupRank: normalizeRankForSettlement(row.groupRank),
+        cityScore: row.cityScore != null && row.cityScore >= 0 ? row.cityScore : null,
       })
     }
   }
@@ -851,6 +873,14 @@ function mergeImportedGroups(existing: JiuyouCapture, incoming: JiuyouCapture): 
       }
       if (incomingRow.overallRank != null && row.overallRank !== incomingRow.overallRank) {
         row.overallRank = incomingRow.overallRank
+        scoreChanged = true
+      }
+      if (incomingRow.groupRank != null && row.groupRank !== incomingRow.groupRank) {
+        row.groupRank = incomingRow.groupRank
+        scoreChanged = true
+      }
+      if (incomingRow.cityScore != null && row.cityScore !== incomingRow.cityScore) {
+        row.cityScore = incomingRow.cityScore
         scoreChanged = true
       }
       if (row.power == null && incomingRow.power != null) row.power = incomingRow.power
@@ -923,7 +953,7 @@ function settleImportedGroup(
   captures: JiuyouCapture[],
   target: JiuyouCapture,
   targetGroup: JiuyouGroupCapture,
-  currentScores: Map<string, { score: number | null; overallRank: number | null }>,
+  currentScores: Map<string, ImportedScoreSnapshot>,
   overrides: Map<string, number | null>,
   allowDirectRankSettlement: boolean,
 ): { settled: boolean; scoreUpdateCount: number } {
@@ -949,6 +979,14 @@ function settleImportedGroup(
     }
     if (current.overallRank != null && row.overallRank !== current.overallRank) {
       row.overallRank = current.overallRank
+      changedIds.add(row.unionId)
+    }
+    if (current.groupRank != null && row.groupRank !== current.groupRank) {
+      row.groupRank = current.groupRank
+      changedIds.add(row.unionId)
+    }
+    if (current.cityScore != null && row.cityScore !== current.cityScore) {
+      row.cityScore = current.cityScore
       changedIds.add(row.unionId)
     }
   }
@@ -979,8 +1017,32 @@ function settleImportedGroup(
   // point delta to infer from cumulative scores.
   if (target.half === 'final') return { settled: false, scoreUpdateCount: changedIds.size }
 
+  // 209502 exposes the latest settled within-group placement for every half
+  // of the block (209507 confirms it with that round's city score point). A
+  // unique 1..12 placement is direct evidence for the weekly result:
+  // finalRank = rank and weekly points = 13 - rank, no baseline required.
+  const groupRankCounts = new Map<number, number>()
+  for (const row of targetGroup.alliances) {
+    const groupRank = normalizeRankForSettlement(row.groupRank)
+    if (groupRank != null) groupRankCounts.set(groupRank, (groupRankCounts.get(groupRank) ?? 0) + 1)
+  }
+  let directSettled = false
+  const directSettledIds = new Set<string>()
+  for (const row of targetGroup.alliances) {
+    const groupRank = normalizeRankForSettlement(row.groupRank)
+    if (groupRank == null || groupRankCounts.get(groupRank) !== 1) continue
+    directSettledIds.add(row.unionId)
+    const weeklyPoints = 13 - groupRank
+    if (row.finalRank !== groupRank || row.weeklyPoints !== weeklyPoints) {
+      row.finalRank = groupRank
+      row.weeklyPoints = weeklyPoints
+      directSettled = true
+    }
+  }
+
   const deltas = new Map<string, number>()
   for (const row of targetGroup.alliances) {
+    if (directSettledIds.has(row.unionId)) continue
     const current = currentScores.get(row.unionId)?.score
     const previous = baseline.get(row.unionId)
     if (current == null || previous == null) continue
@@ -993,11 +1055,12 @@ function settleImportedGroup(
     [...deltas].filter(([, delta]) => deltaCounts.get(delta) === 1),
   )
   if (!supportedDeltas.size) {
-    return { settled: false, scoreUpdateCount: changedIds.size }
+    return { settled: directSettled, scoreUpdateCount: changedIds.size }
   }
 
-  let settled = false
+  let settled = directSettled
   for (const row of targetGroup.alliances) {
+    if (directSettledIds.has(row.unionId)) continue
     const weeklyPoints = supportedDeltas.get(row.unionId)
     if (weeklyPoints == null) continue
     const finalRank = 13 - weeklyPoints
@@ -1193,10 +1256,16 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
       const power = alliance.power == null ? null : assertImportText(alliance.power, '妖盟战力', 1, 40, /^\d+$/)
       const score = assertImportOptionalInteger(alliance.score, '累计积分', 0, 10_000)
       const overallRank = assertImportOptionalInteger(alliance.overallRank, '总榜排名', 1, 1_000_000)
+      const groupRank = assertImportOptionalInteger(alliance.groupRank, '组内名次', 1, 12)
+      const cityScore = assertImportOptionalInteger(alliance.cityScore, '组内分数', 0, 1_000_000)
       if (seedRanks.has(seedRank) || seenUnions.has(unionId)) throw new Error('分组妖盟数据重复')
       seedRanks.add(seedRank)
       seenUnions.add(unionId)
-      return { seedRank, unionId, name, leaderName, power, score, overallRank }
+      return {
+        seedRank, unionId, name, leaderName, power, score, overallRank,
+        ...(groupRank != null ? { groupRank } : {}),
+        ...(cityScore != null ? { cityScore } : {}),
+      }
     })
     return { gameType, groupId, groupLabel: '', tier: classification.tier, alliances }
   })

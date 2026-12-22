@@ -73,6 +73,12 @@ JIUYOU_DIVINE_GROUPS_PER_RANGE = 4
 # instead of relying on the global collector --sleep value.
 JIUYOU_BLOCK_COLLECT_SLEEP_SECONDS = 0.15
 JIUYOU_BLOCK_COLLECT_MEMBER_SLEEP_SECONDS = 0.25
+# 209507 returns one union's monthly within-group weekly records (rank, city
+# score point, gameType, time).  It lets a block capture fill the cumulative
+# points and within-group placement of the other three half zones whose
+# tier-wide 209517 leaderboard is not readable from this role.
+JIUYOU_GROUP_POINT_HISTORY_SLEEP_SECONDS = 0.25
+JIUYOU_GROUP_POINT_HISTORY_RETRIES = 1
 
 
 class JiuyouBusinessRequestError(RuntimeError):
@@ -679,10 +685,13 @@ def build_capture(
     *,
     captured_at: dt.datetime | None = None,
     account_id: str | None = None,
+    history_points: dict[int, dict[str, Any]] | None = None,
+    group_rank_results: bool = True,
 ) -> dict[str, Any]:
     targets = [(clean_int(group.get('gameType')), clean_int(group.get('groupId'))) for group in groups]
     labels = build_group_labels(targets)
     capture_groups: list[dict[str, Any]] = []
+    group_rank_evidence = False
     for response in sorted(groups, key=lambda row: (clean_int(row.get('gameType')), clean_int(row.get('groupId')))):
         game_type = clean_int(response.get('gameType'))
         group_id = clean_int(response.get('groupId'))
@@ -692,8 +701,21 @@ def build_capture(
         for item in sorted(response.get('groupInfo') or [], key=lambda row: clean_int(row.get('rank'), 999)):
             union_id = clean_int(item.get('unionId'))
             rank = ranks.get(union_id, {})
+            history = (history_points or {}).get(union_id) or {}
             score = optional_int(rank.get('unionScore')) if rank else None
             overall_rank = optional_int(rank.get('unionRank')) if rank else None
+            if score is None and history.get('score') is not None:
+                score = optional_int(history.get('score'))
+            group_rank = optional_int(item.get('rank'))
+            if group_rank is None or not 1 <= group_rank <= 12:
+                group_rank = optional_int(history.get('rank'))
+            if group_rank is not None and not 1 <= group_rank <= 12:
+                group_rank = None
+            city_score = optional_int(item.get('cityScore'))
+            if city_score is None or city_score < 0:
+                city_score = optional_int(history.get('point'))
+            if city_score is not None and city_score < 0:
+                city_score = None
             alliances.append({
                 'seedRank': clean_int(item.get('rank')),
                 'unionId': str(union_id),
@@ -702,7 +724,17 @@ def build_capture(
                 'power': powers.get(union_id),
                 'score': score,
                 'overallRank': overall_rank,
+                'groupRank': group_rank,
+                'cityScore': city_score,
             })
+        group_ranks = [row['groupRank'] for row in alliances if row['groupRank'] is not None]
+        if (
+            alliances
+            and 1 <= len(alliances) <= 12
+            and len(group_ranks) == len(alliances)
+            and len(set(group_ranks)) == len(alliances)
+        ):
+            group_rank_evidence = True
         capture_groups.append({
             'gameType': game_type,
             'groupId': group_id,
@@ -718,8 +750,16 @@ def build_capture(
         for row in ranks.values()
         if row.get('unionScore') is not None
     ]
-    has_settled_scores = any(score > 0 for score in score_values)
     event_month, week_index = event_schedule(captured_at)
+    result_week = completed_week_index(captured_at)
+    # A post-match 209502 snapshot carries each alliance's latest settled
+    # within-group placement (rank/cityScore), which is itself a result signal
+    # even when the role's own 209517 leaderboard read failed or only covers
+    # its own half zone.
+    has_settled_scores = (
+        any(score > 0 for score in score_values)
+        or (group_rank_results and result_week >= 1 and group_rank_evidence)
+    )
     capture = {
         'id': str(uuid.uuid4()),
         'accountId': str(account_id or '').strip() or None,
@@ -728,7 +768,7 @@ def build_capture(
         # The score response may be collected on Saturday evening or later;
         # derive the result week from the China-time match cutoff rather than
         # the currently displayed grouping week.
-        'resultWeekIndex': completed_week_index(captured_at),
+        'resultWeekIndex': result_week,
         'createdAt': now_iso(),
         'reviewedAt': None,
         'status': 'pending_review',
@@ -769,6 +809,8 @@ def build_local_import_package(capture: dict[str, Any], *, exported_at: str | No
                 'power': alliance.get('power'),
                 'score': optional_int(alliance.get('score')),
                 'overallRank': optional_int(alliance.get('overallRank')),
+                'groupRank': optional_int(alliance.get('groupRank')),
+                'cityScore': optional_int(alliance.get('cityScore')),
             })
         groups.append({
             'gameType': clean_int(group.get('gameType')),
@@ -882,6 +924,76 @@ def _row_overall_rank(row: dict[str, Any]) -> int | None:
     value = row.get('overallRank', row.get('unionRank'))
     parsed = optional_int(value)
     return parsed if parsed is not None and parsed > 0 else None
+
+
+def _row_group_rank(row: dict[str, Any]) -> int | None:
+    """Return the within-group placement (209502 rank / 209507 latest rank)."""
+    value = optional_int(row.get('groupRank', row.get('group_rank')))
+    return value if value is not None and 1 <= value <= 12 else None
+
+
+def _row_city_score(row: dict[str, Any]) -> int | None:
+    """Return the within-group city score (209502 cityScore / 209507 point)."""
+    value = optional_int(row.get('cityScore', row.get('city_score')))
+    return value if value is not None and value >= 0 else None
+
+
+def _row_has_collection_rank(row: dict[str, Any]) -> bool:
+    """Whether a row's score/rank snapshot is complete enough to publish.
+
+    ``groupRank`` + ``cityScore`` replace ``overallRank`` for the three block
+    halves whose tier-wide leaderboard is not readable from this role, but a
+    missing cumulative ``score`` (209517 or 209507) still counts as missing.
+    """
+    if _row_group_rank(row) is not None and _row_city_score(row) is not None:
+        return row.get('score') is not None or row.get('overallRank') is not None
+    return row.get('score') is not None and row.get('overallRank') is not None
+
+
+def _china_month_from_timestamp(value: int) -> str:
+    try:
+        moment = dt.datetime.fromtimestamp(int(value), tz=dt.timezone.utc).astimezone(CHINA_TZ)
+    except (OverflowError, OSError, TypeError, ValueError):
+        return ''
+    return f'{moment.year:04d}-{moment.month:02d}'
+
+
+def summarize_group_point_history(
+    response: dict[str, Any], *, game_type: int, event_month: str | None = None,
+) -> dict[str, int | None] | None:
+    """Summarize one 209507 response into latest placement and season points.
+
+    Each record is one weekly round with a within-group ``rank`` and city
+    ``point``; that round's added points are ``13 - rank``.  Only rounds from
+    the group's own activity type count, mirroring how 209517 totals reset
+    when an alliance changes between elite and divine.
+    """
+    if clean_int(response.get('ret'), -1) != 0:
+        return None
+    entries: list[tuple[int, int, int | None]] = []
+    for item in response.get('info') or []:
+        if not isinstance(item, dict):
+            continue
+        rank = optional_int(item.get('rank'))
+        if rank is None or not 1 <= rank <= 12:
+            continue
+        entry_type = optional_int(item.get('gameType'))
+        if entry_type is not None and entry_type != game_type:
+            continue
+        timestamp = optional_int(item.get('time')) or 0
+        if event_month and timestamp and _china_month_from_timestamp(timestamp) != event_month:
+            continue
+        point = optional_int(item.get('point'))
+        entries.append((timestamp, rank, point if point is not None and point >= 0 else None))
+    if not entries:
+        return None
+    entries.sort(key=lambda entry: entry[0])
+    _, latest_rank, latest_point = entries[-1]
+    return {
+        'rank': latest_rank,
+        'point': latest_point,
+        'score': sum(13 - rank for _, rank, _ in entries),
+    }
 
 
 def _capture_scope(capture: dict[str, Any]) -> tuple[Any, Any, Any]:
@@ -1317,6 +1429,8 @@ def _safe_new_alliance_row(row: dict[str, Any]) -> dict[str, Any] | None:
         'power': row.get('power'),
         'score': _row_score(row),
         'overallRank': _row_overall_rank(row),
+        'groupRank': _row_group_rank(row),
+        'cityScore': _row_city_score(row),
     }
 
 
@@ -1461,6 +1575,8 @@ def _build_rank_map(capture: dict[str, Any]) -> dict[str, dict[str, int | None]]
             snapshot = {
                 'score': _row_score(row),
                 'overallRank': _row_overall_rank(row),
+                'groupRank': _row_group_rank(row),
+                'cityScore': _row_city_score(row),
             }
             existing = rank_map.get(union_id)
             if existing is not None:
@@ -1617,6 +1733,14 @@ def _merge_capture_scores(
                 if overall_rank is not None and existing_row.get('overallRank') != overall_rank:
                     existing_row['overallRank'] = overall_rank
                     changed = True
+                group_rank = _row_group_rank(row)
+                if group_rank is not None and existing_row.get('groupRank') != group_rank:
+                    existing_row['groupRank'] = group_rank
+                    changed = True
+                city_score = _row_city_score(row)
+                if city_score is not None and existing_row.get('cityScore') != city_score:
+                    existing_row['cityScore'] = city_score
+                    changed = True
                 if not _row_has_power(existing_row) and _row_has_power(row):
                     existing_row['power'] = row.get('power')
                     changed = True
@@ -1681,6 +1805,15 @@ def _settle_group_from_rank_map(
         if overall_rank is not None and target_row.get('overallRank') != overall_rank:
             target_row['overallRank'] = overall_rank
             score_update_ids.add(union_id)
+        if target.get('half') != 'final':
+            group_rank = current.get('groupRank')
+            if group_rank is not None and target_row.get('groupRank') != group_rank:
+                target_row['groupRank'] = group_rank
+                score_update_ids.add(union_id)
+            city_score = current.get('cityScore')
+            if city_score is not None and target_row.get('cityScore') != city_score:
+                target_row['cityScore'] = city_score
+                score_update_ids.add(union_id)
     score_update_count = len(score_update_ids)
 
     if direct_rank_map is not None and target.get('half') == 'final':
@@ -1702,8 +1835,32 @@ def _settle_group_from_rank_map(
     if target.get('half') == 'final':
         return False, score_update_count
 
+    # 209502 exposes the latest settled within-group placement (and 209507
+    # confirms it for every block half).  A unique 1..12 placement is direct
+    # evidence for the weekly result: finalRank = rank and weekly points
+    # = 13 - rank, independent of any cumulative score baseline.
+    group_rank_counts: dict[int, int] = {}
+    for target_row in target_rows.values():
+        group_rank = _row_group_rank(target_row)
+        if group_rank is not None:
+            group_rank_counts[group_rank] = group_rank_counts.get(group_rank, 0) + 1
+    direct_settled_ids: set[str] = set()
+    settled_changed = False
+    for union_id, target_row in target_rows.items():
+        group_rank = _row_group_rank(target_row)
+        if group_rank is None or group_rank_counts.get(group_rank) != 1:
+            continue
+        weekly_points = 13 - group_rank
+        if target_row.get('finalRank') != group_rank or target_row.get('weeklyPoints') != weekly_points:
+            target_row['finalRank'] = group_rank
+            target_row['weeklyPoints'] = weekly_points
+            settled_changed = True
+        direct_settled_ids.add(union_id)
+
     current_scores: dict[str, int] = {}
     for union_id in target_rows:
+        if union_id in direct_settled_ids:
+            continue
         current = current_map.get(union_id)
         score = current.get('score') if current is not None else None
         if score is not None:
@@ -1722,8 +1879,9 @@ def _settle_group_from_rank_map(
         for union_id, delta in deltas.items()
         if 1 <= delta <= 12 and delta_counts[delta] == 1
     }
-    settled_changed = False
     for union_id, target_row in target_rows.items():
+        if union_id in direct_settled_ids:
+            continue
         weekly_points = supported_deltas.get(union_id)
         if weekly_points is None:
             existing_points = optional_int(target_row.get('weeklyPoints'))
@@ -2659,10 +2817,7 @@ def capture_collection_summary(capture: dict[str, Any]) -> dict[str, Any]:
     warnings = [warning for warning in raw_warnings if isinstance(warning, dict)]
     power_collected_count = sum(1 for row in rows if _row_has_power(row))
     missing_power_count = len(rows) - power_collected_count
-    missing_rank_count = sum(
-        1 for row in rows
-        if row.get('score') is None or row.get('overallRank') is None
-    )
+    missing_rank_count = sum(1 for row in rows if not _row_has_collection_rank(row))
     partial = missing_power_count > 0 or missing_rank_count > 0
     return {
         # A short but otherwise complete group is valid game data. Keep its
@@ -3038,6 +3193,7 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                 {},
                 captured_at=captured_at,
                 account_id=str(getattr(args, 'account_id', '') or '') or None,
+                group_rank_results=False,
             )
             capture['createdAt'] = captured_at.replace(microsecond=0).isoformat().replace('+00:00', 'Z')
             if collection_warnings:
@@ -3060,6 +3216,75 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             if getattr(args, 'stop_on_request_error', False):
                 raise RuntimeError('Proxy collection stopped after rank request failure')
             update(50, '分组已读取，部分积分榜暂未获取，继续读取妖盟战力')
+
+        # 209502 already carries the latest settled group rank and city score
+        # for every collected half.  209507 adds the month's weekly records
+        # for alliances whose cumulative score was not covered by this role's
+        # own 209517 leaderboard (the other three halves of a block).  It is
+        # supplementary: a failed lookup keeps the 209502 evidence and only
+        # adds one bounded warning instead of failing the whole capture.
+        history_points: dict[int, dict[str, Any]] = {}
+        history_targets: list[tuple[int, int, str]] = []
+        seen_history_unions: set[int] = set()
+        event_month, _schedule_week = event_schedule()
+        for group in groups:
+            group_type = clean_int(group.get('gameType'))
+            if group_type not in (1, 2):
+                continue
+            for item in group.get('groupInfo') or []:
+                union_id = clean_int(item.get('unionId'))
+                if union_id <= 0 or union_id in seen_history_unions:
+                    continue
+                rank_row = ranks.get(union_id) or {}
+                if optional_int(rank_row.get('unionScore')) is not None:
+                    continue
+                seen_history_unions.add(union_id)
+                history_targets.append((union_id, group_type, event_month))
+        history_sleep = max(
+            request_sleep,
+            JIUYOU_GROUP_POINT_HISTORY_SLEEP_SECONDS if block_collect else 0.0,
+        )
+        history_stopped = False
+        for index, (union_id, group_type, month) in enumerate(history_targets, 1):
+            if not history_stopped:
+                response: dict[str, Any] | None = None
+                for attempt in range(JIUYOU_GROUP_POINT_HISTORY_RETRIES + 1):
+                    try:
+                        response = await holy.request_group_point_info(
+                            ws, player_id, union_id, args.timeout, raw_frames
+                        )
+                    except Exception as error:
+                        add_collection_warning(
+                            collection_warnings, phase='group_point_history', error=error,
+                        )
+                        history_stopped = True
+                        response = None
+                        break
+                    if response.get('ret') == 0:
+                        break
+                    if (
+                        attempt < JIUYOU_GROUP_POINT_HISTORY_RETRIES
+                        and response.get('ret') == 30
+                    ):
+                        await asyncio.sleep(BUSINESS_SESSION_RECOVERY_DELAY)
+                        continue
+                    add_collection_warning(collection_warnings, phase='group_point_history')
+                    history_stopped = True
+                    response = None
+                    break
+                if response is not None:
+                    summary = summarize_group_point_history(
+                        response, game_type=group_type, event_month=month,
+                    )
+                    if summary is not None:
+                        history_points[union_id] = summary
+            if history_targets:
+                update(
+                    50 + round(8 * index / len(history_targets)),
+                    f'已补全组内积分记录 {index}/{len(history_targets)}',
+                )
+            if not history_stopped:
+                await asyncio.sleep(history_sleep)
 
         union_ids = []
         for group in groups:
@@ -3135,7 +3360,7 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                 powers[union_id] = None
                 add_collection_warning(collection_warnings, phase='member_power')
             update(
-                50 + round(45 * index / max(1, len(union_ids))),
+                58 + round(37 * index / max(1, len(union_ids))),
                 f'已处理妖盟战力请求 {index}/{len(union_ids)}，已获取 {power_collected_count}/{len(union_ids)}',
             )
             if not member_collection_stopped:
@@ -3147,6 +3372,7 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                 ranks,
                 powers,
                 account_id=str(getattr(args, 'account_id', '') or '') or None,
+                history_points=history_points,
             )
         except CaptureBuildError:
             raise

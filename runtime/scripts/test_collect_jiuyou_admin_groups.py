@@ -180,6 +180,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         original_group = collector.holy.request_group
         original_rank_list = collector.holy.request_rank_list
         original_member_list = collector.holy.request_member_list
+        original_group_point_info = collector.holy.request_group_point_info
         group_calls = []
         rank_calls = []
         member_calls = []
@@ -221,11 +222,17 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             # isolated from the separate empty-roster integrity condition.
             return {'ret': 0, 'joinMemberList': [{'fightValue': '0'}]}
 
+        async def fake_group_point_info(*_args):
+            if groups_only:
+                raise AssertionError('groups-only collection called 209507 group point history')
+            return {'ret': 0, 'unionName': '', 'info': [], 'groupId': 0}
+
         collector.reconnect = fake_reconnect
         collector.holy.request_base_info = fake_base_info
         collector.holy.request_group = fake_group
         collector.holy.request_rank_list = fake_rank_list
         collector.holy.request_member_list = fake_member_list
+        collector.holy.request_group_point_info = fake_group_point_info
         try:
             capture = asyncio.run(collector.collect_live(
                 SimpleNamespace(
@@ -248,6 +255,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
             collector.holy.request_group = original_group
             collector.holy.request_rank_list = original_rank_list
             collector.holy.request_member_list = original_member_list
+            collector.holy.request_group_point_info = original_group_point_info
         if request_calls is not None:
             request_calls.update(rank=rank_calls, members=member_calls)
         return capture, group_calls
@@ -1051,7 +1059,7 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
         self.assertIsNone(capture['groups'][0]['alliances'][0]['score'])
         self.assertEqual(
             {warning['phase'] for warning in capture['collectionWarnings']},
-            {'rank_snapshot', 'member_power'},
+            {'rank_snapshot', 'member_power', 'group_point_history'},
         )
         self.assertEqual(collector.capture_collection_summary(capture)['missingPowerCount'], 1)
 
@@ -3646,6 +3654,199 @@ class JiuyouBlockCollectionTests(unittest.TestCase):
         # A role's own range keeps the exact 209501 type for every target.
         self.assertEqual(collector.infer_weekly_game_type(100002, 6, {100002: 1}), 1)
         self.assertEqual(collector.infer_weekly_game_type(100006, 6, {100006: 2}), 2)
+
+
+class JiuyouGroupPointHistoryTests(unittest.TestCase):
+    """209502 rank/cityScore + 209507 weekly records feed direct settlement."""
+
+    _group = staticmethod(CollectJiuyouAdminGroupsTests._group)
+    _capture = classmethod(CollectJiuyouAdminGroupsTests._capture.__func__)
+
+    def test_group_point_history_summarizes_latest_rank_city_score_and_points(self):
+        response = {
+            'ret': 0,
+            'unionName': '测试盟',
+            'groupId': 200001,
+            'info': [
+                {'rank': 1, 'point': 300, 'gameType': 1, 'time': 1796475605},
+                {'rank': 7, 'point': 30, 'gameType': 2, 'time': 1797685209},
+                {'rank': 1, 'point': 999, 'gameType': 1, 'time': 1797080407},
+                {'rank': 1, 'point': 888, 'gameType': 2, 'time': 1794834000},
+            ],
+        }
+        summary = collector.summarize_group_point_history(
+            response, game_type=2, event_month='2026-12',
+        )
+        self.assertEqual(summary, {'rank': 7, 'point': 30, 'score': 6})
+        self.assertIsNone(collector.summarize_group_point_history(
+            {'ret': 30, 'info': []}, game_type=2, event_month='2026-12',
+        ))
+        self.assertIsNone(collector.summarize_group_point_history(
+            {'ret': 0, 'info': [{'rank': 13, 'point': 0, 'gameType': 2, 'time': 1797685209}]},
+            game_type=2, event_month='2026-12',
+        ))
+
+    def test_build_capture_keeps_group_rank_city_score_and_history_points(self):
+        capture = collector.build_capture(
+            {'gameType': 2, 'group': 100001},
+            [{
+                'gameType': 2,
+                'groupId': 100001,
+                'groupInfo': [{
+                    'unionId': 3100010001,
+                    'unionName': '测试盟',
+                    'masterName': '盟主',
+                    'rank': 2,
+                    'cityScore': 260,
+                }],
+            }],
+            {},
+            {},
+            captured_at=dt.datetime(2026, 12, 19, 13, 30, tzinfo=dt.timezone.utc),
+            history_points={
+                3100010001: {'rank': 2, 'point': 260, 'score': 33},
+            },
+        )
+        self.assertTrue(capture['hasSettledScores'])
+        row = capture['groups'][0]['alliances'][0]
+        self.assertEqual(row['seedRank'], 2)
+        self.assertEqual(row['groupRank'], 2)
+        self.assertEqual(row['cityScore'], 260)
+        self.assertEqual(row['score'], 33)
+
+        package = collector.build_local_import_package(capture)
+        exported = package['capture']['groups'][0]['alliances'][0]
+        self.assertEqual(exported['groupRank'], 2)
+        self.assertEqual(exported['cityScore'], 260)
+
+    def test_ordinary_week_settles_directly_from_group_rank_without_score_baseline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / 'captures.json'
+            capture = self._capture(week=2, result_week=2, scores=[None] * 12)
+            for index, row in enumerate(capture['groups'][0]['alliances']):
+                row['groupRank'] = 12 - index
+                row['cityScore'] = index * 10
+            created, duplicate_id, summary = collector.save_capture(capture, path, detailed=True)
+
+            self.assertTrue(created)
+            self.assertIsNone(duplicate_id)
+            self.assertEqual(summary['settledGroupCount'], 1)
+            self.assertEqual(summary['settlementState'], 'settled')
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            rows = saved['captures'][0]['groups'][0]['alliances']
+            self.assertEqual([row['finalRank'] for row in rows], list(range(12, 0, -1)))
+            self.assertEqual([row['weeklyPoints'] for row in rows], list(range(1, 13)))
+            self.assertEqual([row['cityScore'] for row in rows], [index * 10 for index in range(12)])
+            # Direct placement needs no cumulative-score baseline metadata.
+            self.assertTrue(all('settlementBaselineScore' not in row for row in rows))
+
+    def test_collection_summary_accepts_group_rank_and_city_score_as_rank_evidence(self):
+        capture = self._capture(week=2, result_week=0, scores=[None] * 12)
+        for index, row in enumerate(capture['groups'][0]['alliances']):
+            row['groupRank'] = index + 1
+            row['cityScore'] = 0
+        # groupRank + cityScore replace the unavailable tier-wide overallRank,
+        # but a missing cumulative score still counts as incomplete.
+        self.assertEqual(collector.capture_collection_summary(capture)['missingRankCount'], 12)
+        for row in capture['groups'][0]['alliances']:
+            row['score'] = 13 - row['groupRank']
+        summary = collector.capture_collection_summary(capture)
+        self.assertEqual(summary['missingRankCount'], 0)
+        self.assertFalse(summary['partial'])
+
+    def test_collect_live_uses_group_point_history_for_uncovered_block_halves(self):
+        class FakeWs:
+            async def close(self):
+                return None
+
+        point_calls = []
+        capture_calls = []
+
+        async def fake_reconnect(_args):
+            return FakeWs(), 99, []
+
+        async def fake_base_info(_ws, _player_id, _timeout, _raw_frames):
+            return {
+                'ret': 0,
+                'gameType': 2,
+                'group': 100001,
+                'gameTypeGroupDataArray': [{'gameType': 2, 'groupIdArray': [100001]}],
+            }
+
+        async def fake_group(_ws, _player_id, _game_type, _group_id, _timeout, _raw_frames):
+            return {
+                'ret': 0,
+                'groupInfo': [
+                    {'unionId': 3100010001, 'unionName': '榜单覆盖盟', 'masterName': '盟主1', 'rank': 1, 'cityScore': 500},
+                    {'unionId': 3100010002, 'unionName': '历史补全盟', 'masterName': '盟主2', 'rank': 2, 'cityScore': 300},
+                    {'unionId': 3100010003, 'unionName': '历史失败盟', 'masterName': '盟主3', 'rank': 3, 'cityScore': 100},
+                ],
+            }
+
+        async def fake_rank_list(ws, player, game_type, group_id, start, end, timeout, frames):
+            capture_calls.append('rank')
+            return {'ret': 0, 'unionRankDataArray': [
+                {'unionId': 3100010001, 'unionScore': 300, 'unionRank': 4},
+            ]}
+
+        async def fake_group_point_info(_ws, _player_id, union_id, _timeout, _raw_frames):
+            point_calls.append(union_id)
+            if union_id == 3100010002:
+                return {'ret': 0, 'unionName': '历史补全盟', 'groupId': 100001, 'info': [
+                    {'rank': 2, 'point': 300, 'gameType': 2, 'time': 1797685209},
+                    {'rank': 5, 'point': 30, 'gameType': 2, 'time': 1797080407},
+                ]}
+            return {'ret': 30, 'unionName': '', 'info': [], 'groupId': None}
+
+        async def fake_member_list(_ws, _player_id, union_id, _timeout, _raw_frames):
+            capture_calls.append(('member', union_id))
+            return {'ret': 0, 'joinMemberList': [{'fightValue': '10'}]}
+
+        original_reconnect = collector.reconnect
+        original_base_info = collector.holy.request_base_info
+        original_group = collector.holy.request_group
+        original_rank_list = collector.holy.request_rank_list
+        original_group_point_info = collector.holy.request_group_point_info
+        original_member_list = collector.holy.request_member_list
+        collector.reconnect = fake_reconnect
+        collector.holy.request_base_info = fake_base_info
+        collector.holy.request_group = fake_group
+        collector.holy.request_rank_list = fake_rank_list
+        collector.holy.request_group_point_info = fake_group_point_info
+        collector.holy.request_member_list = fake_member_list
+        try:
+            with mock.patch.object(collector.asyncio, 'sleep', new=mock.AsyncMock()):
+                capture = asyncio.run(collector.collect_live(
+                    SimpleNamespace(
+                        account_id='fixture', timeout=0.1, sleep=0, retry_sleep=0,
+                        skip_group_retry=True, stop_on_request_error=True,
+                    ),
+                    lambda *_args: None,
+                ))
+        finally:
+            collector.reconnect = original_reconnect
+            collector.holy.request_base_info = original_base_info
+            collector.holy.request_group = original_group
+            collector.holy.request_rank_list = original_rank_list
+            collector.holy.request_group_point_info = original_group_point_info
+            collector.holy.request_member_list = original_member_list
+
+        # The 209517-covered union never needs 209507; a ret=30 lookup is
+        # retried once, then stops further history reads without failing.
+        self.assertEqual(point_calls, [3100010002, 3100010003, 3100010003])
+        rows = {row['unionId']: row for row in capture['groups'][0]['alliances']}
+        self.assertEqual(rows['3100010001']['score'], 300)
+        self.assertEqual(rows['3100010001']['groupRank'], 1)
+        self.assertEqual(rows['3100010001']['cityScore'], 500)
+        self.assertEqual(rows['3100010002']['score'], 19)
+        self.assertEqual(rows['3100010002']['groupRank'], 2)
+        self.assertEqual(rows['3100010002']['cityScore'], 300)
+        self.assertIsNone(rows['3100010003']['score'])
+        self.assertEqual(rows['3100010003']['groupRank'], 3)
+        self.assertEqual(rows['3100010003']['cityScore'], 100)
+        self.assertIn('group_point_history', {
+            warning['phase'] for warning in capture.get('collectionWarnings') or []
+        })
 
 
 if __name__ == '__main__':
