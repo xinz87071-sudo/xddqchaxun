@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildJiuyouAllGroupsPlan, buildJiuyouPoolAccountOptions, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob } from './jiuyouAllGroups.ts'
+import { buildJiuyouAllGroupsPlan, buildJiuyouPoolAccountOptions, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob, selectJiuyouBlockCaptureAccounts } from './jiuyouAllGroups.ts'
 
 it('projects bounded full-data coverage and settlement fields without leaking capture or login payloads', () => {
   const safe = sanitizeJiuyouAllGroupsJob({ status: 'success',
@@ -317,5 +317,46 @@ describe('batch job public projection and interrupted process', () => {
 
   it('does not treat an invalid child status as an authoritative terminal success', () => {
     expect(failInterruptedJiuyouAllGroupsJob({ status: 'bogus' }, 'later')).toMatchObject({ status: 'failed', failureCode: 'collector_interrupted' })
+  })
+})
+
+
+describe('eight-block all-zone account selection', () => {
+  const option = (accountId: string, ready = true) => ({
+    accountId, regionId: 1, crossServerName: `跨服-${accountId}`, maskedAccount: '',
+    label: `账号-${accountId}`, ready, status: ready ? 'ready' : 'disabled',
+    lastVerifiedAt: null, captureCount: 0, lastCaptureAt: null,
+  })
+
+  it('picks the newest ready, unique account for each two-zone block and falls back from unavailable captures', () => {
+    const captures = [
+      { zone: 1, half: 'upper', accountId: 'shared', createdAt: '2026-12-22T01:00:00Z' },
+      { zone: 3, half: 'upper', accountId: 'shared', createdAt: '2026-12-22T02:00:00Z' },
+      { zone: 3, half: 'upper', accountId: 'b2', createdAt: '2026-12-21T02:00:00Z' },
+      ...Array.from({ length: 5 }, (_, index) => ({
+        zone: (index + 2) * 2 + 1, half: 'upper', accountId: `a${index + 3}`, createdAt: '2026-12-21T00:00:00Z',
+      })),
+      { zone: 15, half: 'upper', accountId: 'not-ready', createdAt: '2026-12-22T03:00:00Z' },
+      { zone: 15, half: 'upper', accountId: 'a8', createdAt: '2026-12-21T00:00:00Z' },
+      { zone: 1, half: 'final', accountId: 'final-only', createdAt: '2026-12-22T04:00:00Z' },
+    ]
+    const options = [
+      ...['shared', 'b2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8', 'final-only'].map(id => option(id)),
+      option('not-ready', false),
+    ]
+    const result = selectJiuyouBlockCaptureAccounts(captures, options)
+    expect(result.missingBlocks).toEqual([])
+    expect(result.accounts.map(row => [row.block, row.accountId])).toEqual([
+      [1, 'shared'], [2, 'b2'], [3, 'a3'], [4, 'a4'], [5, 'a5'], [6, 'a6'], [7, 'a7'], [8, 'a8'],
+    ])
+  })
+
+  it('reports blocks without any ready captured account instead of reusing an account', () => {
+    const result = selectJiuyouBlockCaptureAccounts(
+      [{ zone: 1, half: 'upper', accountId: 'only', createdAt: '2026-12-22T00:00:00Z' }],
+      [option('only')],
+    )
+    expect(result.accounts.map(row => row.block)).toEqual([1])
+    expect(result.missingBlocks).toEqual([2, 3, 4, 5, 6, 7, 8])
   })
 })

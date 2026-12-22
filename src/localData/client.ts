@@ -870,6 +870,13 @@ export async function startJiuyouCapture(input:
   )
 }
 
+export async function startJiuyouAllBlocksCapture() {
+  return fetchJson<{ ok: true; jobId: string; status: 'queued'; blockCount: number }>(
+    '/local-admin/jiuyou/block-captures',
+    { method: 'POST', headers: MANUAL_GAME_LOGIN_HEADERS, body: '{}' },
+  )
+}
+
 export async function startJiuyouAllGroupCapture(input?: {
   existingLoginJsonOnly?: boolean
   concurrency?: number

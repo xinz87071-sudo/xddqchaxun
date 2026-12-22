@@ -3,12 +3,13 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AdminJiuyouSchedulePanel } from './AdminJiuyouSchedulePanel'
-import { fetchJiuyouSchedule, updateJiuyouSchedule, fetchJiuyouCaptureJob, fetchCollectionJob, refreshLoginMaterialCrossAccount } from '../localData/client'
+import { fetchJiuyouSchedule, updateJiuyouSchedule, fetchJiuyouCaptureJob, fetchCollectionJob, refreshLoginMaterialCrossAccount, startJiuyouAllBlocksCapture } from '../localData/client'
 import { startJiuyouScopeRun } from '../localData/jiuyouScheduleClient'
 import type { JiuyouScheduleView } from '../localData/types'
 
 vi.mock('../localData/client', () => ({ fetchJiuyouSchedule: vi.fn(), updateJiuyouSchedule: vi.fn(),
-  fetchJiuyouCaptureJob: vi.fn(), fetchCollectionJob: vi.fn(), refreshLoginMaterialCrossAccount: vi.fn() }))
+  fetchJiuyouCaptureJob: vi.fn(), fetchCollectionJob: vi.fn(), refreshLoginMaterialCrossAccount: vi.fn(),
+  startJiuyouAllBlocksCapture: vi.fn() }))
 vi.mock('../localData/jiuyouScheduleClient', () => ({ startJiuyouScopeRun: vi.fn() }))
 let root: Root
 let host: HTMLDivElement
@@ -204,4 +205,13 @@ it('does not assign a different capture response or expose its download link', a
   expect(host.textContent).not.toMatch(/其他任务的消息|不应出现|已完成任务/)
   expect(taskRow(0).querySelector('a')).toBeNull()
   expect(startJiuyouScopeRun).toHaveBeenCalledTimes(1)
+})
+
+it('starts all sixteen zones from one button without configuring schedule rows', async () => {
+  vi.mocked(startJiuyouAllBlocksCapture).mockResolvedValue({ ok: true, jobId: 'blocks-job', status: 'queued', blockCount: 8 })
+  vi.mocked(fetchJiuyouCaptureJob).mockResolvedValue({ id: 'blocks-job', type: 'jiuyou-all-group-capture', status: 'queued',
+    createdAt: '', finishedAt: null, message: '等待启动', progress: 0 })
+  await act(async () => button('一键采集16战区')!.click())
+  expect(startJiuyouAllBlocksCapture).toHaveBeenCalledTimes(1)
+  expect(host.textContent).toContain('16 战区 8 区块并发采集已启动')
 })

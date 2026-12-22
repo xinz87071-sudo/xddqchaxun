@@ -7,6 +7,7 @@
 .jiuyou-workbench__header, .jiuyou-workbench__toolbar, .jiuyou-workbench__summary { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 .jiuyou-workbench__header h3 { margin: 0 0 .5rem; font-size: 1.25rem; }
 .jiuyou-workbench__header p { margin: 0; max-width: 38em; color: var(--fg-secondary); font-size: .875rem; }
+.jiuyou-workbench__actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 .jiuyou-workbench__summary { justify-content: flex-start; gap: 1.5rem; padding: 1rem 1.25rem; border-radius: var(--radius-control); background: var(--bg-s2); font-size: .875rem; }
 .jiuyou-workbench__summary strong { font-size: 1.125rem; margin-right: .25rem; }
 .jiuyou-workbench__settings { background: var(--bg-s1); border: 1px solid var(--border); border-radius: var(--radius-control); padding: 1rem 1.25rem; }
@@ -53,7 +54,8 @@
 .jiuyou-workbench :focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
 @media (max-width: 600px) {
   .jiuyou-workbench__header { align-items: stretch; flex-direction: column; }
-  .jiuyou-workbench__header > button { width: 100%; }
+  .jiuyou-workbench__header > button, .jiuyou-workbench__actions > button { width: 100%; }
+  .jiuyou-workbench__actions { width: 100%; flex-direction: column; }
   .jiuyou-workbench__toolbar { align-items: stretch; }
   .jiuyou-workbench__search { max-width: none; width: 100%; }
   .jiuyou-task-card { padding: 1rem; }

@@ -71,14 +71,15 @@ JIUYOU_DIVINE_GROUPS_PER_RANGE = 4
 # power, roughly four times the request volume of a single-half capture.
 # Keep its own pacing below the game server's 209503 rate limit (ret=30)
 # instead of relying on the global collector --sleep value.
-JIUYOU_BLOCK_COLLECT_SLEEP_SECONDS = 0.15
-JIUYOU_BLOCK_COLLECT_MEMBER_SLEEP_SECONDS = 0.25
+JIUYOU_BLOCK_COLLECT_SLEEP_SECONDS = 0.12
+JIUYOU_BLOCK_COLLECT_MEMBER_SLEEP_SECONDS = 0.12
 # 209507 returns one union's monthly within-group weekly records (rank, city
 # score point, gameType, time).  It lets a block capture fill the cumulative
 # points and within-group placement of the other three half zones whose
 # tier-wide 209517 leaderboard is not readable from this role.
-JIUYOU_GROUP_POINT_HISTORY_SLEEP_SECONDS = 0.25
+JIUYOU_GROUP_POINT_HISTORY_SLEEP_SECONDS = 0.12
 JIUYOU_GROUP_POINT_HISTORY_RETRIES = 1
+JIUYOU_GROUP_POINT_HISTORY_MAX_CONSECUTIVE_FAILURES = 3
 
 
 class JiuyouBusinessRequestError(RuntimeError):
@@ -3135,6 +3136,13 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             response = await holy.request_group(
                 ws, player_id, game_type, group_id, args.timeout, raw_frames
             )
+            if block_collect and response.get('ret') == 30:
+                # A single 209502 ret=30 is recovered once after a short
+                # cooldown; persistent throttling still fails the capture.
+                await asyncio.sleep(BUSINESS_SESSION_RECOVERY_DELAY)
+                response = await holy.request_group(
+                    ws, player_id, game_type, group_id, args.timeout, raw_frames
+                )
             if response.get('ret') == 0 and _is_retryable_group_response(game_type, response):
                 initial_row_count = len(_valid_group_info_rows(response))
                 if initial_row_count == 0 and not getattr(args, 'skip_group_retry', False):
@@ -3294,44 +3302,53 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             JIUYOU_GROUP_POINT_HISTORY_SLEEP_SECONDS if block_collect else 0.0,
         )
         history_stopped = False
+        history_consecutive_failures = 0
         for index, (union_id, group_type, month) in enumerate(history_targets, 1):
-            if not history_stopped:
-                response: dict[str, Any] | None = None
-                for attempt in range(JIUYOU_GROUP_POINT_HISTORY_RETRIES + 1):
-                    try:
-                        response = await holy.request_group_point_info(
-                            ws, player_id, union_id, args.timeout, raw_frames
-                        )
-                    except Exception as error:
-                        add_collection_warning(
-                            collection_warnings, phase='group_point_history', error=error,
-                        )
-                        history_stopped = True
-                        response = None
-                        break
-                    if response.get('ret') == 0:
-                        break
-                    if (
-                        attempt < JIUYOU_GROUP_POINT_HISTORY_RETRIES
-                        and response.get('ret') == 30
-                    ):
-                        await asyncio.sleep(BUSINESS_SESSION_RECOVERY_DELAY)
-                        continue
-                    add_collection_warning(collection_warnings, phase='group_point_history')
-                    history_stopped = True
+            if history_stopped:
+                break
+            response: dict[str, Any] | None = None
+            succeeded = False
+            for attempt in range(JIUYOU_GROUP_POINT_HISTORY_RETRIES + 1):
+                try:
+                    response = await holy.request_group_point_info(
+                        ws, player_id, union_id, args.timeout, raw_frames
+                    )
+                except Exception as error:
+                    add_collection_warning(
+                        collection_warnings, phase='group_point_history', error=error,
+                    )
                     response = None
                     break
-                if response is not None:
-                    summary = summarize_group_point_history(
-                        response, game_type=group_type, event_month=month,
-                    )
-                    if summary is not None:
-                        history_points[union_id] = summary
-            if history_targets:
-                update(
-                    50 + round(8 * index / len(history_targets)),
-                    f'已补全组内积分记录 {index}/{len(history_targets)}',
+                if response.get('ret') == 0:
+                    succeeded = True
+                    break
+                if (
+                    attempt < JIUYOU_GROUP_POINT_HISTORY_RETRIES
+                    and response.get('ret') == 30
+                ):
+                    await asyncio.sleep(BUSINESS_SESSION_RECOVERY_DELAY)
+                    continue
+                add_collection_warning(collection_warnings, phase='group_point_history')
+                response = None
+                break
+            if succeeded and response is not None:
+                summary = summarize_group_point_history(
+                    response, game_type=group_type, event_month=month,
                 )
+                if summary is not None:
+                    history_points[union_id] = summary
+                history_consecutive_failures = 0
+            else:
+                # A single bad/timeout lookup must not discard every remaining
+                # sibling-half score. Skip it and stop only after repeated
+                # consecutive failures indicate the session itself is unusable.
+                history_consecutive_failures += 1
+                if history_consecutive_failures >= JIUYOU_GROUP_POINT_HISTORY_MAX_CONSECUTIVE_FAILURES:
+                    history_stopped = True
+            update(
+                50 + round(8 * index / len(history_targets)),
+                f'已补全组内积分记录 {index}/{len(history_targets)}',
+            )
             if not history_stopped:
                 await asyncio.sleep(history_sleep)
 

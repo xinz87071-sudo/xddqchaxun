@@ -26,6 +26,60 @@ export interface JiuyouCapturedScope {
   half: 'upper' | 'lower' | 'final'
 }
 
+
+export interface JiuyouBlockCaptureAccount {
+  block: number
+  accountId: string
+  label: string
+}
+
+/**
+ * Select one ready account for each two-war-zone block from the latest
+ * captures. Existing login JSON materials only; missing blocks are returned
+ * so the caller can reject an incomplete all-block batch instead of guessing.
+ */
+export function selectJiuyouBlockCaptureAccounts(
+  captures: ReadonlyArray<{ createdAt?: string | null; zone?: unknown; half?: unknown; accountId?: unknown }>,
+  options: ReadonlyArray<JiuyouAccountOption & { status?: string }>,
+  blockCount = 8,
+): { accounts: JiuyouBlockCaptureAccount[]; missingBlocks: number[] } {
+  const ready = new Map<string, JiuyouAccountOption & { status?: string }>()
+  for (const option of options) {
+    if (option.accountId && option.ready) ready.set(option.accountId, option)
+  }
+  const candidates = new Map<number, JiuyouBlockCaptureAccount[]>()
+  const ordered = [...captures].sort((left, right) => (
+    String(right.createdAt || '').localeCompare(String(left.createdAt || ''))
+  ))
+  for (const capture of ordered) {
+    const zone = Number(capture.zone)
+    const half = String(capture.half || '')
+    const accountId = String(capture.accountId || '').trim()
+    if (!Number.isInteger(zone) || zone < 1 || zone > 16 || half === 'final' || !accountId) continue
+    const block = Math.floor((zone - 1) / 2) + 1
+    if (block < 1 || block > blockCount) continue
+    const option = ready.get(accountId)
+    if (!option) continue
+    const list = candidates.get(block) || []
+    if (list.some(row => row.accountId === accountId)) continue
+    list.push({ block, accountId, label: option.crossServerName || option.label || accountId })
+    candidates.set(block, list)
+  }
+  const accounts: JiuyouBlockCaptureAccount[] = []
+  const missingBlocks: number[] = []
+  const used = new Set<string>()
+  for (let block = 1; block <= blockCount; block += 1) {
+    const row = (candidates.get(block) || []).find(candidate => !used.has(candidate.accountId))
+    if (!row) {
+      missingBlocks.push(block)
+      continue
+    }
+    used.add(row.accountId)
+    accounts.push(row)
+  }
+  return { accounts, missingBlocks }
+}
+
 const skipMessages: Record<string, string> = {
   missing_account: '未配置游戏账号，已跳过',
   missing_password: '未配置游戏密码，已跳过',

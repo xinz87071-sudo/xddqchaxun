@@ -106,7 +106,7 @@ import { latestPowerConcurrency } from '../shared/latestPower.ts'
 import { createGuildOverviewService, GuildOverviewError } from './guildOverview.ts'
 import { resolveGuildOverviewPoolAccount, type GuildOverviewAccountInput, type GuildOverviewAccountReference, type GuildOverviewAccountTarget } from './guildOverviewAccounts.ts'
 import { canUseGuildOverview, createGuildOverviewRouteHandler } from './guildOverviewRoutes.ts'
-import { buildJiuyouAllGroupsPlan, buildJiuyouPoolAccountOptions, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob, sanitizeJiuyouCapturedScopes } from './jiuyouAllGroups.ts'
+import { buildJiuyouAllGroupsPlan, buildJiuyouPoolAccountOptions, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob, sanitizeJiuyouCapturedScopes, selectJiuyouBlockCaptureAccounts } from './jiuyouAllGroups.ts'
 import { buildJiuyouScopeRunPlan } from './jiuyouScheduleRun.ts'
 import { readJiuyouExportFile } from './jiuyouExportFiles.ts'
 import { buildJiuyouCaptureJsonExport } from './jiuyouCaptureExport.ts'
@@ -6275,6 +6275,58 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                 : '本地采集包无效，请重新从本机导出'
               auditRequest(req, 'admin_jiuyou_local_imported', false, { reason: 'invalid_import' }, authUser)
               return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_import', message })
+            }
+          }
+
+          if (req.method === 'POST' && pathname === '/local-admin/jiuyou/block-captures') {
+            let body: unknown = {}
+            try {
+              body = await readRequestJson(req)
+            } catch {
+              return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_block_input', message: '请求内容无效' })
+            }
+            if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body as object).length) {
+              return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_block_input', message: '此入口无需额外参数，将自动使用 8 个区块账号' })
+            }
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups, browserAdmin)) return
+
+            try {
+              const [runtimeAccounts, regions, captureStore] = await Promise.all([
+                loadStoredAccounts(), loadRoutingRegions(), loadJiuyouCaptureStore(),
+              ])
+              const options = await buildJiuyouExistingJsonPoolOptions(runtimeAccounts, regions, LOCAL_SECRETS_ROOT)
+              const selection = selectJiuyouBlockCaptureAccounts(captureStore.captures, options)
+              if (selection.missingBlocks.length) {
+                return sendJson(res, 400, {
+                  ok: false,
+                  error: 'jiuyou_block_accounts_unavailable',
+                  message: `以下区块缺少可用的已有登录 JSON 账号，请先刷新对应账号：${selection.missingBlocks.map(block => `区块${block}`).join('、')}`,
+                })
+              }
+              const plan = {
+                version: 1 as const,
+                loginMode: 'existing_json' as const,
+                accounts: selection.accounts.map((row, index) => ({
+                  index: index + 1,
+                  accountId: row.accountId,
+                  label: row.label,
+                  status: 'queued' as const,
+                })),
+              }
+              const jobId = await startJiuyouAllGroupsJob(plan, {
+                concurrency: 8, intervalSeconds: 0, exportPackages: isLocalJiuyouExportRequest(req),
+              })
+              auditRequest(req, 'admin_jiuyou_all_blocks_started', true, { jobId, blockCount: selection.accounts.length }, authUser)
+              return sendJson(res, 202, { ok: true, jobId, status: 'queued', blockCount: selection.accounts.length })
+            } catch (error) {
+              const raw = error instanceof Error ? error.message : ''
+              const busy = /正在执行|正在启动|稍后重试|完成后再采集/.test(raw)
+              auditRequest(req, 'admin_jiuyou_all_blocks_started', false, { reason: busy ? 'busy' : 'unavailable' }, authUser)
+              return sendJson(res, busy ? 409 : 503, {
+                ok: false,
+                error: busy ? 'collection_busy' : 'jiuyou_block_batch_unavailable',
+                message: busy ? '已有采集任务正在执行，请稍后重试' : '8 区块并发采集暂不可用，请检查账号配置和采集器',
+              })
             }
           }
 

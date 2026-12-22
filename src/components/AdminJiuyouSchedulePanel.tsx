@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { fetchJiuyouSchedule, updateJiuyouSchedule, fetchJiuyouCaptureJob } from '../localData/client'
+import { fetchJiuyouSchedule, updateJiuyouSchedule, fetchJiuyouCaptureJob, startJiuyouAllBlocksCapture } from '../localData/client'
 import { startJiuyouScopeRun } from '../localData/jiuyouScheduleClient'
 import { useAccountJsonRefreshJobs } from './adminAccountJsonRefresh'
 import { loginTaskTarget, type LoginTaskTarget } from './adminLoginTaskTarget'
@@ -192,6 +192,7 @@ export function AdminJiuyouSchedulePanel() {
   const [accountsLoading, setAccountsLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [starting, setStarting] = useState(false)
+  const [blockStarting, setBlockStarting] = useState(false)
   const [jobs, setJobs] = useState<JiuyouCaptureJob[]>([])
   // Public group results intentionally omit account IDs. Associate only tasks started from this view.
   const targetsByRun = useRef(new Map<string, Map<string, LoginTaskTarget>>())
@@ -232,6 +233,8 @@ export function AdminJiuyouSchedulePanel() {
   const actionBusy = busy || starting
   const runningAccounts = new Set(jobs.filter(run => run.status === 'queued' || run.status === 'running')
     .flatMap(run => Array.from(targetsByRun.current.get(run.id)?.values() ?? [], target => target.accountId)))
+  const blockCaptureActive = jobs.some(run => run.type === 'jiuyou-all-group-capture'
+    && !run.scopeMode && (run.status === 'queued' || run.status === 'running'))
 
   useEffect(() => {
     if (!activeJobIdsKey) return
@@ -313,6 +316,24 @@ export function AdminJiuyouSchedulePanel() {
       await startRows(jiuyouBlockRowsFor(row), 'block')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '启动九幽区块采集失败')
+    }
+  }
+
+
+  async function startAllBlocks() {
+    if (actionBusy || blockStarting) return
+    setBlockStarting(true)
+    setError(null)
+    setMessage(null)
+    try {
+      const result = await startJiuyouAllBlocksCapture()
+      const next = await fetchJiuyouCaptureJob(result.jobId).catch(() => null)
+      if (next) setJob(next)
+      setMessage(`16 战区 8 区块并发采集已启动（${result.blockCount ?? 8} 个区块账号，0.12 秒请求间隔）；完成后请核对并发布新增结果。`)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '启动 8 区块并发采集失败')
+    } finally {
+      setBlockStarting(false)
     }
   }
 
@@ -453,9 +474,14 @@ export function AdminJiuyouSchedulePanel() {
       <header className="jiuyou-workbench__header">
         <div><h3 id="jiuyou-schedule-title">九幽采集工作台</h3>
           <p>每个账号一次采集覆盖所在区块的两个战区、四个半区（各自半区组数动态发现，不再假设固定 11/12 组）；按组自身归属分别入库。</p></div>
-        {rows.length > 0 && <button type="button" className="btn" disabled={actionBusy || rows.some(row => refreshBusy(row.accountId) || runningAccounts.has(row.accountId))} onClick={() => void startRows(rows)}>
-          {starting ? '正在启动…' : '立即启动全部'}
-        </button>}
+        <div className="jiuyou-workbench__actions">
+          <button type="button" className="btn btn-secondary" disabled={actionBusy || blockStarting || blockCaptureActive || runningAccounts.size > 0} onClick={() => void startAllBlocks()}>
+            {blockStarting ? '正在启动…' : '一键采集16战区'}
+          </button>
+          {rows.length > 0 && <button type="button" className="btn" disabled={actionBusy || rows.some(row => refreshBusy(row.accountId) || runningAccounts.has(row.accountId))} onClick={() => void startRows(rows)}>
+            {starting ? '正在启动…' : '立即启动全部'}
+          </button>}
+        </div>
       </header>
       <div className="jiuyou-workbench__summary" aria-label="分组运行概览">
         <span><strong>{summary.total}</strong>配置分组</span><span><strong>{summary.ready}</strong>已有 JSON</span>
