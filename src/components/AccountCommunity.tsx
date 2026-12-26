@@ -3,7 +3,7 @@ import { ChevronRight, Download, MessageCircle, QrCode, X } from 'lucide-react'
 import communityQR from '../assets/community-wechat.png'
 
 // Update this deadline together with the WeChat group image. The date on the card is exclusive.
-const expiresAt = Date.parse('2026-12-24T00:00:00+08:00')
+const expiresAt = Date.parse('2027-01-02T00:00:00+08:00')
 const expiresLabel = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: 'long', day: 'numeric',
 }).format(expiresAt)
