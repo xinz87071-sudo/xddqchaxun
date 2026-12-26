@@ -63,6 +63,20 @@ JIUYOU_FINAL_RANGE_END = JIUYOU_FINAL_RANGE_START + JIUYOU_ZONE_COUNT - 1
 JIUYOU_WEEKLY_BLOCK_RANGE_COUNT = 4
 JIUYOU_BLOCK_MAX_GROUP_OFFSET = 16
 JIUYOU_GROUP_NOT_FOUND_RET = 9501
+JIUYOU_GROUP_NOT_ACCESSIBLE_RET = 9502
+# Month-final brackets do not follow the legacy weekly range-to-zone formula.
+# For 2026-12 the monthly finals consist of 21 merged war zones keyed by
+# final groupId range (9-21 are observed directly; 1-8 come from the monthly
+# schedule cross-check).  Only consulted when alliance voting has no clear
+# consensus, so synthetic/legacy fixtures with a clear vote stay unaffected.
+JIUYOU_FINAL_RANGE_ZONE_OVERRIDES: dict[str, dict[int, int]] = {
+    '2026-12': {
+        1: 16, 2: 17, 3: 18, 4: 19, 5: 20, 6: 21,
+        7: 12, 8: 13, 9: 14, 10: 15,
+        11: 9, 12: 10, 13: 11,
+        14: 1, 15: 2, 16: 3, 17: 4, 18: 5, 19: 6, 20: 7, 21: 8,
+    },
+}
 # Observed across every range of war zones 1-16 (2026-12, week 3): each half
 # zone always ends with four gameType=2 (神威) groups; any earlier offsets are
 # gameType=1 (精锐).  209502 ignores its gameType argument and does not echo
@@ -668,14 +682,31 @@ def _fallback_final_group_zone(groups: list[dict[str, Any]]) -> int | None:
     return None
 
 
+def _final_zone_override_for_range(event_month: str, range_index: int) -> int | None:
+    return JIUYOU_FINAL_RANGE_ZONE_OVERRIDES.get(event_month, {}).get(range_index)
+
+
+def _single_final_range(groups: list[Any]) -> int | None:
+    ranges = {
+        clean_int(group.get('groupId')) // 100000
+        for group in groups
+        if isinstance(group, dict) and clean_int(group.get('groupId')) > 0
+    }
+    return next(iter(ranges)) if len(ranges) == 1 else None
+
+
 def final_zone_for_groups(
     groups: list[Any],
     known_zones: dict[str, int],
+    event_month: str = '',
 ) -> int | None:
     """Resolve one final scope's zone from its group responses."""
     inferred = _final_zone_vote(groups, known_zones)
     if inferred is not None and 1 <= inferred <= JIUYOU_ZONE_COUNT:
         return inferred
+    override = _final_zone_override_for_range(event_month, _single_final_range(groups) or 0)
+    if override is not None and 1 <= override <= JIUYOU_ZONE_COUNT:
+        return override
     fallback = _fallback_final_group_zone([group for group in groups if isinstance(group, dict)])
     if fallback is not None and 1 <= fallback <= JIUYOU_ZONE_COUNT:
         return fallback
@@ -685,11 +716,12 @@ def final_zone_for_groups(
 def final_zone_by_range(
     groups: list[Any],
     known_zones: dict[str, int],
+    event_month: str = '',
 ) -> dict[int, int]:
     """Resolve every final range in a (possibly two-zone) capture."""
     result: dict[int, int] = {}
     for range_index, subset in final_groups_by_range(groups).items():
-        zone = final_zone_for_groups(subset, known_zones)
+        zone = final_zone_for_groups(subset, known_zones, event_month)
         if zone is not None:
             result[range_index] = zone
     return result
@@ -699,8 +731,9 @@ def final_capture_scopes(capture: dict[str, Any]) -> list[dict[str, Any]]:
     """Return every final zone scope present in a capture's groups."""
     if str(capture.get('half') or '') != 'final':
         return []
-    known_zones = load_known_weekly_union_zones(str(capture.get('eventMonth') or ''))
-    zones = sorted(set(final_zone_by_range(capture.get('groups') or [], known_zones).values()))
+    event_month = str(capture.get('eventMonth') or '')
+    known_zones = load_known_weekly_union_zones(event_month)
+    zones = sorted(set(final_zone_by_range(capture.get('groups') or [], known_zones, event_month).values()))
     return [{'zone': zone, 'half': 'final'} for zone in zones if 1 <= zone <= JIUYOU_ZONE_COUNT]
 
 
@@ -710,6 +743,7 @@ def _resolve_final_capture_zone_with_known(
 ) -> dict[str, Any]:
     if str(capture.get('half') or '') != 'final':
         return capture
+    event_month = str(capture.get('eventMonth') or '')
     groups = capture.get('groups') or []
     # A final block capture carries two adjacent final ranges (two zones).
     # Keep the top-level zone tied to the primary group's range; split
@@ -721,6 +755,11 @@ def _resolve_final_capture_zone_with_known(
     inferred = _final_zone_vote(groups, known_zones)
     if inferred is not None and 1 <= inferred <= JIUYOU_ZONE_COUNT:
         capture['zone'] = inferred
+        return capture
+    override_range = primary_range if primary_range in ranges else _single_final_range(groups)
+    override = _final_zone_override_for_range(event_month, override_range or 0)
+    if override is not None and 1 <= override <= JIUYOU_ZONE_COUNT:
+        capture['zone'] = override
     return capture
 
 
@@ -3501,37 +3540,32 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
 
         if final_block_collect:
             # Final brackets place one zone per range, but the range offsets
-            # shift every month.  Once the role's own final zone is identified
-            # by this month's weekly alliance consensus, the sibling zone of
-            # its war-zone pair occupies the adjacent range, so one account can
-            # read two finals zones like a weekly block.
-            event_month_final, _final_week = event_schedule()
-            known_zones = load_known_weekly_union_zones(event_month_final)
+            # shift every month.  A final role's 209502 block can reach the
+            # final range adjacent to its own range, but the accessible side is
+            # not always predictable from the weekly zone parity.  Probe both
+            # neighbours (lower range first) and use the first one that actually
+            # returns groups, so mixed-zone ranges (e.g. range 9 -> 8) work too.
             own_ranges = sorted({
                 clean_int(group.get('groupId')) // 100000
                 for group in groups if _is_final_group(group)
             })
             _own_type, own_group_id = capture_primary_target(base_info, groups)
             own_primary_range = clean_int(own_group_id) // 100000
-            own_zone = _final_zone_vote(
-                [group for group in groups
-                 if clean_int(group.get('groupId')) // 100000 == own_primary_range],
-                known_zones,
-            )
-            partner_range = None
-            if own_zone is not None and 1 <= own_zone <= JIUYOU_ZONE_COUNT and own_primary_range > 0:
-                partner_range = own_primary_range + (1 if own_zone % 2 == 1 else -1)
-                if partner_range < 1 or partner_range in own_ranges:
-                    partner_range = None
+            partner_ranges = [
+                range_index
+                for range_index in (own_primary_range - 1, own_primary_range + 1)
+                if 1 <= range_index <= JIUYOU_FINAL_RANGE_END and range_index not in own_ranges
+            ]
             partner_groups: list[dict[str, Any]] = []
-            if partner_range is not None:
+            for partner_range in partner_ranges:
+                candidate_groups: list[dict[str, Any]] = []
                 for offset in range(1, JIUYOU_BLOCK_MAX_GROUP_OFFSET + 1):
                     group_id = partner_range * 100000 + offset
                     found: tuple[int, dict[str, Any]] | None = None
                     for query_type in (3, 4):
                         response = await fetch_group(query_type, group_id)
                         ret = response.get('ret')
-                        if ret == JIUYOU_GROUP_NOT_FOUND_RET:
+                        if ret in (JIUYOU_GROUP_NOT_FOUND_RET, JIUYOU_GROUP_NOT_ACCESSIBLE_RET):
                             continue
                         if ret != 0:
                             raise RuntimeError(f'分组查询返回 ret={ret}')
@@ -3545,8 +3579,11 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                     response['groupInfo'] = _valid_group_info_rows(response)
                     response['gameType'] = query_type
                     response['groupId'] = group_id
-                    partner_groups.append(response)
+                    candidate_groups.append(response)
                     await asyncio.sleep(request_sleep)
+                if candidate_groups:
+                    partner_groups = candidate_groups
+                    break
             if partner_groups:
                 # The last offset (champion group) is gameType 4; earlier
                 # offsets are gameType 3, as observed for every final zone.

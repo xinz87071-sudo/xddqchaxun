@@ -4296,11 +4296,42 @@ class FinalBlockCollectionTests(unittest.TestCase):
             scopes = collector.final_capture_scopes(capture)
         self.assertEqual(scopes, [{'zone': 9, 'half': 'final'}, {'zone': 10, 'half': 'final'}])
 
-    def test_final_block_skips_partner_scan_when_own_zone_is_unknown(self):
+    def test_final_zone_range_overrides_resolve_mixed_final_ranges(self):
+        groups = [
+            {'gameType': 3, 'groupId': 800001, 'alliances': []},
+            {'gameType': 3, 'groupId': 900001, 'alliances': []},
+            {'gameType': 3, 'groupId': 1000001, 'alliances': []},
+            {'gameType': 3, 'groupId': 1200001, 'alliances': []},
+            {'gameType': 3, 'groupId': 1300001, 'alliances': []},
+        ]
+        self.assertEqual(
+            collector.final_zone_by_range(groups, {}, '2026-12'),
+            {8: 13, 9: 14, 10: 15, 12: 10, 13: 11},
+        )
+
+    def test_final_zone_overrides_when_vote_has_no_consensus(self):
+        capture = {
+            'half': 'final',
+            'eventMonth': '2026-12',
+            'zone': 5,
+            'detectedZone': 5,
+            'primaryGroupId': 900001,
+            'groups': [{
+                'gameType': 3,
+                'groupId': 900001,
+                'alliances': [{'unionId': '101'}, {'unionId': '102'}],
+            }],
+        }
+        with mock.patch.object(collector, 'load_known_weekly_union_zones', return_value={}):
+            resolved = collector.resolve_final_capture_zone(capture)
+        self.assertEqual(resolved['zone'], 14)
+        self.assertEqual(resolved['detectedZone'], 5)
+
+    def test_final_block_probes_adjacent_range_without_weekly_vote(self):
         capture, calls = self._collect(self._base_info(), self._responses(), {})
-        self.assertEqual(len(capture['groups']), 4)
-        self.assertTrue(all(group_id // 100000 == 18 for _type, group_id in calls))
-        self.assertIn('final_block_partner', [
+        self.assertEqual(len(capture['groups']), 7)
+        self.assertTrue(any(group_id // 100000 == 17 for _type, group_id in calls))
+        self.assertNotIn('final_block_partner', [
             warning.get('phase') for warning in capture.get('collectionWarnings') or []
         ])
 
