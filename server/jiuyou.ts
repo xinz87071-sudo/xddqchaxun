@@ -374,7 +374,9 @@ function classifyJiuyouRangeIndex(rangeIndex: number): JiuyouGroupLocation {
  *
  * The optional game type keeps old callers readable: without it the legacy
  * two-ranges-per-zone rule is used. Weekly types 1/2 use ranges 1-40, while
- * current final types 3/4 use ranges 16-35 (range 16 is final zone 1).
+ * final types 3/4 try ranges 16-35 (range 16 is final zone 1) as a fallback.
+ * Final groupId ranges have shifted between months, so collected finals
+ * prefer the alliance-consensus zone over this range-derived fallback.
  * Final ranges below 16 remain readable for historical captures.
  */
 export function classifyJiuyouGroupId(groupId: number, gameType?: number): JiuyouGroupLocation | null {
@@ -1213,6 +1215,7 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
   const createdAt = assertImportTimestamp(rawCapture.createdAt, '采集时间')
   const zone = assertImportInteger(rawCapture.zone, '战区', 1, JIUYOU_ZONE_COUNT)
   const half = rawCapture.half
+  const finalScope = half === 'final'
   const detectedZone = assertImportInteger(rawCapture.detectedZone, '识别战区', 1, JIUYOU_ZONE_COUNT)
   const detectedHalf = rawCapture.detectedHalf
   if (!isJiuyouHalf(half) || !isJiuyouSplitHalf(detectedHalf) || typeof rawCapture.hasSettledScores !== 'boolean') {
@@ -1236,7 +1239,8 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
     const location = classifyJiuyouGroupId(groupId, gameType)
     if (!classification || !location || group.tier !== classification.tier) throw new Error('分组数据格式无效')
     const key = `${gameType}:${groupId}`
-    if (seenGroups.has(key) || location.zone !== detectedZone || location.half !== detectedHalf) {
+    if (seenGroups.has(key) || location.zone !== detectedZone || location.half !== detectedHalf
+      || (finalScope && gameType !== 3 && gameType !== 4)) {
       throw new Error('分组归属不一致')
     }
     seenGroups.add(key)
@@ -1270,9 +1274,12 @@ function normalizeJiuyouLocalImport(input: unknown, id: string): JiuyouCapture {
     return { gameType, groupId, groupLabel: '', tier: classification.tier, alliances }
   })
   const primaryLocation = classifyJiuyouGroupId(primaryGroupId, primaryGameType)
-  const expectedPrimaryHalf = half === 'final' ? detectedHalf : half
-  if (!primaryLocation || primaryLocation.zone !== zone || primaryLocation.half !== expectedPrimaryHalf
-    || zone !== detectedZone || (half !== 'final' && half !== detectedHalf)
+  const expectedPrimaryZone = finalScope ? detectedZone : zone
+  const expectedPrimaryHalf = finalScope ? detectedHalf : half
+  if (!primaryLocation || primaryLocation.zone !== expectedPrimaryZone
+    || primaryLocation.half !== expectedPrimaryHalf
+    || (!finalScope && zone !== detectedZone)
+    || (!finalScope && half !== detectedHalf)
     || !seenGroups.has(`${primaryGameType}:${primaryGroupId}`)) {
     throw new Error('战区或主分组与导入数据不一致')
   }

@@ -3350,6 +3350,64 @@ class CollectJiuyouAdminGroupsTests(unittest.TestCase):
                              {100002, 100003})
 
 
+class FinalZoneInferenceTests(unittest.TestCase):
+    def _capture(self, zone_ids):
+        return {
+            'half': 'final',
+            'eventMonth': '2026-12',
+            'zone': 6,
+            'detectedZone': 6,
+            'groups': [{
+                'gameType': 3,
+                'groupId': 1100001,
+                'alliances': [{'unionId': str(uid)} for uid in zone_ids],
+            }],
+        }
+
+    def test_final_zone_uses_current_month_weekly_alliance_consensus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = pathlib.Path(tmp) / 'jiuyou.sqlite3'
+            conn = sqlite3.connect(database)
+            try:
+                collector._prepare_jiuyou_database(conn)
+                weekly = {
+                    'id': 'weekly-1',
+                    'eventMonth': '2026-12',
+                    'weekIndex': 4,
+                    'zone': 13,
+                    'half': 'upper',
+                    'groups': [{
+                        'gameType': 1,
+                        'groupId': 130001,
+                        'alliances': [{'unionId': '101'}, {'unionId': '102'}, {'unionId': '103'}],
+                    }],
+                }
+                conn.execute(
+                    'insert into jiuyou_captures '
+                    '(id,event_month,week_index,zone,half,status,published_at,created_at,payload) '
+                    'values (?,?,?,?,?,?,?,?,?)',
+                    collector._sqlite_capture_row(weekly),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            with mock.patch.dict(os.environ, {'XDDQ_JIUYOU_DB': str(database)}):
+                capture = collector.resolve_final_capture_zone(
+                    self._capture([101, 102, 103, 999]),
+                )
+        self.assertEqual(capture['zone'], 13)
+        self.assertEqual(capture['detectedZone'], 6)
+
+    def test_final_zone_requires_clear_consensus_and_keeps_fallback_otherwise(self):
+        known = {str(uid): zone for uid, zone in [(1, 13), (2, 13), (3, 14), (4, 14)]}
+        self.assertIsNone(collector.infer_final_zone_from_alliances(self._capture([1, 2, 3, 4]), known))
+        self.assertIsNone(collector.infer_final_zone_from_alliances(self._capture([999]), known))
+        self.assertEqual(
+            collector.infer_final_zone_from_alliances(self._capture([1, 2, 3]), known),
+            13,
+        )
+
+
 class JiuyouBusinessSessionRecoveryTests(unittest.TestCase):
     def _run(self, *, member_failures=None, rank_failures=None, reconnect_error=None,
              cancel_on_failure=False, stop_on_request_error=True, block_collect=False):

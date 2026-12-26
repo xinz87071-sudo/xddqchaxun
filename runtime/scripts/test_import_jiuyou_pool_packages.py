@@ -126,6 +126,21 @@ class ImportJiuyouPoolPackagesTests(unittest.TestCase):
         )
         self.assertEqual(bridge.validate_package(final)["zone"], 1)
 
+        overridden = make_package(group_id=1100001)
+        overridden["capture"].update(
+            zone=13,
+            half="final",
+            detectedZone=6,
+            detectedHalf="upper",
+            primaryGameType=3,
+        )
+        overridden["capture"]["groups"][0].update(
+            gameType=3,
+            groupLabel="群英对决A",
+            tier="elite",
+        )
+        self.assertEqual(bridge.validate_package(overridden)["zone"], 13)
+
         with self.assertRaises(bridge.ImportBridgeError) as error:
             invalid = make_package(group_id=3600001)
             invalid["capture"].update(zone=1, detectedZone=1)

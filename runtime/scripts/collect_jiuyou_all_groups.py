@@ -655,11 +655,17 @@ async def run_batch(
                     cross_account_duplicates += 1
                 unique_for_account.append(group)
 
-            captured_scopes = _merge_captured_scopes(
-                scope
-                for _month, _week, game_type, group_id in account_group_keys
-                if (scope := _scope_for_group(game_type, group_id)) is not None
-            )
+            capture_zone = collector.clean_int(capture.get('zone'))
+            if str(capture.get('half') or '') == 'final' and 1 <= capture_zone <= collector.JIUYOU_ZONE_COUNT:
+                # Final-bracket groupId ranges are not a stable zone mapping;
+                # the capture's zone was already resolved from weekly alliances.
+                captured_scopes = [{'zone': capture_zone, 'half': 'final'}]
+            else:
+                captured_scopes = _merge_captured_scopes(
+                    scope
+                    for _month, _week, game_type, group_id in account_group_keys
+                    if (scope := _scope_for_group(game_type, group_id)) is not None
+                )
             if account.get('scopeKey'):
                 actual_key = f"{capture.get('zone')}:{capture.get('half')}"
                 if actual_key != account['scopeKey']:

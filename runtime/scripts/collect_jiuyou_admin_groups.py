@@ -21,6 +21,7 @@ import sys
 import tempfile
 import time
 import uuid
+from collections import Counter
 from contextlib import contextmanager
 from typing import Any, Awaitable, Callable
 
@@ -527,6 +528,115 @@ def classify_group_id(group_id: int, game_type: int | None = None) -> dict[str, 
     if game_type in (1, 2) and not 1 <= location['zone'] <= JIUYOU_ZONE_COUNT:
         raise RuntimeError('groupId 超出九幽战区范围')
     return location
+
+
+def _read_capture_store_for_zone_lookup() -> list[dict[str, Any]]:
+    """Read saved captures without opening a write transaction."""
+    database_path = jiuyou_database_path()
+    if database_path is not None:
+        if not database_path.exists():
+            return []
+        try:
+            conn = sqlite3.connect(f'file:{database_path}?mode=ro', uri=True, timeout=5)
+            try:
+                rows = conn.execute('SELECT payload FROM jiuyou_captures').fetchall()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            return []
+        captures: list[dict[str, Any]] = []
+        for (raw,) in rows:
+            try:
+                payload = json.loads(str(raw))
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if isinstance(payload, dict):
+                captures.append(payload)
+        return captures
+    store = read_json(CAPTURES_FILE, {'version': 1, 'captures': []})
+    captures = store.get('captures') if isinstance(store, dict) else []
+    return [item for item in captures or [] if isinstance(item, dict)]
+
+
+def load_known_weekly_union_zones(event_month: str) -> dict[str, int]:
+    """Map unionId -> war zone using this month's saved weekly captures."""
+    if not event_month:
+        return {}
+    relevant: list[tuple[tuple[int, str], dict[str, Any], int]] = []
+    for capture in _read_capture_store_for_zone_lookup():
+        if str(capture.get('eventMonth') or '') != event_month:
+            continue
+        if str(capture.get('half') or '') not in ('upper', 'lower'):
+            continue
+        zone = clean_int(capture.get('zone'))
+        if not 1 <= zone <= JIUYOU_ZONE_COUNT:
+            continue
+        week = clean_int(capture.get('weekIndex'))
+        relevant.append(((week, str(capture.get('createdAt') or '')), capture, zone))
+    relevant.sort(key=lambda item: item[0])
+    zones: dict[str, int] = {}
+    for _order, capture, zone in relevant:
+        for group in capture.get('groups') or []:
+            if not isinstance(group, dict):
+                continue
+            if clean_int(group.get('gameType')) not in (1, 2):
+                continue
+            for row in group.get('alliances') or []:
+                if not isinstance(row, dict):
+                    continue
+                union_id = clean_int(row.get('unionId'))
+                if union_id > 0:
+                    zones[str(union_id)] = zone
+    return zones
+
+
+def infer_final_zone_from_alliances(
+    capture: dict[str, Any],
+    known_zones: dict[str, int],
+) -> int | None:
+    """Infer a final capture's war zone from its alliances' weekly zones.
+
+    Final-bracket groupId ranges have moved between months, so the raw range
+    alone cannot name the war zone. Every final participant played in the same
+    month's weekly war zone; a clear majority of its known alliances therefore
+    identifies the final zone reliably.
+    """
+    if not known_zones or str(capture.get('half') or '') != 'final':
+        return None
+    votes: Counter[int] = Counter()
+    matched = 0
+    for group in capture.get('groups') or []:
+        if not isinstance(group, dict):
+            continue
+        if clean_int(group.get('gameType')) not in (3, 4):
+            continue
+        for row in group.get('alliances') or []:
+            if not isinstance(row, dict):
+                continue
+            union_id = clean_int(row.get('unionId'))
+            zone = known_zones.get(str(union_id)) if union_id > 0 else None
+            if zone is not None:
+                votes[zone] += 1
+                matched += 1
+    if not votes:
+        return None
+    zone, count = votes.most_common(1)[0]
+    if matched == 1 and count == 1:
+        return zone
+    if count >= 2 and count * 3 >= matched * 2:
+        return zone
+    return None
+
+
+def resolve_final_capture_zone(capture: dict[str, Any]) -> dict[str, Any]:
+    """Correct a final capture's displayed zone while keeping detectedZone."""
+    if str(capture.get('half') or '') != 'final':
+        return capture
+    known_zones = load_known_weekly_union_zones(str(capture.get('eventMonth') or ''))
+    inferred = infer_final_zone_from_alliances(capture, known_zones)
+    if inferred is not None and 1 <= inferred <= JIUYOU_ZONE_COUNT:
+        capture['zone'] = inferred
+    return capture
 
 
 def group_letter(index: int) -> str:
@@ -3133,30 +3243,47 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             raise RuntimeError('当前账号未返回可查询的九幽分组')
 
         expected = getattr(args, 'expected_jiuyou_scope', (None, None, None))
+        expected_zone = expected[1]
+        expected_half = expected[2]
         if any(value is not None for value in expected):
-            month, expected_zone, expected_half = expected
-            locations = [
-                {'zone': classify_group_id(group_id, game_type)['zone'],
-                 'half': 'final' if game_type in (3, 4) else classify_group_id(group_id, game_type)['half']}
-                for game_type, group_id in targets
-            ]
-            block_scope = bool(getattr(args, 'block_collect', False))
+            if expected_half == 'final':
+                # Final groupId ranges are not a stable zone mapping; the
+                # final zone is verified after the alliance consensus below.
+                if not any(game_type in (3, 4) for game_type, _ in targets):
+                    raise RuntimeError('Jiuyou scope changed; collection stopped before group requests')
+            else:
+                month, _expected_zone, _expected_half = expected
+                locations = [
+                    {'zone': classify_group_id(group_id, game_type)['zone'],
+                     'half': 'final' if game_type in (3, 4) else classify_group_id(group_id, game_type)['half']}
+                    for game_type, group_id in targets
+                ]
+                block_scope = bool(getattr(args, 'block_collect', False))
 
-            def _matches_expected(location: dict[str, Any]) -> bool:
-                if (month, location['zone'], location['half']) == expected:
-                    return True
-                # Block collection reads every half of the expected war-zone
-                # pair.  A role whose own 209501 target sits in the same block
-                # can legitimately serve a sibling half-zone slot.
-                return (
-                    block_scope
-                    and expected_half != 'final'
-                    and location['half'] != 'final'
-                    and same_weekly_block(location['zone'], clean_int(expected_zone))
-                )
+                def _matches_expected(location: dict[str, Any]) -> bool:
+                    if (month, location['zone'], location['half']) == expected:
+                        return True
+                    # Block collection reads every half of the expected war-zone
+                    # pair.  A role whose own 209501 target sits in the same block
+                    # can legitimately serve a sibling half-zone slot.
+                    return (
+                        block_scope
+                        and expected_half != 'final'
+                        and location['half'] != 'final'
+                        and same_weekly_block(location['zone'], clean_int(expected_zone))
+                    )
 
-            if any(not _matches_expected(location) for location in locations):
-                raise RuntimeError('Jiuyou scope changed; collection stopped before group requests')
+                if any(not _matches_expected(location) for location in locations):
+                    raise RuntimeError('Jiuyou scope changed; collection stopped before group requests')
+
+        def finalize_capture_scope(capture: dict[str, Any]) -> dict[str, Any]:
+            resolve_final_capture_zone(capture)
+            if expected_half == 'final':
+                if capture.get('half') != 'final':
+                    raise RuntimeError('Jiuyou scope changed; collection stopped after final verification')
+                if expected_zone is not None and clean_int(capture.get('zone')) != clean_int(expected_zone):
+                    raise RuntimeError('Jiuyou scope changed; collection stopped after final verification')
+            return capture
 
         groups: list[dict[str, Any]] = []
         collection_warnings: list[dict[str, Any]] = []
@@ -3279,6 +3406,7 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                 account_id=str(getattr(args, 'account_id', '') or '') or None,
                 group_rank_results=False,
             )
+            capture = finalize_capture_scope(capture)
             capture['createdAt'] = captured_at.replace(microsecond=0).isoformat().replace('+00:00', 'Z')
             if collection_warnings:
                 capture['collectionWarnings'] = collection_warnings
@@ -3514,6 +3642,7 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                 account_id=str(getattr(args, 'account_id', '') or '') or None,
                 history_points=history_points,
             )
+            capture = finalize_capture_scope(capture)
         except CaptureBuildError:
             raise
         except Exception as error:

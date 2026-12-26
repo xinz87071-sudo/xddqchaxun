@@ -562,6 +562,46 @@ describe('local Jiuyou import packages', () => {
     expect(imported.capture.groups[0].alliances.every((row) => row.finalRank == null)).toBe(true)
   })
 
+  it('accepts a final capture whose displayed zone differs from its group-id range', () => {
+    const fixture = localImportFixture({
+      weekIndex: 4,
+      resultWeekIndex: 0,
+      createdAt: '2026-08-23T04:30:00Z',
+    })
+    fixture.capture.zone = 13
+    fixture.capture.half = 'final'
+    fixture.capture.detectedZone = 6
+    fixture.capture.detectedHalf = 'upper'
+    fixture.capture.primaryGameType = 3
+    fixture.capture.primaryGroupId = 1100001
+    fixture.capture.groups[0].gameType = 3
+    fixture.capture.groups[0].groupId = 1100001
+    fixture.capture.groups[0].tier = 'elite'
+    const imported = importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      fixture,
+      { id: 'local-import-final-zone-override' },
+    )
+    expect(imported.status).toBe('created')
+    expect(imported.capture).toMatchObject({
+      zone: 13,
+      half: 'final',
+      detectedZone: 6,
+      detectedHalf: 'upper',
+    })
+  })
+
+  it('does not allow a weekly capture to override its displayed zone', () => {
+    const fixture = localImportFixture({ weekIndex: 4, resultWeekIndex: 0 })
+    fixture.capture.zone = 13
+    fixture.capture.detectedZone = 1
+    expect(() => importJiuyouLocalPackage(
+      { version: 1, captures: [] },
+      fixture,
+      { id: 'local-import-weekly-zone-override' },
+    )).toThrow('战区或主分组与导入数据不一致')
+  })
+
   it('preserves final ranks verified after cutoff when the capture itself predates cutoff', () => {
     const input = localImportFixture({
       weekIndex: 4,

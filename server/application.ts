@@ -3127,6 +3127,11 @@ function jiuyouAccountOrderingMetadata<T extends { accountId: string; regionId: 
 
 function actualJiuyouCaptureScopes(capture: JiuyouCapture) {
   if (!Array.isArray(capture.groups) || capture.groups.length === 0) return []
+  if (capture.half === 'final' && Number.isInteger(capture.zone) && capture.zone >= 1 && capture.zone <= 20) {
+    // Final-bracket groupId ranges are not a stable zone map; the stored zone
+    // already reflects the alliance consensus or an administrator's correction.
+    return [{ zone: capture.zone, half: 'final' as const }]
+  }
   const groupScopes = capture.groups.flatMap((group) => {
     if (!Number.isInteger(group.gameType) || group.gameType < 1 || group.gameType > 4) return []
     const location = classifyJiuyouGroupId(group.groupId, group.gameType)

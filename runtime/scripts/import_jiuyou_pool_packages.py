@@ -225,7 +225,7 @@ def validate_package(payload: Any, expected: dict[str, Any] | None = None) -> di
     detected_half = _text(capture.get("detectedHalf"), 1, 8)
     if half not in ("upper", "lower", "final") or detected_half not in ("upper", "lower"):
         raise ImportBridgeError("invalid_scope")
-    if zone != detected_zone or (half != "final" and half != detected_half):
+    if (half != "final" and zone != detected_zone) or (half != "final" and half != detected_half):
         raise ImportBridgeError("scope_mismatch")
     primary_game_type = _integer(capture.get("primaryGameType"), 1, 4)
     primary_group_id = _integer(capture.get("primaryGroupId"), 100_000, MAX_SAFE_INTEGER)
@@ -249,7 +249,7 @@ def validate_package(payload: Any, expected: dict[str, Any] | None = None) -> di
             location = _group_location(group_id, game_type)
         except ImportBridgeError:
             raise
-        if location != (detected_zone, detected_half):
+        if location != (detected_zone, detected_half) or (half == "final" and game_type not in (3, 4)):
             raise ImportBridgeError("scope_mismatch")
         key = (game_type, group_id)
         if key in seen_groups:
