@@ -197,8 +197,11 @@ def read_plan(plan_path: pathlib.Path, job_id: str, metadata: dict[str, Any] | N
         raise ValueError('Invalid Jiuyou login mode')
     if 'blockMode' in root and not isinstance(root['blockMode'], bool):
         raise ValueError('Invalid Jiuyou block mode')
+    if 'finalBlockMode' in root and not isinstance(root['finalBlockMode'], bool):
+        raise ValueError('Invalid Jiuyou final block mode')
     if metadata is not None:
         metadata['blockMode'] = root.get('blockMode') is True
+        metadata['finalBlockMode'] = root.get('finalBlockMode') is True
     allowed_fields = {'accountId', 'label', 'index', 'status', 'reasonCode', 'message', 'scopeKey'}
     scope_mode = any(isinstance(row, dict) and 'scopeKey' in row for row in root['accounts'])
     if scope_mode and len(root['accounts']) > 297:
@@ -266,12 +269,14 @@ def _initial_job(
     concurrency: int = MAX_CONCURRENCY,
     interval_seconds: float = 0.0,
     block_mode: bool = False,
+    final_block_mode: bool = False,
 ) -> dict[str, Any]:
     skipped = sum(account['status'] == 'skipped' for account in accounts)
     return {
         'id': job_id,
         'type': 'jiuyou-all-group-capture',
         **({'blockMode': True} if block_mode else {}),
+        **({'finalBlockMode': True} if final_block_mode else {}),
         'scopeMode': bool(accounts) and all(account.get('scopeKey') for account in accounts),
         'status': 'running',
         'createdAt': created_at,
@@ -414,6 +419,7 @@ async def run_batch(
     interval_seconds: float = 0.0,
     export_packages: bool = False,
     block_mode: bool = False,
+    final_block_mode: bool = False,
 ) -> dict[str, Any]:
     concurrency, interval_seconds = _validate_batch_options(concurrency, interval_seconds)
     scope_mode = bool(accounts) and all(account.get('scopeKey') for account in accounts)
@@ -430,7 +436,7 @@ async def run_batch(
         ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix='jiuyou-login')
     )
     created_at = collector.now_iso()
-    job = _initial_job(job_id, accounts, created_at, concurrency, interval_seconds, block_mode)
+    job = _initial_job(job_id, accounts, created_at, concurrency, interval_seconds, block_mode, final_block_mode)
     _write_job(job_id, job)
     public_rows = job['accounts']
     expected_period = _current_period()
@@ -521,6 +527,7 @@ async def run_batch(
             args.existing_login_json_only = account.get('loginMode', 'refresh_credentials') == 'existing_json'
             args.groups_only = False
             args.block_collect = BLOCK_COLLECT_ENABLED
+            args.final_block_collect = final_block_mode
             args.skip_group_retry = True
             args.stop_on_request_error = True
             args.async_login_refresh = True
@@ -656,10 +663,13 @@ async def run_batch(
                 unique_for_account.append(group)
 
             capture_zone = collector.clean_int(capture.get('zone'))
-            if str(capture.get('half') or '') == 'final' and 1 <= capture_zone <= collector.JIUYOU_ZONE_COUNT:
+            if str(capture.get('half') or '') == 'final':
                 # Final-bracket groupId ranges are not a stable zone mapping;
-                # the capture's zone was already resolved from weekly alliances.
-                captured_scopes = [{'zone': capture_zone, 'half': 'final'}]
+                # resolve each captured range's zone independently (a final
+                # block account can hold two adjacent zones).
+                captured_scopes = collector.final_capture_scopes(capture)
+                if not captured_scopes and 1 <= capture_zone <= collector.JIUYOU_ZONE_COUNT:
+                    captured_scopes = [{'zone': capture_zone, 'half': 'final'}]
             else:
                 captured_scopes = _merge_captured_scopes(
                     scope
@@ -978,9 +988,10 @@ def _lock_busy_job(
     concurrency: int = MAX_CONCURRENCY,
     interval_seconds: float = 0.0,
     block_mode: bool = False,
+    final_block_mode: bool = False,
 ) -> dict[str, Any]:
     concurrency, interval_seconds = _validate_batch_options(concurrency, interval_seconds)
-    job = _initial_job(job_id, accounts, collector.now_iso(), concurrency, interval_seconds, block_mode)
+    job = _initial_job(job_id, accounts, collector.now_iso(), concurrency, interval_seconds, block_mode, final_block_mode)
     _mark_unfinished_skipped(accounts, job['accounts'], reason_code)
     _refresh_counts(job)
     job.update(
@@ -1060,11 +1071,13 @@ def main(argv: list[str] | None = None) -> int:
             interval_seconds=cli.interval_seconds,
             export_packages=os.environ.get('XDDQ_JIUYOU_EXPORT_PACKAGES') == '1',
             block_mode=bool(plan_metadata.get('blockMode')),
+            final_block_mode=bool(plan_metadata.get('finalBlockMode')),
         ))
     except CollectionLockBusy:
         job = _lock_busy_job(
             job_id, accounts, concurrency=cli.concurrency, interval_seconds=cli.interval_seconds,
             block_mode=bool(plan_metadata.get('blockMode')),
+            final_block_mode=bool(plan_metadata.get('finalBlockMode')),
         )
     except AccountPoolLockBusy:
         job = _lock_busy_job(
@@ -1074,6 +1087,7 @@ def main(argv: list[str] | None = None) -> int:
             concurrency=cli.concurrency,
             interval_seconds=cli.interval_seconds,
             block_mode=bool(plan_metadata.get('blockMode')),
+            final_block_mode=bool(plan_metadata.get('finalBlockMode')),
         )
     except asyncio.CancelledError:
         _interrupted_job(job_id, accounts, cli.concurrency, cli.interval_seconds)

@@ -387,3 +387,8 @@ describe('eight-block all-zone account selection', () => {
     expect(result.missingBlocks).toEqual([2, 3, 4, 5, 6, 7, 8])
   })
 })
+
+it('keeps the final-block mode marker on the public batch job', () => {
+  expect(sanitizeJiuyouAllGroupsJob({ blockMode: true, finalBlockMode: true, accounts: [] }))
+    .toMatchObject({ blockMode: true, finalBlockMode: true, accounts: [] })
+})

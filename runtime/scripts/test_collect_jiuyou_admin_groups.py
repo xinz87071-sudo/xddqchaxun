@@ -3407,6 +3407,81 @@ class FinalZoneInferenceTests(unittest.TestCase):
             13,
         )
 
+    def test_final_block_save_resolves_each_range_zone(self):
+        def unions(range_index):
+            return [range_index * 1_000_000 + offset * 100 + row
+                    for offset in (1, 2) for row in (1, 2)]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            database = pathlib.Path(tmp) / 'jiuyou.sqlite3'
+            conn = sqlite3.connect(database)
+            try:
+                collector._prepare_jiuyou_database(conn)
+                for zone, range_index in ((9, 18), (10, 19)):
+                    weekly = {
+                        'id': f'weekly-{zone}',
+                        'eventMonth': '2026-12',
+                        'weekIndex': 4,
+                        'zone': zone,
+                        'half': 'upper',
+                        'status': 'confirmed',
+                        'groups': [{
+                            'gameType': 1,
+                            'groupId': range_index * 100000 + 1,
+                            'alliances': [{'unionId': str(uid)} for uid in unions(range_index)],
+                        }],
+                    }
+                    conn.execute(
+                        'insert into jiuyou_captures '
+                        '(id,event_month,week_index,zone,half,status,published_at,created_at,payload) '
+                        'values (?,?,?,?,?,?,?,?,?)',
+                        collector._sqlite_capture_row(weekly),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+            groups = []
+            for range_index in (18, 19):
+                for offset in (1, 2):
+                    group_id = range_index * 100000 + offset
+                    groups.append({
+                        'gameType': 3 if offset == 1 else 4,
+                        'groupId': group_id,
+                        'alliances': [{'unionId': str(uid)} for uid in unions(range_index)],
+                    })
+            capture = {
+                'id': 'final-block-1',
+                'accountId': 'fixture',
+                'eventMonth': '2026-12',
+                'weekIndex': 4,
+                'resultWeekIndex': 4,
+                'createdAt': '2026-12-26T12:00:00Z',
+                'reviewedAt': None,
+                'status': 'pending_review',
+                'zone': 3,
+                'half': 'final',
+                'detectedZone': 3,
+                'detectedHalf': 'upper',
+                'primaryGameType': 3,
+                'primaryGroupId': 1800001,
+                'hasSettledScores': False,
+                'groups': groups,
+            }
+            with mock.patch.dict(os.environ, {'XDDQ_JIUYOU_DB': str(database)}):
+                collector.save_capture(capture, captures_file=pathlib.Path(tmp) / 'unused.json')
+            conn = sqlite3.connect(database)
+            try:
+                rows = conn.execute(
+                    "select payload from jiuyou_captures where half='final' order by zone"
+                ).fetchall()
+            finally:
+                conn.close()
+        saved = [json.loads(row[0]) for row in rows]
+        self.assertEqual([(item['zone'], item['detectedZone']) for item in saved],
+                         [(9, 3), (10, 4)])
+        self.assertEqual([{group['groupId'] // 100000 for group in item['groups']} for item in saved],
+                         [{18}, {19}])
+
 
 class JiuyouBusinessSessionRecoveryTests(unittest.TestCase):
     def _run(self, *, member_failures=None, rank_failures=None, reconnect_error=None,
@@ -4076,6 +4151,158 @@ class JiuyouGroupPointHistoryTests(unittest.TestCase):
         self.assertIn('group_point_history', {
             warning['phase'] for warning in capture.get('collectionWarnings') or []
         })
+
+
+class FinalBlockCollectionTests(unittest.TestCase):
+    """One final role reads its own range plus the paired zone's adjacent range."""
+
+    @staticmethod
+    def _collect(base_info, responses, known_zones):
+        class FakeWs:
+            async def close(self):
+                return None
+
+        calls = []
+
+        async def fake_reconnect(_args):
+            return FakeWs(), 99, []
+
+        async def fake_base_info(_ws, _player_id, _timeout, _raw_frames):
+            return base_info
+
+        async def fake_group(_ws, _player_id, game_type, group_id, _timeout, _raw_frames):
+            calls.append((game_type, group_id))
+            response = responses.get(group_id, {'ret': 9501, 'groupInfo': []})
+            return {**response, 'groupInfo': list(response.get('groupInfo') or [])}
+
+        def fake_known_zones(_month):
+            return dictated_known_zones
+
+        dictated_known_zones = known_zones
+        original_reconnect = collector.reconnect
+        original_base_info = collector.holy.request_base_info
+        original_group = collector.holy.request_group
+        original_known = collector.load_known_weekly_union_zones
+        collector.reconnect = fake_reconnect
+        collector.holy.request_base_info = fake_base_info
+        collector.holy.request_group = fake_group
+        collector.load_known_weekly_union_zones = fake_known_zones
+        try:
+            args = SimpleNamespace(
+                account_id='fixture-final-block',
+                timeout=0.1,
+                sleep=0,
+                retry_sleep=0,
+                groups_only=True,
+                skip_group_retry=True,
+                stop_on_request_error=True,
+                block_collect=True,
+                final_block_collect=True,
+                expected_jiuyou_scope=(None, None, None),
+            )
+            capture = asyncio.run(collector.collect_live(args, lambda *_: None))
+        finally:
+            collector.reconnect = original_reconnect
+            collector.holy.request_base_info = original_base_info
+            collector.holy.request_group = original_group
+            collector.load_known_weekly_union_zones = original_known
+        return capture, calls
+
+    @staticmethod
+    def _union_id(range_index, offset, row):
+        return range_index * 1_000_000 + offset * 100 + row
+
+    def _responses(self):
+        responses = {}
+        for range_index, total in {18: 4, 17: 3}.items():
+            for offset in range(1, total + 1):
+                group_id = range_index * 100000 + offset
+                responses[group_id] = {
+                    'ret': 0,
+                    'groupInfo': [
+                        {
+                            'unionId': self._union_id(range_index, offset, row),
+                            'unionName': f'决赛联盟{group_id}-{row}',
+                            'masterName': f'盟主{row}',
+                            'rank': row,
+                        }
+                        for row in range(1, 4)
+                    ],
+                }
+            responses[range_index * 100000 + total + 1] = {'ret': 9501, 'groupInfo': []}
+        return responses
+
+    def _base_info(self):
+        return {
+            'ret': 0,
+            'gameType': 3,
+            'group': 1800001,
+            'gameTypeGroupDataArray': [
+                {'gameType': 3, 'groupIdArray': [1800001, 1800002, 1800003]},
+                {'gameType': 4, 'groupIdArray': [1800004]},
+            ],
+        }
+
+    def _known_zones(self):
+        known = {}
+        for offset in range(1, 5):
+            for row in range(1, 4):
+                known[str(self._union_id(18, offset, row))] = 2
+        for offset in range(1, 4):
+            for row in range(1, 4):
+                known[str(self._union_id(17, offset, row))] = 1
+        return known
+
+    def test_final_block_reads_adjacent_zone_and_keeps_primary_resolution(self):
+        capture, calls = self._collect(self._base_info(), self._responses(), self._known_zones())
+        group_types = {
+            (collector.clean_int(group.get('groupId')), group.get('gameType'))
+            for group in capture['groups']
+        }
+        self.assertEqual(group_types, {
+            (1700003, 4),
+            (1700001, 3), (1700002, 3),
+            (1800001, 3), (1800002, 3), (1800003, 3), (1800004, 4),
+        })
+        # Primary range votes zone 2 (even), so the paired zone is the lower
+        # adjacent range 17.
+        self.assertEqual(capture['half'], 'final')
+        self.assertEqual(capture['zone'], 2)
+        self.assertEqual(capture['detectedZone'], 3)
+        partner_ids = [group_id for _type, group_id in calls if group_id // 100000 == 17]
+        self.assertTrue(all(group_id // 100000 == 17 for group_id in partner_ids))
+        self.assertEqual({group_id % 100000 for group_id in partner_ids}, {1, 2, 3, 4})
+        self.assertNotIn('final_block_partner', [
+            warning.get('phase') for warning in capture.get('collectionWarnings') or []
+        ])
+
+    def test_final_block_scopes_cover_both_resolved_zones(self):
+        known = self._known_zones()
+        known.update({str(self._union_id(18, offset, row)): 9
+                      for offset in range(1, 5) for row in range(1, 4)})
+        known.update({str(self._union_id(17, offset, row)): 10
+                      for offset in range(1, 4) for row in range(1, 4)})
+        capture = {
+            'half': 'final',
+            'eventMonth': '2026-12',
+            'groups': [
+                {'gameType': 3, 'groupId': 1800001,
+                 'alliances': [{'unionId': str(self._union_id(18, 1, row))} for row in (1, 2, 3)]},
+                {'gameType': 3, 'groupId': 1700001,
+                 'alliances': [{'unionId': str(self._union_id(17, 1, row))} for row in (1, 2, 3)]},
+            ],
+        }
+        with mock.patch.object(collector, 'load_known_weekly_union_zones', return_value=known):
+            scopes = collector.final_capture_scopes(capture)
+        self.assertEqual(scopes, [{'zone': 9, 'half': 'final'}, {'zone': 10, 'half': 'final'}])
+
+    def test_final_block_skips_partner_scan_when_own_zone_is_unknown(self):
+        capture, calls = self._collect(self._base_info(), self._responses(), {})
+        self.assertEqual(len(capture['groups']), 4)
+        self.assertTrue(all(group_id // 100000 == 18 for _type, group_id in calls))
+        self.assertIn('final_block_partner', [
+            warning.get('phase') for warning in capture.get('collectionWarnings') or []
+        ])
 
 
 if __name__ == '__main__':

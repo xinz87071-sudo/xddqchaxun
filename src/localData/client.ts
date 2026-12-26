@@ -877,6 +877,13 @@ export async function startJiuyouAllBlocksCapture() {
   )
 }
 
+export async function startJiuyouFinalBlocksCapture() {
+  return fetchJson<{ ok: true; jobId: string; status: 'queued'; blockCount: number }>(
+    '/local-admin/jiuyou/final-block-captures',
+    { method: 'POST', headers: MANUAL_GAME_LOGIN_HEADERS, body: '{}' },
+  )
+}
+
 export async function startJiuyouAllGroupCapture(input?: {
   existingLoginJsonOnly?: boolean
   concurrency?: number

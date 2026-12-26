@@ -590,27 +590,23 @@ def load_known_weekly_union_zones(event_month: str) -> dict[str, int]:
     return zones
 
 
-def infer_final_zone_from_alliances(
-    capture: dict[str, Any],
+def _final_zone_vote(
+    groups: list[Any],
     known_zones: dict[str, int],
 ) -> int | None:
-    """Infer a final capture's war zone from its alliances' weekly zones.
-
-    Final-bracket groupId ranges have moved between months, so the raw range
-    alone cannot name the war zone. Every final participant played in the same
-    month's weekly war zone; a clear majority of its known alliances therefore
-    identifies the final zone reliably.
-    """
-    if not known_zones or str(capture.get('half') or '') != 'final':
+    if not known_zones:
         return None
     votes: Counter[int] = Counter()
     matched = 0
-    for group in capture.get('groups') or []:
+    for group in groups:
         if not isinstance(group, dict):
             continue
         if clean_int(group.get('gameType')) not in (3, 4):
             continue
-        for row in group.get('alliances') or []:
+        rows = group.get('alliances')
+        if not isinstance(rows, list):
+            rows = group.get('groupInfo') or []
+        for row in rows:
             if not isinstance(row, dict):
                 continue
             union_id = clean_int(row.get('unionId'))
@@ -628,15 +624,112 @@ def infer_final_zone_from_alliances(
     return None
 
 
+def infer_final_zone_from_alliances(
+    capture: dict[str, Any],
+    known_zones: dict[str, int],
+) -> int | None:
+    """Infer a final capture's war zone from its alliances' weekly zones.
+
+    Final-bracket groupId ranges have moved between months, so the raw range
+    alone cannot name the war zone. Every final participant played in the same
+    month's weekly war zone; a clear majority of its known alliances therefore
+    identifies the final zone reliably.
+    """
+    if not known_zones or str(capture.get('half') or '') != 'final':
+        return None
+    return _final_zone_vote(capture.get('groups') or [], known_zones)
+
+
+def _is_final_group(group: Any) -> bool:
+    return isinstance(group, dict) and clean_int(group.get('gameType')) in (3, 4)
+
+
+def final_groups_by_range(groups: list[Any]) -> dict[int, list[dict[str, Any]]]:
+    """Partition final groups by their groupId range (one range per zone)."""
+    result: dict[int, list[dict[str, Any]]] = {}
+    for group in groups:
+        if not _is_final_group(group):
+            continue
+        group_id = clean_int(group.get('groupId'))
+        if group_id <= 0:
+            continue
+        result.setdefault(group_id // 100000, []).append(group)
+    return result
+
+
+def _fallback_final_group_zone(groups: list[dict[str, Any]]) -> int | None:
+    for group in groups:
+        try:
+            return classify_group_id(
+                clean_int(group.get('groupId')), clean_int(group.get('gameType')),
+            )['zone']
+        except RuntimeError:
+            continue
+    return None
+
+
+def final_zone_for_groups(
+    groups: list[Any],
+    known_zones: dict[str, int],
+) -> int | None:
+    """Resolve one final scope's zone from its group responses."""
+    inferred = _final_zone_vote(groups, known_zones)
+    if inferred is not None and 1 <= inferred <= JIUYOU_ZONE_COUNT:
+        return inferred
+    fallback = _fallback_final_group_zone([group for group in groups if isinstance(group, dict)])
+    if fallback is not None and 1 <= fallback <= JIUYOU_ZONE_COUNT:
+        return fallback
+    return None
+
+
+def final_zone_by_range(
+    groups: list[Any],
+    known_zones: dict[str, int],
+) -> dict[int, int]:
+    """Resolve every final range in a (possibly two-zone) capture."""
+    result: dict[int, int] = {}
+    for range_index, subset in final_groups_by_range(groups).items():
+        zone = final_zone_for_groups(subset, known_zones)
+        if zone is not None:
+            result[range_index] = zone
+    return result
+
+
+def final_capture_scopes(capture: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return every final zone scope present in a capture's groups."""
+    if str(capture.get('half') or '') != 'final':
+        return []
+    known_zones = load_known_weekly_union_zones(str(capture.get('eventMonth') or ''))
+    zones = sorted(set(final_zone_by_range(capture.get('groups') or [], known_zones).values()))
+    return [{'zone': zone, 'half': 'final'} for zone in zones if 1 <= zone <= JIUYOU_ZONE_COUNT]
+
+
+def _resolve_final_capture_zone_with_known(
+    capture: dict[str, Any],
+    known_zones: dict[str, int],
+) -> dict[str, Any]:
+    if str(capture.get('half') or '') != 'final':
+        return capture
+    groups = capture.get('groups') or []
+    # A final block capture carries two adjacent final ranges (two zones).
+    # Keep the top-level zone tied to the primary group's range; split
+    # records resolve each range independently when saved.
+    primary_range = clean_int(capture.get('primaryGroupId')) // 100000 if capture.get('primaryGroupId') else None
+    ranges = final_groups_by_range(groups)
+    if primary_range and len(ranges) > 1 and primary_range in ranges:
+        groups = ranges[primary_range]
+    inferred = _final_zone_vote(groups, known_zones)
+    if inferred is not None and 1 <= inferred <= JIUYOU_ZONE_COUNT:
+        capture['zone'] = inferred
+    return capture
+
+
 def resolve_final_capture_zone(capture: dict[str, Any]) -> dict[str, Any]:
     """Correct a final capture's displayed zone while keeping detectedZone."""
     if str(capture.get('half') or '') != 'final':
         return capture
     known_zones = load_known_weekly_union_zones(str(capture.get('eventMonth') or ''))
-    inferred = infer_final_zone_from_alliances(capture, known_zones)
-    if inferred is not None and 1 <= inferred <= JIUYOU_ZONE_COUNT:
-        capture['zone'] = inferred
-    return capture
+    return _resolve_final_capture_zone_with_known(capture, known_zones)
 
 
 def group_letter(index: int) -> str:
@@ -2212,6 +2305,10 @@ def save_capture(
     """
     global LAST_SAVE_SUMMARY
     _validate_capture_group_alliances(capture)
+    final_known_zones = (
+        load_known_weekly_union_zones(str(capture.get('eventMonth') or ''))
+        if str(capture.get('half') or '') == 'final' else {}
+    )
     with _capture_store_transaction(captures_file) as (store, persist_store):
         captures = store.get('captures') if isinstance(store, dict) else []
         if not isinstance(captures, list):
@@ -2409,6 +2506,10 @@ def save_capture(
                 new_capture['detectedHalf'] = detected_half
                 new_capture['primaryGameType'] = clean_int(new_groups[0].get('gameType'))
                 new_capture['primaryGroupId'] = clean_int(new_groups[0].get('groupId'))
+            if half == 'final':
+                # Each split final range carries one war zone; resolve its
+                # displayed zone from the month's weekly alliance consensus.
+                _resolve_final_capture_zone_with_known(new_capture, final_known_zones)
             # A new row has no review evidence even when its bracket scope was
             # copied verbatim from a single full capture.
             new_capture['status'] = 'pending_review'
@@ -3156,6 +3257,7 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
     retry_delay = retry_delay_seconds(args)
     business_recoveries = 0
     block_collect = bool(getattr(args, 'block_collect', False))
+    final_block_collect = bool(getattr(args, 'final_block_collect', False))
     try:
         base_sleep = max(0.0, float(getattr(args, 'sleep', 0) or 0))
     except (TypeError, ValueError):
@@ -3239,10 +3341,17 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
         if base_info.get('ret') != 0:
             raise RuntimeError(f"九幽基础信息返回 ret={base_info.get('ret')}")
         targets = group_targets(base_info)
+        if final_block_collect:
+            # A final-block role only contributes its own zone's final groups;
+            # drop any weekly targets so the weekly block sweep never runs.
+            targets = [(game_type, group_id) for game_type, group_id in targets
+                       if game_type in (3, 4)]
+            if not targets:
+                raise RuntimeError('当前账号未返回九幽决赛分组')
         if not targets:
             raise RuntimeError('当前账号未返回可查询的九幽分组')
 
-        expected = getattr(args, 'expected_jiuyou_scope', (None, None, None))
+        expected = getattr(args, 'expected_jiuyou_scope', None) or (None, None, None)
         expected_zone = expected[1]
         expected_half = expected[2]
         if any(value is not None for value in expected):
@@ -3389,6 +3498,68 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
             if not sweep_ranges:
                 update(15 + round(25 * index / len(direct_targets)), f'已读取分组 {index}/{len(direct_targets)}')
             await asyncio.sleep(request_sleep)
+
+        if final_block_collect:
+            # Final brackets place one zone per range, but the range offsets
+            # shift every month.  Once the role's own final zone is identified
+            # by this month's weekly alliance consensus, the sibling zone of
+            # its war-zone pair occupies the adjacent range, so one account can
+            # read two finals zones like a weekly block.
+            event_month_final, _final_week = event_schedule()
+            known_zones = load_known_weekly_union_zones(event_month_final)
+            own_ranges = sorted({
+                clean_int(group.get('groupId')) // 100000
+                for group in groups if _is_final_group(group)
+            })
+            _own_type, own_group_id = capture_primary_target(base_info, groups)
+            own_primary_range = clean_int(own_group_id) // 100000
+            own_zone = _final_zone_vote(
+                [group for group in groups
+                 if clean_int(group.get('groupId')) // 100000 == own_primary_range],
+                known_zones,
+            )
+            partner_range = None
+            if own_zone is not None and 1 <= own_zone <= JIUYOU_ZONE_COUNT and own_primary_range > 0:
+                partner_range = own_primary_range + (1 if own_zone % 2 == 1 else -1)
+                if partner_range < 1 or partner_range in own_ranges:
+                    partner_range = None
+            partner_groups: list[dict[str, Any]] = []
+            if partner_range is not None:
+                for offset in range(1, JIUYOU_BLOCK_MAX_GROUP_OFFSET + 1):
+                    group_id = partner_range * 100000 + offset
+                    found: tuple[int, dict[str, Any]] | None = None
+                    for query_type in (3, 4):
+                        response = await fetch_group(query_type, group_id)
+                        ret = response.get('ret')
+                        if ret == JIUYOU_GROUP_NOT_FOUND_RET:
+                            continue
+                        if ret != 0:
+                            raise RuntimeError(f'分组查询返回 ret={ret}')
+                        if not _valid_group_info_rows(response):
+                            continue
+                        found = (query_type, response)
+                        break
+                    if found is None:
+                        break
+                    query_type, response = found
+                    response['groupInfo'] = _valid_group_info_rows(response)
+                    response['gameType'] = query_type
+                    response['groupId'] = group_id
+                    partner_groups.append(response)
+                    await asyncio.sleep(request_sleep)
+            if partner_groups:
+                # The last offset (champion group) is gameType 4; earlier
+                # offsets are gameType 3, as observed for every final zone.
+                for position, group in enumerate(partner_groups):
+                    group['gameType'] = 4 if position == len(partner_groups) - 1 else 3
+                groups.extend(partner_groups)
+                targets = list(targets) + [
+                    (clean_int(group.get('gameType')), clean_int(group.get('groupId')))
+                    for group in partner_groups
+                ]
+                update(40, '已读取相邻战区九幽决赛分组')
+            else:
+                add_collection_warning(collection_warnings, phase='final_block_partner')
 
         if getattr(args, 'groups_only', False):
             # The all-account coordinator intentionally makes one WSS session
@@ -3771,6 +3942,11 @@ def safe_failure_details(
         return {
             'code': 'server_verification',
             'message': '游戏区服验证失败，请核对账号归属后再试',
+        }
+    if '未返回九幽决赛分组' in text:
+        return {
+            'code': 'jiuyou_data_unavailable',
+            'message': '当前账号角色未进入九幽决赛，未获取到决赛分组',
         }
     if any(marker in lowered for marker in (
         '九幽基础信息', '未返回可查询的九幽分组',

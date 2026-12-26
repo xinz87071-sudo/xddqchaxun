@@ -3234,6 +3234,7 @@ interface JiuyouAllGroupsSettings {
   intervalSeconds: number
   exportPackages?: boolean
   blockMode?: boolean
+  finalBlockMode?: boolean
 }
 
 async function startJiuyouAllGroupsJob(
@@ -3248,6 +3249,7 @@ async function startJiuyouAllGroupsJob(
     id: jobId,
     type: 'jiuyou-all-group-capture',
     ...(settings.blockMode ? { blockMode: true } : {}),
+    ...(settings.finalBlockMode ? { finalBlockMode: true } : {}),
     scopeMode: plan.accounts.length > 0 && plan.accounts.every(row => row.scopeKey),
     status: 'queued',
     createdAt: new Date().toISOString(),
@@ -3269,7 +3271,11 @@ async function startJiuyouAllGroupsJob(
   }
   // The plan contains only configured pool IDs, login mode and public labels; no
   // credentials are passed through HTTP, argv or task result payloads.
-  await writeJsonAtomic(planFile, settings.blockMode ? { ...plan, blockMode: true } : plan)
+  await writeJsonAtomic(planFile, {
+    ...plan,
+    ...(settings.blockMode ? { blockMode: true } : {}),
+    ...(settings.finalBlockMode ? { finalBlockMode: true } : {}),
+  })
   await writeJsonAtomic(jobFile, initialJob)
   if (initialJob.scopeMode) await writeJsonAtomic(path.join(LOCAL_JIUYOU_JOBS_ROOT, 'schedule-latest.json'), { id: jobId })
   const child = spawn(PYTHON_COMMAND, [
@@ -6285,7 +6291,8 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             }
           }
 
-          if (req.method === 'POST' && pathname === '/local-admin/jiuyou/block-captures') {
+          if (req.method === 'POST' && (pathname === '/local-admin/jiuyou/block-captures' || pathname === '/local-admin/jiuyou/final-block-captures')) {
+            const finalBlockRequest = pathname === '/local-admin/jiuyou/final-block-captures'
             let body: unknown = {}
             try {
               body = await readRequestJson(req)
@@ -6327,18 +6334,21 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                 })),
               }
               const jobId = await startJiuyouAllGroupsJob(plan, {
-                concurrency: 8, intervalSeconds: 0, exportPackages: isLocalJiuyouExportRequest(req), blockMode: true,
+                concurrency: 8, intervalSeconds: 0, exportPackages: isLocalJiuyouExportRequest(req),
+                blockMode: true, finalBlockMode: finalBlockRequest,
               })
-              auditRequest(req, 'admin_jiuyou_all_blocks_started', true, { jobId, blockCount: selection.accounts.length }, authUser)
+              auditRequest(req, finalBlockRequest ? 'admin_jiuyou_final_blocks_started' : 'admin_jiuyou_all_blocks_started', true, { jobId, blockCount: selection.accounts.length }, authUser)
               return sendJson(res, 202, { ok: true, jobId, status: 'queued', blockCount: selection.accounts.length })
             } catch (error) {
               const raw = error instanceof Error ? error.message : ''
               const busy = /正在执行|正在启动|稍后重试|完成后再采集/.test(raw)
-              auditRequest(req, 'admin_jiuyou_all_blocks_started', false, { reason: busy ? 'busy' : 'unavailable' }, authUser)
+              auditRequest(req, finalBlockRequest ? 'admin_jiuyou_final_blocks_started' : 'admin_jiuyou_all_blocks_started', false, { reason: busy ? 'busy' : 'unavailable' }, authUser)
               return sendJson(res, busy ? 409 : 503, {
                 ok: false,
                 error: busy ? 'collection_busy' : 'jiuyou_block_batch_unavailable',
-                message: busy ? '已有采集任务正在执行，请稍后重试' : '8 区块并发采集暂不可用，请检查账号配置和采集器',
+                message: busy ? '已有采集任务正在执行，请稍后重试'
+                  : finalBlockRequest ? '8 区块决赛并发采集暂不可用，请检查账号配置和采集器'
+                    : '8 区块并发采集暂不可用，请检查账号配置和采集器',
               })
             }
           }

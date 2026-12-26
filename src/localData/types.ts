@@ -1372,6 +1372,7 @@ export interface JiuyouDiscussionAdminEntry extends JiuyouDiscussionScope {
 export interface JiuyouCaptureJob {
   scopeMode?: boolean
   blockMode?: boolean
+  finalBlockMode?: boolean
   id: string
   type: 'jiuyou-group-capture' | 'jiuyou-all-group-capture' | 'jiuyou-local-export' | 'jiuyou-settlement'
   status: 'queued' | 'running' | 'success' | 'duplicate' | 'failed'
