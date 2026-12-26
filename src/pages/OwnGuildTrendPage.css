@@ -66,13 +66,6 @@
   padding: 0.25rem;
 }
 
-@media (max-width: 640px) {
-  .guild-trend-attribute-picker__options {
-    right: auto;
-    left: 0;
-  }
-}
-
 .guild-trend-attribute-leaders {
   display: grid;
   gap: 0.3rem;
@@ -89,4 +82,29 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@media (max-width: 640px) {
+  .guild-trend-attribute-picker__options {
+    right: auto;
+    left: 0;
+  }
+
+  .guild-trend-attribute-leaders {
+    font-size: 0.75rem;
+    line-height: 1.35;
+    font-weight: 500;
+  }
+
+  .guild-trend-attribute-leader {
+    flex-wrap: wrap;
+    gap: 0 0.2rem;
+  }
+
+  .guild-trend-attribute-leader__name {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    overflow: visible;
+    text-overflow: clip;
+  }
 }
