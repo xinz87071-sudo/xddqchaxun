@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { plannerMergeFields, validMergeDate } from '../shared/alliancePlanner.ts'
 import type { PlannerJob, PlannerRosterMember, PlannerReadiness, PlannerTarget } from '../shared/alliancePlanner.ts'
 import type { GuildAccessUser } from './guildAccess.ts'
 import { createPlannerJobs, parsePlannerRequest } from './alliancePlannerJobs.ts'
@@ -55,11 +56,14 @@ export function createAlliancePlannerRouteHandler(options: {
     const methods = start ? ['POST'] : jobId ? ['GET','DELETE'] : ['GET']
     if (!methods.includes(req.method ?? '')) { res.setHeader('Allow', methods.join(', ')); return send(405, 'method_not_allowed') }
     const keys = [...url.searchParams.keys()]
-    if (keys.some(key => !['regionId', 'unionId', 'mergeMonth', ...(members ? ['quota'] : [])].includes(key)) || keys.length !== new Set(keys).size) return send(400, 'planner_invalid_input')
+    if (keys.some(key => !['regionId', 'unionId', 'mergeMonth', 'mergeDate', ...(members ? ['quota'] : [])].includes(key)) || keys.length !== new Set(keys).size) return send(400, 'planner_invalid_input')
     const mergeMonth = url.searchParams.get('mergeMonth')
-    if (mergeMonth !== null && (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mergeMonth) || !keys.includes('regionId') || !keys.includes('unionId'))) return send(400, 'planner_invalid_input')
+    const mergeDate = url.searchParams.get('mergeDate')
+    if ((mergeDate !== null && (mergeMonth !== null || !validMergeDate(mergeDate)))
+      || (mergeMonth !== null && !/^\d{4}-(0[1-9]|1[0-2])$/.test(mergeMonth))
+      || ((mergeDate || mergeMonth) && (!keys.includes('regionId') || !keys.includes('unionId')))) return send(400, 'planner_invalid_input')
     const resolve = async (): Promise<PlannerTarget> => ({
-      ...await options.resolveTarget(user, url), ...(mergeMonth ? {mergeMonth} : {}),
+      ...await options.resolveTarget(user, url), ...(mergeDate ? plannerMergeFields(mergeDate) : mergeMonth ? {mergeMonth} : {}),
     })
     let quota: number[] | undefined
     if (members && url.searchParams.has('quota')) {
@@ -86,7 +90,7 @@ export function createAlliancePlannerRouteHandler(options: {
           targetUrl.searchParams.set('regionId', String(job.target.regionId))
           targetUrl.searchParams.set('unionId', job.target.unionId)
           const allowed = explicit ?? await options.resolveTarget(user, targetUrl)
-          if (allowed.regionId !== job.target.regionId || allowed.unionId !== job.target.unionId || allowed.mergeMonth !== job.target.mergeMonth) return send(404, 'planner_job_not_found')
+          if (allowed.regionId !== job.target.regionId || allowed.unionId !== job.target.unionId || allowed.mergeMonth !== job.target.mergeMonth || allowed.mergeDate !== job.target.mergeDate) return send(404, 'planner_job_not_found')
         }
         if (!disconnected && !res.destroyed) {
           res.setHeader('Cache-Control','private, no-store')
@@ -104,11 +108,11 @@ export function createAlliancePlannerRouteHandler(options: {
           const body = await readBody(req)
           if (disconnected || res.destroyed) return true
           const input = parsePlannerRequest(body)
-          if (mergeMonth && input.mode !== 'named') return send(400, 'planner_invalid_input')
+          if (target.mergeMonth && input.mode !== 'named') return send(400, 'planner_invalid_input')
           result = options.jobs!.start(user.id!, target, input); status = 202
         } else {
           const job = options.jobs!.get(user.id!, jobId!, user.role === 'admin')
-          if (!job || job.target.regionId !== target.regionId || job.target.unionId !== target.unionId || job.target.mergeMonth !== target.mergeMonth) return send(404, 'planner_job_not_found')
+          if (!job || job.target.regionId !== target.regionId || job.target.unionId !== target.unionId || job.target.mergeMonth !== target.mergeMonth || job.target.mergeDate !== target.mergeDate) return send(404, 'planner_job_not_found')
           result = req.method === 'DELETE' ? options.jobs!.cancel(user.id!, jobId!) : job
         }
       } else result = members ? await options.members!(target, controller.signal, quota) : await options.inspect(target, controller.signal)

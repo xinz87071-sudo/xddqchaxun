@@ -3,7 +3,7 @@ import type { CurrentRegionDefinition as Region } from '../src/localData/types.t
 import type { OwnedCrossRegion } from '../src/localData/ownedCrossRegions.ts'
 import { futureMergePeer, markFutureMerges } from './futureMerge.ts'
 import { sharedSupremeRegions } from './alliancePlannerScope.ts'
-import { mergeMonthOffset } from '../shared/alliancePlanner.ts'
+import { mergeMonthOffset, mergeSettlementOffset } from '../shared/alliancePlanner.ts'
 
 function side(start:number, id:number, size:4|8|16|32 = 32):Region {
   return {id, name:String(id), displayName:String(id), sortOrder:id, size, bandLabel:`${size}合区`,
@@ -29,4 +29,13 @@ it('does not treat a past month or an impossible month as a future merge',()=>{
   expect(mergeMonthOffset('2026-12-27','2027-01')).toBe(1)
   expect(mergeMonthOffset('2026-12-27','2027-12')).toBe(12)
   for(const m of ['2026-12','2026-11','2027-00','2028-01','2027-01-01']) expect(mergeMonthOffset('2026-12-27',m)).toBe(0)
+})
+it('inserts one extra rating only for a future non-first day in the allowed window',()=>{
+  const step = (date:string) => mergeSettlementOffset('2026-12-27',date.slice(0,7),date)
+  expect(step('2026-12-28')).toBe(1)
+  expect(step('2027-01-01')).toBe(1)
+  expect(step('2027-01-02')).toBe(2)
+  expect(step('2027-12-31')).toBe(13)
+  expect(mergeSettlementOffset('2027-12-29','2028-02','2028-02-29')).toBe(3)
+  for (const d of ['2026-12-27','2026-12-26','2027-02-29','2028-01-02']) expect(step(d)).toBe(0)
 })

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Callable, Iterable
 
-from . import growth, model, quota, reserve, special
+from . import model, quota, reserve, special
 from .growth import settlement_date, step_power, validate_cohorts
 from .quota import BASE_QUOTAS, count_grades, possible_grades, quota_plan
 from .validation import checked_ratings, valid_grade
@@ -150,6 +150,13 @@ class Env:
         self.quotaCache: dict[Any, dict | None] = {}
         self.ops: dict[str, Callable] = {"stepPower": step_power}
         self.merge_month = p.get("merge", {}).get("offset", 0)
+        # Timeline indices count rating events. A mid-month merge inserts one
+        # more event, while a merge on the first replaces that day's rating.
+        self.periods = [p["overview"]["date"]] + [
+            settlement_date(self.rating_date, i) for i in range(1, horizon + 1)]
+        merge_date = p.get("merge", {}).get("date")
+        if merge_date and not merge_date.endswith("-01"):
+            self.periods.insert(self.merge_month, merge_date)
         self.peer_ids = p.get("peerIds", set())
         self.merge_estimates = {}
         self.side_prefixes = {}
@@ -160,12 +167,22 @@ class Env:
 
     # ---------- 世界与评级 ----------
 
+    def period_date(self, period: int) -> str:
+        return self.periods[period]
+
+    def period_days(self, period: int) -> int:
+        return (date.fromisoformat(self.period_date(period)) -
+                date.fromisoformat(self.period_date(period - 1))).days
+
+    def project_power(self, power: str, start: int, end: int) -> str:
+        for period in range(start + 1, end + 1):
+            power = step_power(power, self.period_days(period), cohorts=self.p["cohorts"])
+        return power
+
     def ensure_world(self, month: int) -> None:
         while len(self.worlds) <= month:
             k = len(self.worlds)
-            previous = self.p["overview"]["date"] if k == 1 else settlement_date(self.p["region"]["ratingDate"], k - 1)
-            day = settlement_date(self.p["region"]["ratingDate"], k)
-            days = (date.fromisoformat(day) - date.fromisoformat(previous)).days
+            days = self.period_days(k)
             target_override = self.p.get("targetGrowthOverride")
             line_growth = self.p.get("lineGrowth")
 
@@ -186,8 +203,7 @@ class Env:
     def projected_estimate(self, month: int) -> dict:
         if month not in self.merge_estimates:
             estimate = self.p["estimate"]
-            anchors = sorted((growth.projected(estimate[k], day=self.p["overview"]["date"],
-                              rating_date=self.rating_date, month=month, cohorts=self.p["cohorts"])
+            anchors = sorted((self.project_power(estimate[k], 0, month)
                               for k in ("lowerPower", "power", "upperPower")), key=int)
             self.merge_estimates[month] = {**estimate, "lowerPower":anchors[0], "power":anchors[1], "upperPower":anchors[2]}
         return self.merge_estimates[month]
@@ -464,7 +480,7 @@ def admit(env: Env, state: dict, month: int, rates: Rates) -> dict:
         "retired": retired_order,
         "timeline": timeline + [{
             "month": month,
-            "date": settlement_date(p["region"]["ratingDate"], month) if month else p["overview"]["date"],
+            "date": env.period_date(month),
             "events": events,
             "holds": list(state.get("holds") or []),
             "powers": dict(state["powers"]),
@@ -553,9 +569,7 @@ def action_sets(env: Env, state: dict, start_rates: Rates, month: int,
             for mask in range(1, 1 << len(auto)):
                 add((m["id"] for i, m in enumerate(auto) if mask & (1 << i)), f"exact{mask}")
 
-    prior = p["overview"]["date"] if month == 1 else settlement_date(p["region"]["ratingDate"], month - 1)
-    current_date = settlement_date(p["region"]["ratingDate"], month)
-    days = (date.fromisoformat(current_date) - date.fromisoformat(prior)).days
+    days = env.period_days(month)
 
     def advance(hold: HoldSet) -> dict[str, str]:
         pending, hold.released_before = reserve.settle(state.get("pendingGrowth", {}), team, hold)
@@ -844,8 +858,7 @@ def summarize(env: Env, state: dict) -> dict:
         "expectedTotal": len(env.targets),
         "completedTotal": len(env.targets),
         "month": state["month"],
-        "date": settlement_date(env.p["region"]["ratingDate"], state["month"])
-        if state["month"] else env.p["overview"]["date"],
+        "date": env.period_date(state["month"]),
         "targets": env.targets,
         "initiallyPresent": sum(1 for t in env.targets if t["id"] in env.ownIds),
         "adjustments": len(state.get("adjusted") or []),
@@ -881,10 +894,8 @@ def verify_sequential(env: Env, plan: dict) -> dict:
     for index, at in enumerate(steps):
         if at["month"] != index:
             raise ValueError("排程月份缺失")
-        before = p["overview"]["date"] if at["month"] in (0, 1) \
-            else settlement_date(p["region"]["ratingDate"], at["month"] - 1)
-        expected_date = p["overview"]["date"] if at["month"] == 0 \
-            else settlement_date(p["region"]["ratingDate"], at["month"])
+        before = env.period_date(max(0,index-1))
+        expected_date = env.period_date(index)
         if at["date"] != expected_date:
             raise ValueError("评级结算时间不一致")
         if at["month"]:

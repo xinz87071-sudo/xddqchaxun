@@ -47,6 +47,16 @@ it('isolates simulations by month without replacing the current plan or tracking
   expect(store.read(1,home.target)?.id).toBe('current')
   expect(store.read(1,{...home.target,mergeMonth:'2026-12'})?.id).toBe('2026-12')
   expect(store.read(1,{...home.target,mergeMonth:'2027-01'})?.id).toBe('2027-01')
+    for (const date of ['2027-01-02','2027-01-16']) {
+      const next = plan(date,'home','2026-11-05T01:00:00Z')
+      next.target={...next.target,mergeMonth:'2027-01',mergeDate:date}
+      next.result!.target=next.target
+      next.result!.merge={month:'2027-01',date,offset:3,size:32,local:'a',peer:'b',prefixes:[1,2,3,4]}
+      store.save(1,next)
+    }
+    expect(store.read(1,{...home.target,mergeMonth:'2027-01',mergeDate:'2027-01-02'})?.id).toBe('2027-01-02')
+    expect(store.read(1,{...home.target,mergeMonth:'2027-01',mergeDate:'2027-01-16'})?.id).toBe('2027-01-16')
+    expect(store.read(1,{...home.target,mergeMonth:'2027-01'})?.id).toBe('2027-01')
 })
 it('persists only the latest verified result per owner and target across service restart', () => {
   const {file} = fixture()

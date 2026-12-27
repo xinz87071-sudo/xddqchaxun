@@ -40,10 +40,13 @@ it('encodes job IDs and uses DELETE only for explicit cancellation', async () =>
   ])
 })
 
-it('sends the selected month through preflight, restore, start, poll and cancel', async () => {
+it.each([
+  [undefined,'mergeMonth=2027-02'],
+  ['2027-02-13','mergeDate=2027-02-13'],
+])('sends a single date or legacy month through preflight, restore, start, poll and cancel: %s', async (mergeDate,expected) => {
   const fetcher = vi.fn(async (_url:string) => Response.json({job:null}))
   vi.stubGlobal('fetch', fetcher)
-  const target = {regionId:101,unionId:'test-a',mergeMonth:'2027-02'}
+  const target = {regionId:101,unionId:'test-a',mergeMonth:'2027-02',mergeDate}
   await readPlannerMembers(target)
   await readSavedPlannerJob(target)
   await startPlannerJob({mode:'named',counts:[0,0,0,0,0],namedIds:['member_'+'a'.repeat(32)],protectedIds:[],
@@ -51,7 +54,7 @@ it('sends the selected month through preflight, restore, start, poll and cancel'
   await readPlannerJob('job-a',target)
   await cancelPlannerJob('job-a',target)
   expect(fetcher.mock.calls.map(([url])=>url.split('?')[1])).toEqual(
-    Array(5).fill('regionId=101&unionId=test-a&mergeMonth=2027-02'))
+    Array(5).fill('regionId=101&unionId=test-a&'+expected))
 })
 
 it('retries a timed-out future roster once, retaining month and quota, never a planning POST', async () => {

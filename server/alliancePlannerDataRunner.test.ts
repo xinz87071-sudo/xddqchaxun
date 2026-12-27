@@ -7,7 +7,7 @@ import type { PlannerScopeEnvelope } from './alliancePlannerScope.ts'
 import { createPlannerDataRunner } from './alliancePlannerDataRunner.ts'
 import { createPlannerReadinessService } from './alliancePlannerReadiness.ts'
 import { createPlannerRunner } from './alliancePlannerRunner.ts'
-import { mergeMonthOffset } from '../shared/alliancePlanner.ts'
+import { mergeSettlementOffset } from '../shared/alliancePlanner.ts'
 
 it('uses verified powers from both planes for a month-specific simulation, not a fixed population or extra quota', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'planner-future-'))
@@ -43,17 +43,19 @@ with planner_fixture() as template:
     const data = createPlannerDataRunner({python:'python',scriptPath:path.join(scripts,'planner_local_data.py'),
       dbPath:path.join(dir,'history.sqlite3'),evidenceRoot:path.join(dir,'evidence'),cwd:process.cwd()})
     const service = createPlannerReadinessService({
-      ...data, currentDay:()=>scope.asOfDay,readSourceVersion:async ()=>'fixture',
+      ...data, currentDay:()=>planningDay,readSourceVersion:async ()=>'fixture',
       models:async ()=>({bundle,sha256:'d'.repeat(64)}),
       publicId:m=>'member_'+m.playerId.slice(-1).repeat(32),
       resolveScope:async target=>({
-        ...scope, merge:{local:'A',peer:'B',size:64,month:target.mergeMonth!,offset:mergeMonthOffset(scope.asOfDay,target.mergeMonth!)},
+        ...scope, merge:{local:'A',peer:'B',size:64,month:target.mergeMonth!,date:target.mergeDate,
+          offset:mergeSettlementOffset(planningDay,target.mergeMonth!,target.mergeDate)},
         guildLabels:new Map([
           ['test-a',{unionName:'A',regionLabel:'A',peer:false,bounds:[310001,310032] as [number,number]}],
           ['test-b',{unionName:'B',regionLabel:'B',peer:true,bounds:[310033,310064] as [number,number]}],
         ]),
       }),
     })
+    let planningDay = scope.asOfDay
     try {
       const target = {...scope.target,mergeMonth:'2027-01'}
       const first = await service.loadRoster({...target,mergeMonth:'2026-12'})
@@ -72,6 +74,20 @@ with planner_fixture() as template:
       }},new AbortController().signal)
       expect(result.merge).toMatchObject({month:'2027-01',prefixes:[1,2,2,2],estimate:{observed:2,middle:1}})
       expect(result.timeline.find(t=>t.events.some(e=>e.type==='arrival' && e.id===peers[0].id))?.date).toBe('2027-01-01')
+      planningDay = '2026-11-04'
+      const dated = {...target,mergeDate:'2027-01-16'}
+      const overnight = await service.loadRoster(dated)
+      expect(overnight.readiness).toMatchObject({status:'ready',asOfDay:planningDay,dataDay:'2026-11-03'})
+      expect(overnight.roster?.length).toBe(3)
+      const daily = await service.load(dated)
+      expect(daily.snapshot?.snapshotVersion).toBe(overnight.readiness.snapshotVersion)
+      expect(daily.snapshot?.snapshotVersion).not.toBe(plan.snapshot?.snapshotVersion)
+      const exact = await runner.run({schemaVersion:1,snapshot:daily.snapshot,bundle:daily.bundle,request:{
+        snapshotVersion:daily.readiness.snapshotVersion,mode:'named',counts:[0,0,0,0,0],namedIds:[peers[0].id],
+        protectedIds:[],capacity:3,currentQuota:daily.snapshot!.currentQuota,holdGrowthPercent:1.5,budgetMs:500,
+      }},new AbortController().signal)
+      expect(exact.target).toEqual(dated)
+      expect(exact.timeline.map(step=>step.date)).toEqual([planningDay,'2026-12-01','2027-01-01','2027-01-16'])
       scope.guilds[1].expectedMembers = 2
       const partial = await service.loadRoster(target)
       expect(partial.readiness.status).toBe('blocked')

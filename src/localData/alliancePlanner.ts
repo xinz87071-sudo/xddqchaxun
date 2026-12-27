@@ -5,7 +5,8 @@ const root = '/local-data/alliance-planner'
 function query(target?: PlannerTarget, quota?: number[]) {
   const params = new URLSearchParams()
   if (target) { params.set('regionId', String(target.regionId)); params.set('unionId', target.unionId) }
-  if (target?.mergeMonth) params.set('mergeMonth', target.mergeMonth)
+  if (target?.mergeDate) params.set('mergeDate', target.mergeDate)
+  else if (target?.mergeMonth) params.set('mergeMonth', target.mergeMonth)
   if (quota) params.set('quota', quota.join(','))
   return params.size ? '?' + params.toString() : ''
 }

@@ -15,7 +15,10 @@
 .ap-mode .is-active { color: var(--primary); background: var(--bg-s1); font-weight: 700; }
 .ap-recruit-mode { margin: 0 0 16px; }
 .ap-merge { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; font-size: 14px; margin-bottom: 18px; }
-.ap-merge select { font: inherit; padding: 7px; color: var(--fg); border: 1px solid var(--border); background: var(--bg); border-radius: 8px; }
+.ap-merge-date { display: flex; align-items: center; gap: 10px; color: var(--fg-secondary); font-size: 13px; }
+.ap-merge-date .guild-trend-calendar { width: auto; }
+.ap-merge-date .guild-trend-calendar__trigger { min-width: 154px; }
+.ap-merge-date .guild-trend-calendar__popover { width: min(276px, calc(100vw - 80px)); }
 .ap-merge small { flex-basis: 100%; line-height: 1.6; color: var(--fg-secondary); }
 .ap-merge strong { color: var(--primary); font-weight: 500; }
 .ap-merge .ap-supreme { color: var(--rating-supreme, #ef565c); }
@@ -75,7 +78,6 @@
 .ap-guild-option:hover, .ap-guild-option:focus-visible { background: var(--bg-s2); }
 .ap-guild-option strong { font-size: 14px; overflow-wrap: anywhere; }
 .ap-guild-option small { font-size: 12px; color: var(--fg-secondary); overflow-wrap: anywhere; }
-.ap-footer { text-align: center; }
 @media (max-width: 820px) {
   .ap-row { grid-template-columns: 1fr; gap: 16px; }
   .ap-recruit .pc-filter-popover { max-width: 560px; }
@@ -83,6 +85,8 @@
 @media (max-width: 520px) {
   .alliance-planner { padding-top: 12px; }
   .ap-panel { padding: 16px; margin-bottom: 14px; }
+  .ap-merge-date .guild-trend-calendar__popover { left: -62px; }
+  .ap-merge { row-gap: 10px; }
   .ap-section-title { gap: 8px; }
   .ap-workspace > .ap-section-title { flex-direction: column; align-items: stretch; gap: 12px; }
   .ap-mode { width: 100%; }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { CurrentRegionCatalog, CurrentRegionDefinition, FullUnionPoolArtifact } from '../src/localData/types.ts'
-import { buildPlannerScope } from './alliancePlannerScope.ts'
+import { buildPlannerScope, previousPlannerDay, resolvePlannerScope } from './alliancePlannerScope.ts'
 
 const region: CurrentRegionDefinition = { id: 101, sourceRegionIds: [101], unionIds: ['test-a', 'test-b'],
   name: '合成测试', displayName: '合成测试', sortOrder: 1, bid: 310001, eid: 310016,
@@ -23,6 +23,11 @@ function build(fullUnionPool = pool, current = catalog()) {
     catalog: current, catalogVersion: 'synthetic', fullUnionPool })
 }
 describe('planner scope', () => {
+  it('does not fall back into an old rating month', () => {
+    expect(previousPlannerDay('2026-12-01')).toBeNull()
+    expect(previousPlannerDay('2027-01-01')).toBeNull()
+    expect(previousPlannerDay('2026-12-28')).toBe('2026-12-27')
+  })
   it('includes only the paired plane, never its quota or a third plane in the recruitment pool', () => {
     const regions = ['test-a','peer','other'].map((union,i) => ({...region,id:101+i,sourceRegionIds:[101+i],
       sequenceKey:'servers:6:310001',sequenceBaseServerId:310001,unionIds:[union],bid:310001+32*i,eid:310032+32*i,
@@ -39,6 +44,20 @@ describe('planner scope', () => {
     expect(scope.referenceGuilds).toHaveLength(3)
     expect(scope.guildLabels.get('peer')?.peer).toBe(true)
     expect(scope.currentQuota).toEqual([5,4,3,2])
+    const mid = {...input,target:{...input.target,mergeDate:'2027-01-16'}}
+    expect(buildPlannerScope(mid).merge).toMatchObject({offset:3,date:'2027-01-16'})
+    const overnight = resolvePlannerScope({...mid,asOfDay:'2026-11-04'})
+    expect(overnight).toMatchObject({asOfDay:'2026-11-03',currentQuota:[5,4,3,2],issues:[]})
+    expect(overnight.guildLabels.size).toBe(2)
+    for (const day of ['2026-11-05','2026-12-01']) {
+      expect(resolvePlannerScope({...mid,asOfDay:day}).issues.length).toBeGreaterThan(0)
+    }
+    const mixed = structuredClone(mid)
+    mixed.fullUnionPool.results[0].queried_at='2026-11-04 02:00:00'
+    expect(resolvePlannerScope({...mixed,asOfDay:'2026-11-04'}).issues.length).toBeGreaterThan(0)
+    const failed = structuredClone(mid)
+    failed.fullUnionPool.results[0].stale=true
+    expect(resolvePlannerScope({...failed,asOfDay:'2026-11-04'}).issues.length).toBeGreaterThan(0)
     const current=buildPlannerScope({...input,target:{regionId:101,unionId:'test-a'}})
     expect(current.guilds.map(g=>g.unionId)).toEqual(['test-a'])
     expect(scope.scopeKey).not.toBe(current.scopeKey)

@@ -70,6 +70,7 @@ export function GuildOverviewRecordDatePicker({
   otherDate,
   endpoint,
   maxDate,
+  showHint = true,
   disabled = false,
   alignEnd = false,
   onChange,
@@ -79,6 +80,7 @@ export function GuildOverviewRecordDatePicker({
   otherDate: string
   endpoint: GuildOverviewRecordDateEndpoint
   maxDate?: string
+  showHint?: boolean
   disabled?: boolean
   alignEnd?: boolean
   onChange: (date: string) => void
@@ -91,6 +93,7 @@ export function GuildOverviewRecordDatePicker({
     ? displayMonth
     : getGuildOverviewRecordInitialMonth(value, today)
   const previousMonth = shiftGuildOverviewRecordMonth(visibleMonth, -1)
+  const earliestMonth = endpoint === 'end' && isValidGuildOverviewRecordDate(otherDate) ? otherDate.slice(0,7) : ''
   const nextMonth = shiftGuildOverviewRecordMonth(visibleMonth, 1)
   const validMaxDate = maxDate && isValidGuildOverviewRecordDate(maxDate) ? maxDate : undefined
   const maxDateMonth = validMaxDate?.slice(0, 7)
@@ -141,7 +144,7 @@ export function GuildOverviewRecordDatePicker({
       {open && (
         <div className="guild-trend-calendar__popover" role="dialog" aria-label={`${label}月历`}>
           <div className="guild-trend-calendar__toolbar">
-            {previousMonth ? (
+            {previousMonth && previousMonth >= earliestMonth ? (
               <button
                 type="button"
                 className="guild-trend-calendar__month-nav"
@@ -173,11 +176,11 @@ export function GuildOverviewRecordDatePicker({
             maxDate={maxDate}
             onChange={chooseDate}
           />
-          <p className="guild-overview-record-calendar__hint">
+          {showHint && <p className="guild-overview-record-calendar__hint">
             {validMaxDate
               ? `最晚可选至 ${validMaxDate}；日期不代表已有采集数据。`
               : '可手动选择任何历史或未来日期；日期不代表已有采集数据。'}
-          </p>
+          </p>}
         </div>
       )}
     </div>

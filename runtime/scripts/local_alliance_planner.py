@@ -68,11 +68,16 @@ def _planner_input(snapshot, request, bundle):
     peers = {m['id'] for m in members if m.get('peer') is True}
     if merge is not None:
         if (not isinstance(merge, dict) or type(merge.get('offset')) is not int
-                or not 1 <= merge['offset'] <= 12 or merge.get('size') not in (8,16,32,64)
+                or not 1 <= merge['offset'] <= 13 or merge.get('size') not in (8,16,32,64)
                 or not peers or peers & own_ids or request['mode'] != 'named'):
             raise ValueError('planner_invalid_input')
-        from xddq_planner.growth import settlement_date
-        if settlement_date(day[:7]+'-01', merge['offset']) != merge.get('month','')+'-01':
+        merge_day = merge.get('date', str(merge.get('month'))+'-01')
+        if not isinstance(merge_day,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',merge_day):
+            raise ValueError('planner_invalid_input')
+        start, event = date.fromisoformat(day), date.fromisoformat(merge_day)
+        months = (event.year - start.year) * 12 + event.month - start.month
+        if (event <= start or months > 12 or merge_day[:7] != merge.get('month')
+                or merge['offset'] != months + int(event.day != 1)):
             raise ValueError('planner_invalid_input')
         if merge['size'] != 64 and 'estimate' in snapshot:
             raise ValueError('planner_invalid_input')
@@ -127,9 +132,7 @@ def run_plan(snapshot, request, bundle):
             projected = at['powers']
         else:
             # All named local members arrived before the assumed merge.
-            from xddq_planner.growth import projected as grow
-            projected = {mid:grow(power, day=last['date'], rating_date=last['date'][:7]+'-01',
-                              month=month-last['month'], cohorts=p['cohorts']) for mid,power in powers.items()}
+            projected = {mid:env.project_power(power, last['month'], month) for mid,power in powers.items()}
         _, prefixes = env.rank_groups(month, projected)[0]
         projection = {'merge':{**p['merge'], 'prefixes':prefixes}}
         if p.get('estimate'):

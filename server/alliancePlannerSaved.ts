@@ -13,7 +13,7 @@ type Stored = { job_id: string; payload: string; sources: string; check_json: st
 
 // ':' is not a valid guild-ID character. Simulations cannot replace live plans.
 function guildKey(target: PlannerTarget) {
-  return target.mergeMonth ? 'future:' + target.mergeMonth + ':' + target.unionId : target.unionId
+  return target.mergeMonth ? 'future:' + (target.mergeDate ?? target.mergeMonth) + ':' + target.unionId : target.unionId
 }
 
 // Resolve the original public ID against the plan-day history. A later transfer
@@ -107,7 +107,8 @@ export function createPlannerSavedStore(file: string, history?: History) {
           || !['allTargetsPresent','powersNeverDecrease','monthlyTransitionsChecked','admissionsAndSlotsChecked','memberChoicesChecked']
             .every(k => result.verification?.[k] === true)
           || job.target.regionId !== result.target.regionId || job.target.unionId !== result.target.unionId
-          || job.target.mergeMonth !== result.merge?.month) return
+          || job.target.mergeMonth !== result.merge?.month || job.target.mergeDate !== result.merge?.date
+          || job.target.mergeDate !== result.target.mergeDate) return
       const tracked = new Set(result.timeline.flatMap(s => [...s.holds, ...s.events.flatMap(e => e.id ? [e.id] : [])]))
       const refs = job.target.mergeMonth ? [] : sources.filter(s => tracked.has(s.id))
       const end = result.timeline.at(-1)?.date ?? result.asOfDay

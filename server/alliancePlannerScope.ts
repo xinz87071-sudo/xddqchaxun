@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mergeMonthOffset, type PlannerIssue, type PlannerReadiness, type PlannerTarget, type PlannerMerge } from '../shared/alliancePlanner.ts'
+import { mergeSettlementOffset, type PlannerIssue, type PlannerReadiness, type PlannerTarget, type PlannerMerge } from '../shared/alliancePlanner.ts'
 import type { CurrentRegionCatalog, CurrentRegionDefinition, FullUnionPoolArtifact, ReferenceMountain } from '../src/localData/types.ts'
 import { createCurrentRegionGuildResolver } from './regionMergeProjection.ts'
 import { futureMergePeer } from './futureMerge.ts'
@@ -60,12 +60,29 @@ function sameDay(value: string | null, day: string) {
     year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(value)) === day
 }
 
+export function previousPlannerDay(day: string) {
+  if (day.endsWith('-01')) return null // a new rating month needs new game evidence
+  return new Date(Date.parse(day) - 86400000).toISOString().slice(0,10)
+}
+
+/** Between midnight and collection, verify yesterday as a whole, never per guild.
+ * The Python audit still has to match all current rosters, run times and proofs. */
+export function resolvePlannerScope(input: Parameters<typeof buildPlannerScope>[0]) {
+  const current = buildPlannerScope(input)
+  const previous = previousPlannerDay(input.asOfDay)
+  if (!previous || !current.guilds.length || !current.issues.length ||
+      current.issues.some(i=>i.code !== 'pool_incomplete') ||
+      !current.guilds.every(g=>sameDay(g.queriedAt, previous))) return current
+  const prior = buildPlannerScope({...input, asOfDay:previous})
+  return prior.issues.length ? current : prior
+}
+
 export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: string; catalog: CurrentRegionCatalog
   catalogVersion: string; fullUnionPool: FullUnionPoolArtifact; excludedUnionIds?: ReadonlySet<string>; mountains?: ReferenceMountain[] }) {
   const guildLabels: PlannerGuildLabels = new Map()
   const resolver = createCurrentRegionGuildResolver(input.catalog)
   const region = resolver(input.target.regionId, input.target.unionId)
-  const offset = mergeMonthOffset(input.asOfDay, input.target.mergeMonth ?? '')
+  const offset = mergeSettlementOffset(input.asOfDay, input.target.mergeMonth ?? '', input.target.mergeDate)
   const peer = region && offset ? futureMergePeer(region, input.catalog.regions) : undefined
   const valid = region && !region.exportBoundarySource && region.bid != null && region.eid != null
     && region.sequenceKey && Number.isSafeInteger(region.bid) && Number.isSafeInteger(region.eid)
@@ -74,7 +91,7 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
       && peer.bid != null && peer.eid != null && peer.bid > 0 && peer.eid >= peer.bid))
   const merge: PlannerMerge | undefined = valid && peer ? {
     month:input.target.mergeMonth!, offset, size:region.size*2, local:region.displayName || region.name,
-    peer:peer.displayName || peer.name,
+    peer:peer.displayName || peer.name, ...(input.target.mergeDate ? {date:input.target.mergeDate} : {}),
   } : undefined
   const pair = region && peer ? [region,peer] : region ? [region] : []
   const reference = merge?.size === 64 ? sharedSupremeRegions(input.catalog.regions, region!.id, peer!.id, input.mountains ?? []) : null

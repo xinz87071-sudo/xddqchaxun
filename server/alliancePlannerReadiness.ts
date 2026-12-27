@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { PlannerIssue, PlannerIssueCode, PlannerReadiness, PlannerTarget, PlannerMember, PlannerRosterMember, PlannerMerge } from '../shared/alliancePlanner.ts'
-import type { PlannerGuildLabels, PlannerScopeEnvelope } from './alliancePlannerScope.ts'
+import { previousPlannerDay, type PlannerGuildLabels, type PlannerScopeEnvelope } from './alliancePlannerScope.ts'
+import { mergeSettlementOffset } from '../shared/alliancePlanner.ts'
 import type { PlannerDataAudit, PlannerRawMember, PlannerRawSnapshot, PlannerSnapshotRead } from './alliancePlannerDataRunner.ts'
 import { PlannerProcessError } from './plannerJsonProcess.ts'
 
@@ -95,11 +96,12 @@ export function createPlannerReadinessService(deps: {
           const { guildLabels, excludedGuilds = 0, merge, ...scope } = await read(deps.resolveScope(target, asOfDay))
           ensureActive()
           if (scope.target.regionId !== target.regionId || scope.target.unionId !== target.unionId
-              || scope.asOfDay !== asOfDay || scope.ratingMonth !== asOfDay.slice(0, 7)) {
+              || (scope.asOfDay !== asOfDay && scope.asOfDay !== previousPlannerDay(asOfDay))
+              || scope.ratingMonth !== asOfDay.slice(0, 7)) {
             throw new PlannerProcessError('planner_unavailable')
           }
           if (currentQuota !== undefined) scope.currentQuota = [...currentQuota] as [number, number, number, number]
-          const rosterKey = purpose === 'roster' ? JSON.stringify([before, scope, target.mergeMonth, merge, currentQuota, excludedGuilds, [...(guildLabels ?? [])]]) : undefined
+          const rosterKey = purpose === 'roster' ? JSON.stringify([asOfDay, before, scope, target, merge, currentQuota, excludedGuilds, [...(guildLabels ?? [])]]) : undefined
           if (recent && recent.expires <= Date.now()) recent = undefined
           if (recent && recent.key === rosterKey && deps.models) {
             const cached = recent
@@ -120,7 +122,8 @@ export function createPlannerReadinessService(deps: {
           const after = await read(deps.readSourceVersion(asOfDay))
           ensureActive()
           const dataCodes = new Set([...scope.issues, ...data.issues].map(i => i.code))
-          if (target.mergeMonth !== merge?.month) dataCodes.add('scope_unresolved')
+          if (target.mergeMonth !== merge?.month || target.mergeDate !== merge?.date ||
+              (merge && (!merge.offset || merge.offset !== mergeSettlementOffset(asOfDay,merge.month,merge.date)))) dataCodes.add('scope_unresolved')
           if (merge && loaded?.snapshot) {
             const both = new Set<boolean>()
             for (const member of loaded.snapshot.members) {
@@ -133,12 +136,12 @@ export function createPlannerReadinessService(deps: {
             if (merge.size === 64 && !loaded.snapshot.estimate) dataCodes.add('rating_model_unavailable')
           }
           if (before !== after || deps.currentDay() !== asOfDay) dataCodes.add('snapshot_changed')
-          if (data.dataState === 'ready' && data.dataDay !== asOfDay) dataCodes.add('stale_snapshot')
+          if (data.dataState === 'ready' && data.dataDay !== scope.asOfDay) dataCodes.add('stale_snapshot')
           const c = data.counts
           const readiness: PlannerReadiness = { status: model && dataCodes.size === 0 ? 'ready' : 'blocked', dataState: data.dataState === 'ready' && dataCodes.size === 0 ? 'ready' : 'blocked',
             asOfDay, dataDay: data.dataDay, ratingMonth: scope.ratingMonth,
             target: { ...target }, ...(merge ? {merge} : {}),
-            snapshotVersion: before === after && !dataCodes.has('snapshot_changed') ? createHash('sha256').update(JSON.stringify([before, data.snapshotVersion, scope.scopeKey, model?.sha256 ?? null, merge ?? 1])).digest('hex') : null,
+            snapshotVersion: before === after && !dataCodes.has('snapshot_changed') ? createHash('sha256').update(JSON.stringify([asOfDay, before, data.snapshotVersion, scope.scopeKey, model?.sha256 ?? null, merge ?? 1])).digest('hex') : null,
             counts: { expectedGuilds: c.expectedGuilds, completeGuilds: c.completeGuilds, excludedGuilds, activeMembers: c.activeMembers,
               ratedMembers: c.ratedMembers, ownMembers: c.ownMembers, backfillPoints: c.backfillPoints,
               projectedPoints: c.projectedPoints, unprovenPoints: c.unprovenPoints },
@@ -146,7 +149,7 @@ export function createPlannerReadinessService(deps: {
             models: model ? { growth: 'validated', rating: 'validated', rules: 'validated' } : { growth: 'unavailable', rating: 'unavailable', rules: 'unverified' },
             ...(model ? { modelVersion: model.sha256 } : {}),
             issues: [...new Set([...dataCodes, ...(model ? [] : modelCodes)])].map(code => {
-              if (target.mergeMonth && code === 'scope_unresolved') return {code,message:'无法确认下一档的两个完整位面，请核对合区月份或切回当前跨服。'}
+              if (target.mergeMonth && code === 'scope_unresolved') return {code,message:'请核对合区日期和位面范围。'}
               if (merge?.size === 64 && model && code === 'rating_model_unavailable') return {code,message:'共享区域实采样本不足，暂不能估算 64 合区至尊线。'}
               return publicIssue(code)
             }) }
@@ -174,7 +177,8 @@ export function createPlannerReadinessService(deps: {
             const growthBps = loaded.snapshot!.members[i].growthBps
             return growthBps == null ? m : { ...m, growthBps }
           })
-          const value: PlannerLoaded = { readiness, roster, snapshot: { ...loaded.snapshot, snapshotVersion: readiness.snapshotVersion,
+          // Data day remains visible on readiness. Never schedule admissions or growth in the past.
+          const value: PlannerLoaded = { readiness, roster, snapshot: { ...loaded.snapshot, asOfDay, snapshotVersion: readiness.snapshotVersion,
             members: inputMembers, ...(merge ? {merge} : {}), quotaSource: currentQuota === undefined ? 'site' : 'user' } }
           if (rosterKey && readiness.status === 'ready') {
             recent = { key: rosterKey, expires: Date.now() + 30_000, value }

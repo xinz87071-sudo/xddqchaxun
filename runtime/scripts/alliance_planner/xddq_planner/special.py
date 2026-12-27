@@ -6,10 +6,9 @@
 
 from __future__ import annotations
 
-from datetime import date
 from typing import Any
 
-from .growth import held_power, settlement_date, step_power
+from .growth import held_power, step_power
 
 
 def normalize_special_growth(rows: list[dict] | None, actor_ids: set[str]) -> list[dict]:
@@ -241,8 +240,7 @@ def preflight_special_growth(env) -> dict:
         grades: list[int] = []
         power = int(actor["power"])
         for month in range(1, end + 1):
-            prior = p["overview"]["date"] if month == 1 else settlement_date(env.rating_date, month - 1)
-            days = (date.fromisoformat(settlement_date(env.rating_date, month)) - date.fromisoformat(prior)).days
+            days = env.period_days(month)
             boosts = {
                 r["id"] for r in env.specials
                 if (r["kind"] == "target" and r["month"] == month)
@@ -311,7 +309,7 @@ def preflight_special_growth(env) -> dict:
         checks.append({
             "id": row["id"], "kind": row["kind"], "month": row["month"],
             "name": actor["name"], "goalTier": goal,
-            "date": settlement_date(env.rating_date, end), "power": str(power),
+            "date": env.period_date(end), "power": str(power),
             "grades": grades, "baselineReachesGoal": reached,
             "optimisticReachesGoal": optimistic, "blocked": not optimistic,
         })

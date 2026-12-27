@@ -56,6 +56,35 @@ def future_case():
 class WorkerTests(unittest.TestCase):
     def module(self): return importlib.import_module('local_alliance_planner')
 
+    def test_merge_day_is_an_extra_rating_before_peer_admission(self):
+        worker = self.module()
+        from xddq_planner.planner import prepare, verify_sequential
+        s, r, b = future_case()
+        s['merge'].update(date='2027-01-16', offset=3)
+        env = prepare(worker._planner_input(s,r,b))
+        result = worker.run_plan(s,r,b)
+        self.assertEqual([step['date'] for step in result['timeline']],
+                         ['2026-11-03','2026-12-01','2027-01-01','2027-01-16'])
+        self.assertEqual(env.period_date(4),'2027-02-01')
+        first = s['members'][0]['id']
+        self.assertEqual(env.rates(2,{})[first], 0)
+        self.assertEqual(env.rates(3,{})[first], 1)
+        self.assertEqual(result['timeline'][3]['events'][0]['id'], r['namedIds'][0])
+        self.assertGreater(int(result['merge']['estimate']['power']),1598)
+        result['timeline'][3]['date'] = '2027-01-01'
+        with self.assertRaisesRegex(ValueError, '评级结算时间'):
+            verify_sequential(env,result)
+
+    def test_future_dates_support_this_month_and_validate_day_and_step(self):
+        s, r, b = future_case()
+        s['merge'].update(month='2026-11', date='2026-11-21', offset=1)
+        result = self.module().run_plan(s,r,b)
+        self.assertEqual(result['timeline'][-1]['date'], '2026-11-21')
+        for date, offset in [('2026-11-03',1),('2026-11-31',1),('2027-01-16',1),('2026-11-21',2)]:
+            with self.subTest(date=date,offset=offset), self.assertRaises(ValueError):
+                s['merge'].update(date=date,offset=offset)
+                self.module().run_plan(s,r,b)
+
     def test_future_peer_waits_for_calendar_merge_and_shared_line_is_not_a_pair_quota(self):
         worker = self.module()
         from xddq_planner.planner import prepare, verify_sequential
@@ -98,6 +127,11 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(plan['month'], 12)
         self.assertEqual(plan['timeline'][-1]['date'], '2027-11-01')
         self.assertTrue(all(not step['events'] for step in plan['timeline'][:-1]))
+        s['merge'].update(date='2027-11-30',offset=13)
+        later = self.module().run_plan(s,r,b)
+        self.assertEqual(later['timeline'][-1]['date'],'2027-11-30')
+        self.assertEqual(later['timeline'][-2]['date'],'2027-11-01')
+        self.assertTrue(all(not step['events'] for step in later['timeline'][:-1]))
 
     def test_merged_ranks_use_joint_cumulative_cutoffs_not_guild_slots(self):
         worker = self.module()

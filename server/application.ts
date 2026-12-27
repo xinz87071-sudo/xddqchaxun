@@ -3,7 +3,7 @@ import { createManualCaptchaRouteHandler } from './manualCaptchaRoutes.ts'
 import { createAlliancePlannerRouteHandler } from './alliancePlannerRoutes.ts'
 import { createPlannerReadinessService, plannerShanghaiDay } from './alliancePlannerReadiness.ts'
 import { createPlannerDataRunner } from './alliancePlannerDataRunner.ts'
-import { buildPlannerScope } from './alliancePlannerScope.ts'
+import { previousPlannerDay, resolvePlannerScope } from './alliancePlannerScope.ts'
 import { createPlannerJobs } from './alliancePlannerJobs.ts'
 import { createPlannerSavedStore } from './alliancePlannerSaved.ts'
 import { createPlannerRunner } from './alliancePlannerRunner.ts'
@@ -9116,12 +9116,12 @@ export function createWendingtaiApplication(): WendingtaiApplication {
       const evidence: Array<[string, string]> = []
       try {
         // Match the worker's actual daily + latest inputs, including compact proofs.
-        const day = asOfDay.replaceAll('-', '')
+        const days = [asOfDay, previousPlannerDay(asOfDay)].flatMap(d => d ? [d.replaceAll('-', '')] : [])
         const names = (await fs.readdir(evidenceRoot)).filter(name => {
           const part = /^full_member_(?:data|proof)_(.*)\.json(?:\.gz)?$/.exec(name)?.[1]
-          return part === 'latest' || part?.startsWith(day)
+          return part === 'latest' || days.some(day => part?.startsWith(day))
         }).sort()
-        if (names.length > 64) return createHash('sha256').update(JSON.stringify([version.key, 'over-limit', names])).digest('hex')
+        if (names.length > 128) throw new PlannerProcessError('planner_unavailable')
         evidence.push(...await Promise.all(names.map(async (name): Promise<[string, string]> => {
           const stat = await fs.stat(path.join(evidenceRoot, name), { bigint: true })
           return [name, `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`]
@@ -9136,7 +9136,7 @@ export function createWendingtaiApplication(): WendingtaiApplication {
       const projection = await getCrossProjectionCache().read()
       const version = await readCrossProjectionVersion(plannerPaths)
       const fullUnionPool = await readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {})
-      const scope = buildPlannerScope({ target, asOfDay, catalog: projection.snapshot.catalog,
+      const scope = resolvePlannerScope({ target, asOfDay, catalog: projection.snapshot.catalog,
         catalogVersion: createHash('sha256').update(version.key).digest('hex'), fullUnionPool,
         mountains: target.mergeMonth ? (await readJson<ReferenceUnionIndex>(plannerPaths.mountains, {})).mountains : undefined,
         excludedUnionIds: siteAuth.excludedAllianceIds() })

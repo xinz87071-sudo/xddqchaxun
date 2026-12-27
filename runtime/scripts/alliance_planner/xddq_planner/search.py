@@ -16,7 +16,7 @@ from . import growth, model, special
 from .objective import compare_objective, objective
 from .planner import (
     BASE_QUOTAS, Env, HoldSet, action_sets, admit, advance_state, config_for,
-    count_grades, initial_state, prepare, replay_schedule, settlement_date,
+    count_grades, initial_state, prepare, replay_schedule,
     summarize, verify_sequential,
 )
 
@@ -99,10 +99,9 @@ def certify_earliest(env: Env, plan: dict) -> dict | None:
     values = {a["id"]: {int(a["power"])} for a in env.actors}
     checks: list[dict] = []
     previous = p["overview"]["date"]
-    rating_date = p["region"]["ratingDate"]
 
     for month in range(1, plan["month"]):
-        at_date = settlement_date(rating_date, month)
+        at_date = env.period_date(month)
         days = (date.fromisoformat(at_date) - date.fromisoformat(previous)).days
         ranges: dict[str, tuple[int, int]] = {}
         for actor in env.actors:

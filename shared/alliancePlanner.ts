@@ -4,9 +4,25 @@ export type PlannerIssueCode =
   | 'quota_unknown' | 'growth_unavailable' | 'rating_model_unavailable'
   | 'rule_profile_unverified' | 'snapshot_changed'
 
-export interface PlannerTarget { regionId: number; unionId: string; mergeMonth?: string }
+// The existing YYYY-MM key continues to mean the first day of that month.
+export interface PlannerTarget { regionId: number; unionId: string; mergeMonth?: string; mergeDate?: string }
 export interface PlannerMerge {
-  month: string; offset: number; size: number; local: string; peer: string
+  month: string; date?: string; offset: number; size: number; local: string; peer: string
+}
+export function validMergeDate(value: string) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value))
+    && new Date(value).toISOString().slice(0,10) === value
+}
+export function plannerMergeFields(date: string) {
+  return { mergeMonth: date.slice(0,7), ...(!date.endsWith('-01') ? {mergeDate:date} : {}) }
+}
+/** Index in the sequence of rating events, not elapsed calendar months. */
+export function mergeSettlementOffset(day: string, month: string, date?: string) {
+  if (!date) return mergeMonthOffset(day, month)
+  if (!validMergeDate(date) || date <= day || month !== date.slice(0,7)) return 0
+  const months = mergeMonthOffset(day, month)
+  if (month !== day.slice(0,7) && !months) return 0
+  return months + Number(!date.endsWith('-01'))
 }
 export interface PlannerSupremeEstimate {
   observed: number; low: number; middle: number; high: number

@@ -44,8 +44,16 @@ function groupEvents(events: PlannerTimeline['events']) {
   return groups
 }
 
-function PlanStep({ step, previous, names, showDetails, intermediateTotal, nextHolds }: {
+function ratingStepLabel(period: number, merge: PlannerResult['merge']) {
+  if (period === 0) return '当前'
+  if (period === merge?.offset) return '合区重评'
+  const extra = merge?.date && !merge.date.endsWith('-01') && period > merge.offset
+  return `第 ${period - Number(Boolean(extra))} 次月初`
+}
+
+function PlanStep({ step, previous, names, showDetails, intermediateTotal, nextHolds, merge }: {
   step: PlannerTimeline
+  merge?: PlannerResult['merge']
   previous: string
   names: Map<string, string>
   showDetails: boolean
@@ -54,7 +62,7 @@ function PlanStep({ step, previous, names, showDetails, intermediateTotal, nextH
 }) {
   const releases = Object.entries(step.reserveReleases ?? {})
   return <li className="ap-step">
-    <div className="ap-step-date">{step.month === 0 ? '当前' : `第 ${step.month} 次月初`}<time>{step.date}</time></div>
+    <div className="ap-step-date">{ratingStepLabel(step.month, merge)}<time>{step.date}</time></div>
     <div className="ap-step-body">
       {!step.holds.length && !step.events.length && !releases.length && <span className="ap-note">本期无需调整</span>}
       {step.holds.length > 0 && <div className="ap-event ap-event-hold">
@@ -130,7 +138,7 @@ function Advice({ result, names, tracking, expanded }: {
         return tiers[i].label + (v < from ? '暂无' : from === v ? `第 ${v} 名` : `第 ${from}–${v} 名`)
       }).join(' · ')}</div>}
       {a.near.length > 0 && <div>首次接近分界：{a.near.map(n =>
-        `${names.get(n.id) || '未命名成员'}（第 ${n.month} 次月初，第 ${n.low === n.high ? n.low : n.low + '–' + n.high} 名）`).join('、')}</div>}
+        `${names.get(n.id) || '未命名成员'}（${ratingStepLabel(n.month,result.merge)}，第 ${n.low === n.high ? n.low : n.low + '–' + n.high} 名）`).join('、')}</div>}
       {result.month !== 0 && <div>{a.personalCount ? `个人增速样本 ${a.personalCount} 人，历史增速和模型各占一半；样本不足的沿用模型。` : '个人历史样本不足，未进行个人增速复算。'}</div>}
       {Object.entries(a.scenarios).map(([key, status]) => <div key={key}>{scenarios[key as keyof typeof scenarios]}：{status === 'passed' ? '可按原方案执行' : status === 'changed' ? '需复核' : '数据不足'}</div>)}
     </div>}
@@ -162,12 +170,12 @@ export function PlannerResultView({ result, names, tracking }: { result: Planner
   })
   return <>
     {merge && <div className="ap-merge">
-      <strong>{merge.month}-01 · {merge.size} 合区模拟</strong>
+      <strong>{merge.date ?? merge.month+'-01'} · {merge.size} 合区模拟</strong>
       <span>{merge.local} ↔ {merge.peer}</span>
       {estimate && <small><strong className="ap-supreme">预计至尊线 {formatPower(estimate.power)}</strong>
         {' · '}参考区间 {formatPower(estimate.lowerPower)}–{formatPower(estimate.upperPower)}
         {' · '}共享区域 {estimate.observed} 名至尊按 {estimate.low}–{estimate.high} 名估算，取第 {estimate.middle} 名。首次 64 合区假设，非游戏规则。</small>}
-      <small>合区月双位面排名：{merge.prefixes.map((end,i)=>{
+      <small>合区当日重评：{merge.prefixes.map((end,i)=>{
         const start=(merge.prefixes[i-1] ?? 0)+1
         return tiers[i].label + (end<start ? '暂无' : start===end ? '第'+end+'名' : '第'+start+'–'+end+'名')
       }).join(' · ')} · 其余云游</small>
@@ -193,7 +201,7 @@ export function PlannerResultView({ result, names, tracking }: { result: Planner
           {showDetails ? '收起明细' : '展开明细'}<ChevronDown size={15} aria-hidden="true" />
         </button>
       </div>
-      <ol>{timeline.map((step, i) => <PlanStep key={step.month} step={step} previous={timeline[i - 1]?.date ?? result.asOfDay}
+      <ol>{timeline.map((step, i) => <PlanStep key={step.month} step={step} merge={merge} previous={timeline[i - 1]?.date ?? result.asOfDay}
         nextHolds={result.assumptions.unusedGrowthIsAutomaticReserve ? timeline[i+1]?.holds : undefined}
         names={labels} showDetails={showDetails} intermediateTotal={step === finalStep ? undefined : headcounts[i]} />)}</ol>
       {showDetails && <p className="ap-note ap-result-meta">卡增长 {result.assumptions.holdGrowthPercentPer30Days}% / 30 天 · 共 {result.holdPersonDays} 人天 · 耗时 {result.runtimeMs} ms</p>}
@@ -210,7 +218,7 @@ export function PlannerResultView({ result, names, tracking }: { result: Planner
     </details>}
     {result.alternatives.length > 0 && <details className="ap-result-fold">
       <summary>其他方案<span>{result.alternatives.length} 个</span><ChevronDown size={16} /></summary>
-      {result.alternatives.map((a, i) => <p key={i}>{a.choiceLabel} · {a.month === 0 ? '当前即可' : `第 ${a.month} 次月初`} · 卡增长 {a.holderCount} 人</p>)}
+      {result.alternatives.map((a, i) => <p key={i}>{a.choiceLabel} · {a.month === 0 ? '当前即可' : a.timeline.at(-1)?.date ?? ratingStepLabel(a.month,merge)} · 卡增长 {a.holderCount} 人</p>)}
     </details>}
   </>
 }

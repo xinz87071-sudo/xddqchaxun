@@ -119,17 +119,32 @@ it('shows a future roster retry and lets the user recover without starting a pla
   expect(container.textContent).not.toContain('预检超时')
   expect(h.start).not.toHaveBeenCalled()
 })
-it('previews a real-size shared sample, keeps eligible recruits on a month change and isolates the simulation', async () => {
+it('does not trap the user in empty manual quotas when a roster is pending', async () => {
+  h.members.mockResolvedValueOnce({readiness:{...ready(),status:'blocked',dataState:'blocked',issues:[
+    {code:'pool_incomplete',message:'已知妖盟目录或成员列表尚不完整'},
+    {code:'stale_snapshot',message:'所选范围缺少当天完整快照'},
+    {code:'roster_mismatch',message:'成员、战力或实测来源存在缺失或冲突'},
+  ]},members:[],currentQuota:null})
+  await act(async () => root.render(<AlliancePlannerPage />))
+  expect(container.textContent).not.toMatch(/已知妖盟目录|所选范围缺少|实测来源存在|少涨战力的 90%|按账号和妖盟保留/)
+  expect(container.querySelector<HTMLInputElement>('.ap-check input')?.checked).toBe(false)
+  expect(button('重新预检').disabled).toBe(false)
+  expect(button('开始规划').disabled).toBe(true)
+  await click('重新预检')
+  await chooseGuilds('test-b')
+  expect(container.querySelector('.pc-member-card')).not.toBeNull()
+})
+it('previews a real-size shared sample, keeps eligible recruits on a date change and isolates the simulation', async () => {
   const estimate = {observed:120,low:56,middle:58,high:60,lowerPower:'1000',power:'1200',upperPower:'1500'}
   const pair = {size:64, local:'位面甲',peer:'位面乙'}
   h.members.mockImplementation(async t => t.mergeMonth ? {
-    ...response(), readiness:{ ...ready(), target:t, merge:{...pair,month:t.mergeMonth,offset:t.mergeMonth==='2026-12'?1:2},estimate },
+    ...response(), readiness:{ ...ready(), target:t, dataDay:'2026-11-03', merge:{...pair,month:t.mergeMonth,date:t.mergeDate,offset:t.mergeDate?3:1},estimate },
     members:[response().members[0],{...response().members[1], peer:true}],
   } : response())
-  const future = {...target,mergeMonth:'2027-01'}
+  const future = {...target,mergeMonth:'2027-01',mergeDate:'2027-01-16'}
   h.start.mockResolvedValue({id:'simulation',status:'succeeded',target:future,
     result:{...result,target:future,targetMode:'named',hypotheticalTargets:false,
-      merge:{...pair,month:future.mergeMonth,offset:2,estimate,prefixes:[0,1,1,2]}}})
+      merge:{...pair,month:future.mergeMonth,date:future.mergeDate,offset:3,estimate,prefixes:[0,1,1,2]}}})
   await act(async () => root.render(<AlliancePlannerPage />))
   await click('未来合区')
   expect(h.members.mock.calls.at(-1)?.[0]).toEqual({...target,mergeMonth:'2026-12'})
@@ -139,15 +154,22 @@ it('previews a real-size shared sample, keeps eligible recruits on a month chang
   expect(container.querySelector('.pc-member-card')?.textContent).toContain('对面')
   await press('.pc-member-card')
   await click('完成')
-  const month = container.querySelector<HTMLSelectElement>('[aria-label="合区月份"]')!
-  expect(month.value).toBe('2026-12')
-  await act(async () => { month.value='2027-01'; month.dispatchEvent(new Event('change',{bubbles:true})) })
+  expect(container.querySelector('[aria-label="合区日期"]')?.textContent).toContain('2026-12-01')
+  await press('[aria-label="合区日期"]')
+  await press('[aria-label="上一个月"]')
+  expect(container.querySelector<HTMLButtonElement>('[aria-label="2026-11-04"]')?.disabled).toBe(true)
+  expect(container.querySelector<HTMLButtonElement>('[aria-label="2026-11-05"]')?.disabled).toBe(false)
+  await press('[aria-label="下一个月"]')
+  await press('[aria-label="下一个月"]')
+  await press('[aria-label="2027-01-16"]')
+  expect(container.querySelector('[aria-label="合区日期月历"]')).toBeNull()
   expect(h.saved.mock.calls.at(-1)?.[0]).toEqual(future)
   expect(h.members.mock.calls.at(-1)?.[0]).toEqual(future)
   await click('开始规划')
   expect(h.start.mock.calls[0][0]).toMatchObject({mode:'named',namedIds:[candidateId]})
   expect(h.start.mock.calls[0][1]).toEqual(future)
   expect(container.querySelector('.ap-result')?.textContent).toContain('取第 58 名')
+  expect(container.querySelector('.ap-result')?.textContent).toContain('2027-01-16')
   await click('当前跨服')
   expect(h.members.mock.calls.at(-1)?.[0]).toEqual(target)
   expect(container.querySelector('.ap-result')).toBeNull()
@@ -277,6 +299,13 @@ it('does not suggest a removed export action when saving fails', async () => {
   expect(container.querySelector('.ap-result [role=alert]')?.textContent).toContain('未能保存')
   expect(container.textContent).not.toContain('导出 JSON')
 })
+it('labels the inserted rating event without counting it as another month start', async () => {
+  const view = await showPlan({...result,month:3,merge:{month:'2026-12',date:'2026-12-16',offset:2,
+    size:32,local:'A',peer:'B',prefixes:[2,5,10,15]},
+    timeline:['2026-11-04','2026-12-01','2026-12-16','2027-01-01'].map((date,month)=>({...result.timeline[0],month,date}))})
+  expect([...view.querySelectorAll('.ap-step-date')].map(cell=>cell.textContent))
+    .toEqual(['当前2026-11-04','第 1 次月初2026-12-01','合区重评2026-12-16','第 2 次月初2027-01-01'])
+})
 it('shows a continued hold after admission, then releases once and counts only final power', async () => {
   const step = result.timeline[0]
   const view = await showPlan({...result, month:2, holderCount:1,
@@ -292,7 +321,7 @@ it('shows a continued hold after admission, then releases once and counts only f
   expect(steps[2].textContent).toContain('1.5亿')
   expect(view.querySelector('.ap-total-power')?.textContent).toContain('11.5亿')
   expect(view.querySelector('.ap-total-power')?.textContent).toContain('含释放')
-  expect(container.textContent).toContain('90%')
+  expect(container.textContent).not.toContain('少涨战力的 90% 计入储备')
   expect(container.textContent).not.toContain('少涨的战力不计入储备')
 })
 it('keeps an old stored plan at its original power without simulating a release', async () => {

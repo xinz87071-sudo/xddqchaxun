@@ -1,7 +1,7 @@
 import type { PlannerAdvice, PlannerResult, PlannerTimeline } from '../shared/alliancePlanner.ts'
 import { PlannerProcessError,runPlannerJsonProcess } from './plannerJsonProcess.ts'
 import { parseSupremeEstimate } from './alliancePlannerDataRunner.ts'
-import { mergeMonthOffset } from '../shared/alliancePlanner.ts'
+import { mergeSettlementOffset } from '../shared/alliancePlanner.ts'
 
 function invalid(): never { throw new PlannerProcessError('planner_invalid_result') }
 function object(value: unknown): Record<string,unknown> {
@@ -25,7 +25,9 @@ export function parsePlannerResult(raw:unknown,input:unknown):PlannerResult {
   const peers = new Set(members.filter(m=>object(m).peer === true).map(m=>String(object(m).id)))
   if (simulation && (!peers.size || request.mode !== 'named' || !text(simulation.month,7)
     || !text(simulation.local,240) || !text(simulation.peer,240) || ![8,16,32,64].includes(Number(simulation.size))
-    || !simulation.offset || simulation.offset !== mergeMonthOffset(String(snapshot.asOfDay),String(simulation.month)))) return invalid()
+    || (simulation.date !== undefined && !text(simulation.date,10))
+    || !simulation.offset || simulation.offset !== mergeSettlementOffset(String(snapshot.asOfDay),String(simulation.month),simulation.date as string | undefined))) return invalid()
+  const extraSettlement = simulation?.date && !String(simulation.date).endsWith('-01') ? Number(simulation.offset) : 0
   const ids=new Set(members.map(m=>String(object(m).id)))
   const counts=request.counts as number[]
   for (let tier=0;tier<5;tier++) for (let n=0;n<(counts?.[tier]??0);n++) ids.add(`@plan_target_${tier}_${n}`)
@@ -38,6 +40,13 @@ export function parsePlannerResult(raw:unknown,input:unknown):PlannerResult {
     const unreleased = new Set<string>()
     return raw.map((value,index)=>{
       const at=object(value), powers=object(at.powers)
+      if (simulation) {
+        const [year,month] = String(snapshot.asOfDay).split('-').map(Number)
+        const calendarOffset = index - Number(extraSettlement > 0 && index > extraSettlement)
+        const expected = !index ? snapshot.asOfDay : index === extraSettlement ? simulation.date
+          : new Date(Date.UTC(year, month - 1 + calendarOffset, 1)).toISOString().slice(0,10)
+        if (at.date !== expected) return invalid()
+      }
       if (at.month !== index || !text(at.date,10) || !/^\d{4}-\d{2}-\d{2}$/.test(String(at.date))
           || !idList(at.holds) || Object.keys(powers).length>400
           || !Object.entries(powers).every(([id,p])=>validId(id)&&power(p)) || !Array.isArray(at.events) || at.events.length>2000) return invalid()
@@ -101,12 +110,13 @@ export function parsePlannerResult(raw:unknown,input:unknown):PlannerResult {
   if (simulation && r.complete) {
     const report = object(r.merge)
     const baseline = object(bundle.rating).prefixes
-    if (['month','offset','size','local','peer'].some(k=>report[k]!==simulation[k])
+    if (['month','date','offset','size','local','peer'].some(k=>report[k]!==simulation[k])
       || !Array.isArray(baseline) || baseline.length!==4
       || !Array.isArray(report.prefixes) || report.prefixes.length!==4
       || !report.prefixes.every((n,i,a)=>whole(n,members.length) && (!i || n>=a[i-1])
         && (simulation.size===64 ? (!i || n===Math.max(a[0],baseline[i])) : n===baseline[i]))) return invalid()
     merge = {month:String(simulation.month),offset:Number(simulation.offset),size:Number(simulation.size),
+      ...(simulation.date ? {date:String(simulation.date)} : {}),
       local:String(simulation.local),peer:String(simulation.peer),prefixes:[...report.prefixes]}
     if (merge.size===64) {
       merge.estimate = parseSupremeEstimate(report.estimate)
@@ -159,7 +169,8 @@ export function parsePlannerResult(raw:unknown,input:unknown):PlannerResult {
   }
   return { status:r.status as PlannerResult['status'],complete:Boolean(r.complete),month:r.month as number|null,
     ...(merge ? {merge} : {}),
-    target:{regionId:Number(target.regionId),unionId:String(target.unionId),...(merge ? {mergeMonth:merge.month} : {})},targetMode:r.targetMode as PlannerResult['targetMode'],hypotheticalTargets:Boolean(r.hypotheticalTargets),quotaSource:r.quotaSource as PlannerResult['quotaSource'],
+    target:{regionId:Number(target.regionId),unionId:String(target.unionId),...(simulation ? {mergeMonth:String(simulation.month)} : {}),
+      ...(simulation?.date ? {mergeDate:String(simulation.date)} : {})},targetMode:r.targetMode as PlannerResult['targetMode'],hypotheticalTargets:Boolean(r.hypotheticalTargets),quotaSource:r.quotaSource as PlannerResult['quotaSource'],
     timeline:steps,finalRoster,verification:r.complete?checked(r.verification):null, ...(advice ? {advice} : {}),
     holderCount:Number(r.holderCount),holdPersonDays:Number(r.holdPersonDays),runtimeMs:Number(r.runtimeMs),checked:Number(r.checked),
     alternatives:r.alternatives.map(value=>{const a=object(value);if(!whole(a.month,36)||!whole(a.holderCount)||!text(a.choiceLabel,100))return invalid()

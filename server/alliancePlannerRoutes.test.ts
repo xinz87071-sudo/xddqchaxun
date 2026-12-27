@@ -88,6 +88,17 @@ it('forwards one explicit merge month, never a client-supplied peer, threshold o
   }
   expect(f.inspect).toHaveBeenCalledTimes(1)
 })
+it('accepts exact merge dates, normalizes month starts and rejects ambiguous or invalid dates', async () => {
+  const f = fixture()
+  const url = base + '?regionId=101&unionId=test-a&mergeDate='
+  await f.request('GET',admin,url+'2027-01-16')
+  expect(f.inspect.mock.calls[0][0]).toEqual({regionId:101,unionId:'test-a',mergeMonth:'2027-01',mergeDate:'2027-01-16'})
+  await f.request('GET',admin,url+'2027-01-01')
+  expect(f.inspect.mock.calls[1][0]).toEqual({regionId:101,unionId:'test-a',mergeMonth:'2027-01'})
+  for (const value of ['2027-02-29','2027-01-00','2027-01-16&mergeMonth=2027-01','2027-01-16&mergeDate=2027-01-17']) {
+    expect((await f.request('GET',admin,url+value)).status).toBe(400)
+  }
+})
 it('keeps mini tokens outside this website-only endpoint', () => {
   expect(isMiniAllowedLocalDataPath(base, 'GET')).toBe(false)
 })
