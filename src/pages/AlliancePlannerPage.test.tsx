@@ -101,6 +101,24 @@ it('uses explicit URL scope, shows a measured cap overrun and identifies the fir
   expect(container.textContent).toContain('合成成员（第 1 次月初，第 14 名）')
   expect(container.textContent).toContain('未纳入停用妖盟 1 个')
 })
+it('shows a future roster retry and lets the user recover without starting a plan', async () => {
+  await act(async () => root.render(<AlliancePlannerPage />))
+  let rejectRetry!: (error: Error) => void
+  h.members.mockImplementationOnce((_target, _quota, _signal, onRetry) => {
+    onRetry()
+    return new Promise((_,reject) => { rejectRetry = reject })
+  })
+  await click('未来合区')
+  expect(container.textContent).toContain('首次预检超时，正在重新读取两个位面的成员')
+  expect(button('重新预检').disabled).toBe(true)
+  await act(async () => rejectRetry(new Error('成员预检超时，请点击「重新预检」。')))
+  expect(container.textContent).toContain('预检未完成，尚未开始规划。')
+  expect(button('重新预检').disabled).toBe(false)
+  expect(button('开始规划').disabled).toBe(true)
+  await click('重新预检')
+  expect(container.textContent).not.toContain('预检超时')
+  expect(h.start).not.toHaveBeenCalled()
+})
 it('previews a real-size shared sample, keeps eligible recruits on a month change and isolates the simulation', async () => {
   const estimate = {observed:120,low:56,middle:58,high:60,lowerPower:'1000',power:'1200',upperPower:'1500'}
   const pair = {size:64, local:'位面甲',peer:'位面乙'}

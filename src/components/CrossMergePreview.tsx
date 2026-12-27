@@ -57,7 +57,6 @@ export function CrossMergePreview({ pair, close }: {pair:MergePreview; close:()=
           {i===1 && <Link2 size={15} aria-hidden="true"/>}<i data-side={i}>{i ? 'B':'A'}</i>{r.label}
         </span>)}
       </div>
-      <p>按两个位面当前战力合榜 · 共 {board.length} 个妖盟 · 仅为预测</p>
       <ol>{board.map(({guild,side}, i) => <li key={guild.unionId}>
         <Link to={ownedAlliancePath(guild)} onClick={close}>
           <span className={i<3?'merge-top':''}>{i+1}</span>

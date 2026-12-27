@@ -117,6 +117,9 @@ def open_readonly(db_path: Path) -> sqlite3.Connection:
     try:
         conn.row_factory = sqlite3.Row
         conn.execute('PRAGMA query_only=ON')
+        # Connection-local page cache, not a persisted DB setting. Keep the
+        # shared segment's index pages across the bounded membership batches.
+        conn.execute('PRAGMA cache_size=-32768')
         conn.execute('BEGIN')
         return conn
     except BaseException:
@@ -255,8 +258,17 @@ def derived_keys(conn, table, day_column, day, player_ids):
     # keys from the audit index itself, never assume every run has metadata.
     # Older/nullable schemas must still match records with no migration id.
     migration = columns.get('migration_id')
-    by_run = (f' AND migration_id IN (SELECT DISTINCT migration_id FROM {table})'
-              if migration and migration[3] and migration[5] == 1 else '')
+    by_run = ''
+    if migration and migration[3] and migration[5] == 1:
+        # Seek to the next distinct run on the composite primary key rather
+        # than scanning every historical player for every 800-member batch.
+        by_run = f''' AND migration_id IN (
+            WITH RECURSIVE runs(id) AS (
+              SELECT min(migration_id) FROM {table}
+              UNION ALL
+              SELECT (SELECT min(migration_id) FROM {table} WHERE migration_id > runs.id)
+              FROM runs WHERE id IS NOT NULL
+            ) SELECT id FROM runs WHERE id IS NOT NULL)'''
     matches = set()
     for i in range(0, len(player_ids), 800):
         batch = player_ids[i:i+800]
@@ -332,16 +344,22 @@ def shared_supreme_estimate(powers, observed):
 def shared_reference(conn, scope, proofs):
     # Extra guilds provide anonymous statistics only; they are not recruits.
     day, month = scope['asOfDay'], scope['ratingMonth']
-    rows = {}
-    for union, bid, eid in scope['referenceGuilds']:
-        rates = query_monthly_rated_members(conn, month, union_id=union)
-        for record in conn.execute("""SELECT region_id,player_id FROM member_monthly_ratings
-                WHERE rating_month=? AND union_id=? AND (source IS NULL OR source NOT IN ('full-member','game'))""",
-                                   (month, union)):
-            rates.pop((record[0], union, str(record[1])), None)
-        for key, rate in rates.items():
-            if rate in (3, 4):
-                rows[key] = (rate, bid, eid)
+    bounds = {union: (bid, eid) for union, bid, eid in scope['referenceGuilds']}
+    # Only a point in this proof set can survive the exact daily match below.
+    wanted = {(region, union, player) for player, at, _, region, union, server in proofs
+              if union in bounds and at.startswith(day) and integer(server, 1)
+              and bounds[union][0] <= server <= bounds[union][1]}
+    rates = query_monthly_rated_members(conn, month, required_keys=wanted)
+    rows = {key: (rate, *bounds[key[1]]) for key, rate in rates.items() if rate in (3, 4)}
+    # Match the roster gate: manual monthly rows are never rescued by observations.
+    guilds = sorted({key[1] for key in rows})
+    for i in range(0, len(guilds), 400):
+        batch = guilds[i:i+400]
+        marks = ','.join('?' for _ in batch)
+        for record in conn.execute(f"""SELECT region_id,union_id,player_id FROM member_monthly_ratings
+                WHERE rating_month=? AND union_id IN ({marks}) AND (source IS NULL OR source NOT IN ('full-member','game'))""",
+                                   [month, *batch]):
+            rows.pop((record[0], str(record[1]), str(record[2])), None)
     players = sorted({key[2] for key in rows})
     excluded = derived_keys(conn, 'member_daily_backfill_provenance', 'recorded_day', day, players)
     excluded |= derived_keys(conn, 'member_daily_projection_audit', 'target_day', day, players)
@@ -567,6 +585,12 @@ def main(argv: list[str] | None = None) -> int:
                               include_snapshot=args.operation == 'scope-snapshot'))
         emit('result', result)
         return 0
+    except sqlite3.OperationalError as exc:
+        # The read-only connection's progress handler interrupts long queries
+        # before the outer process deadline. Report both as the same timeout.
+        timed_out = getattr(exc, 'sqlite_errorcode', None) == sqlite3.SQLITE_INTERRUPT
+        emit('error', 'planner_timeout' if timed_out else 'planner_unavailable')
+        return 1
     except Exception:
         emit('error', 'planner_unavailable')
         return 1

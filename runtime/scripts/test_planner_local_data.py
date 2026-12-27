@@ -1,4 +1,5 @@
 import unittest
+from io import StringIO
 import sqlite3
 import hashlib
 import gzip
@@ -7,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from planner_test_support import planner_fixture, seed_current_scope
 from planner_local_data import open_readonly, audit_scope, summary_inventory, classify_point, eligible_growth_intervals, observation_proofs
 from history_db import query_monthly_rated_members
@@ -24,6 +25,27 @@ class PlannerFixtureTests(unittest.TestCase):
 
 
 class PlannerReadonlyTests(unittest.TestCase):
+    def test_only_interrupted_sqlite_reads_are_timeouts(self):
+        from planner_local_data import main
+        for code, expected in [(sqlite3.SQLITE_INTERRUPT, 'planner_timeout'),
+                               (sqlite3.SQLITE_BUSY, 'planner_unavailable')]:
+            error = sqlite3.OperationalError('private database detail')
+            error.sqlite_errorcode = code
+            with self.subTest(code=code), patch('planner_local_data.summary_inventory', side_effect=error), \
+                    redirect_stdout(StringIO()) as output:
+                self.assertEqual(main(['summary', '--db', 'synthetic']), 1)
+                self.assertEqual(json.loads(output.getvalue()), {'type': 'error', 'code': expected})
+
+    def test_scoped_ratings_span_batches_without_returning_unrequested_members(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            wanted = {(101, f'test-az-{i}', 'missing') for i in range(399)}
+            a, b = (101, 'test-a', 'synthetic-1'), (101, 'test-b', 'synthetic-3')
+            with closing(open_readonly(f.db_path)) as c:
+                self.assertEqual(query_monthly_rated_members(c, '2026-11', required_keys=set()), {})
+                self.assertEqual(query_monthly_rated_members(c, '2026-11', required_keys=wanted | {a, b}),
+                                 {a: 4, b: 2})
+
     def test_shared_64_anchor_uses_actual_population_and_integer_order_statistics(self):
         from planner_local_data import shared_supreme_estimate
         self.assertIsNone(shared_supreme_estimate([100], 1))
@@ -47,6 +69,41 @@ class PlannerReadonlyTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(f.db_path.read_bytes()).hexdigest(), before)
             f.scope['referenceGuilds'] = [['test-b',310001,310032]]
             self.assertIn('rating_model_unavailable',{i['code'] for i in self.audit(f)['issues']})
+
+    def test_shared_ratings_batch_only_rescues_unresolved_guilds_and_preserves_cutoffs(self):
+        from planner_local_data import shared_reference
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            f.scope['referenceGuilds'] = [['test-a',310001,310032],['test-b',310001,310032]]
+            self.change(f, "UPDATE member_monthly_ratings SET rate=4")
+            proofs, _ = observation_proofs(f.evidence_root, f.scope['asOfDay'])
+            def run():
+                statements = []
+                with closing(open_readonly(f.db_path)) as c:
+                    c.set_trace_callback(statements.append)
+                    estimate = shared_reference(c, f.scope, proofs)
+                return estimate, [s for s in statements if 'from member_rating_observations' in s.lower()]
+            estimate, reads = run()
+            self.assertEqual(estimate['observed'], 3)
+            self.assertEqual(reads, [])
+            self.change(f, "DELETE FROM member_monthly_ratings WHERE union_id='test-b'")
+            self.change(f, """INSERT INTO member_rating_observations VALUES
+                ('early',1,101,'test-b','synthetic-3',3,'2026-11-02 00:00:00'),
+                ('later',2,101,'test-b','synthetic-3',4,'2026-11-03 00:00:00')""")
+            estimate, reads = run()
+            self.assertEqual(estimate['observed'], 2)
+            self.assertEqual(len(reads), 1)
+            self.assertNotIn('test-a', reads[0])
+            self.change(f, "INSERT INTO rating_merge_server_invalidations VALUES(310001,'2026-11-02 10:00:00','merge')")
+            self.assertIsNone(run()[0])
+            self.change(f, "UPDATE member_monthly_ratings SET first_success_at='2026-11-03 01:00:00'")
+            self.assertEqual(run()[0]['observed'], 3)
+            self.change(f, "UPDATE member_monthly_ratings SET source='manual' WHERE player_id='synthetic-1'")
+            self.change(f, """INSERT INTO member_rating_observations VALUES
+                ('manual',1,101,'test-a','synthetic-1',4,'2026-11-03 02:00:00')""")
+            self.assertEqual(run()[0]['observed'], 2)
+            proofs = {proof for proof in proofs if proof[4] != 'test-b'}
+            self.assertIsNone(run()[0])
 
     def audit(self, fixture):
         return audit_scope(fixture.db_path, fixture.scope, fixture.evidence_root)

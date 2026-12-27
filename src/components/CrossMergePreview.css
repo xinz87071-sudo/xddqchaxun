@@ -9,10 +9,9 @@
 .merge-board header { justify-content: space-between; }
 .merge-board header button { background: none; border: 0; color: var(--fg-secondary); cursor: pointer; padding: 6px; }
 .merge-board h2 { font-size: 1.05rem; margin: 0; }
-.merge-sides { flex-wrap: wrap; font-size: .9rem; margin-top: .7rem; }
+.merge-sides { flex-wrap: wrap; font-size: .9rem; margin: .7rem 0 .85rem; }
 .merge-board i { display: inline-grid; place-items: center; width: 1.45rem; height: 1.45rem; border-radius: 6px; font-style: normal; font-size: .8rem; color: var(--primary); background: color-mix(in srgb, currentColor 10%, transparent); }
 .merge-board i[data-side="1"] { color: var(--success); }
-.merge-board p { color: var(--fg-secondary); font-size: .79rem; margin: .65rem 0 1rem; }
 .merge-board ol { overflow: auto; overscroll-behavior: contain; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--border); }
 .merge-board a { padding: .85rem .2rem; display: grid; grid-template-columns: 2rem 1.45rem minmax(0,1fr) auto minmax(7rem,auto); align-items: center; gap: .65rem; color: inherit; font-size: .92rem; }
 .merge-board li+li { border-top: 1px solid var(--border); }

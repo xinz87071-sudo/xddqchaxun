@@ -42,7 +42,8 @@ it('opens both sides from a single filtered card, sorts exactly, deduplicates an
   try {
     await act(async () => root.render(<Filtered />))
     await act(async () => host.querySelector<HTMLButtonElement>('.distribution-pair button')!.click())
-    expect(host.querySelector('dialog[open]')?.textContent).toContain('共 2 个妖盟')
+    expect(host.querySelector('dialog[open]')?.textContent).not.toMatch(/按两个位面当前战力合榜|共 2 个妖盟|仅为预测/)
+    expect(host.querySelectorAll('dialog[open] li')).toHaveLength(2)
     expect([...host.querySelectorAll('dialog li strong')].map(el=>el.textContent)).toEqual(['西','东'])
     expect([...host.querySelectorAll('dialog li a')].map(el=>el.getAttribute('href'))).toEqual(['/guild/cross/102/2','/guild/cross/101/1'])
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="关闭合区预览"]')!.click())

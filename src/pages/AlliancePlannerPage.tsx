@@ -81,16 +81,17 @@ function PlannerWorkspace() {
   const autoPicked = useRef('')
   const restoring = useRef<AbortController | null>(null)
   const [loading, setLoading] = useState(false), [acting, setActing] = useState(false), [error, setError] = useState('')
+  const [retryingRoster, setRetryingRoster] = useState(false)
   const action = useRef<AbortController | null>(null), initial = useRef<AbortController | null>(null)
   const busy = acting || job?.status === 'running'
   const load = useCallback(async (quota?: number[]) => {
     initial.current?.abort()
-    setError(''); setReadiness(null); setMembers([])
+    setError(''); setReadiness(null); setMembers([]); setRetryingRoster(false)
     if (!target) { setLoading(false); return }
     const c = new AbortController(); initial.current = c
     setLoading(true)
     try {
-      const data = await readPlannerMembers(target, quota, c.signal)
+      const data = await readPlannerMembers(target, quota, c.signal, () => setRetryingRoster(true))
       if (c.signal.aborted) return
       setAsOfDay(data.readiness.asOfDay)
       setReadiness(data.readiness); setMembers(data.members); setQuotaDirty(false)
@@ -301,7 +302,8 @@ function PlannerWorkspace() {
         <fieldset disabled={busy}>
           <legend>{mode === 'counts' ? '目标人数' : future ? '双位面招募 · 可多选妖盟' : '同跨服招募 · 可多选妖盟'}</legend>
           {mode === 'counts' ? <div className="ap-grades">{grades.map((g,i) => <label key={g} htmlFor={`ap-count-${i}`}>{g}<input id={`ap-count-${i}`} type="number" min="0" max="200" value={counts[i]} onChange={e => setCounts(x => x.map((v,j) => j === i ? e.target.value : v))} /></label>)}</div>
-            : loading ? <p className="ap-note">{future ? '正在读取两个位面的妖盟及评级…' : '正在读取同跨服妖盟…'}</p>
+              : loading ? <p className="ap-note" role="status">{retryingRoster ? '首次预检超时，正在重新读取两个位面的成员…'
+                : future ? '正在读取两个位面的妖盟及评级…' : '正在读取同跨服妖盟…'}</p>
               : <PlannerRecruitPicker key={identityKey} members={members} selectedIds={named} onChange={setNamed} disabled={busy} />}
           {mode === 'counts' && <p className="ap-note">按同评级平均战力模拟招募，不对应实际成员。</p>}
         </fieldset>
@@ -348,7 +350,7 @@ function PlannerWorkspace() {
       </div>
       {ownMembers.length > 0 && validCapacity && validRecruits && <p className="ap-note">本盟 {ownMembers.length} 人 · 招募 {recruitCount} 人 · 需腾位 {toFree} 人 · 当前未保护云游 {available} 人</p>}
       <div className="ap-actions">
-        {startReason && <p className="ap-note ap-start-reason" role="status" id="ap-start-reason">{startReason}</p>}
+        {startReason && <p className="ap-note ap-start-reason" role="status" id="ap-start-reason">{error && !readiness ? '预检未完成，尚未开始规划。' : startReason}</p>}
         <button className="btn btn-ghost" disabled={busy || !canLoad || loading || (manualQuota && !validQuota)} onClick={() => void load(manualQuota ? quotas.map(Number) : undefined)}>重新预检</button>
         <button className="btn btn-primary" disabled={Boolean(startReason)} aria-describedby={startReason ? 'ap-start-reason' : undefined} onClick={() => void run()}>开始规划</button>
       </div>

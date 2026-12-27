@@ -1574,6 +1574,7 @@ def query_monthly_rated_members(
     rating_month: str,
     *,
     union_id: str | None = None,
+    required_keys: set[tuple[int, str, str]] | None = None,
 ) -> dict[tuple[int, str, str], int]:
     """Read valid ratings for one month, preferring snapshots and rescuing from observations.
 
@@ -1583,10 +1584,26 @@ def query_monthly_rated_members(
     or later collections and do not identify a trustworthy monthly result.
     """
     month = _valid_rating_month(rating_month)
-    # Optional indexed lookup for consumers that only need one guild. Both
-    # paths still apply the same merge cutoffs and snapshot precedence.
+    # The planner only needs identities with a verified day point. Query their
+    # guilds in bounded batches; rescue observations only for missing keys.
+    if required_keys is not None:
+        if union_id is not None:
+            raise ValueError('choose one rating scope')
+        if not required_keys:
+            return {}
+        guilds = sorted({key[1] for key in required_keys})
+        if len(guilds) > 400:
+            batches: dict[str, int] = {uid: i // 400 for i, uid in enumerate(guilds)}
+            grouped = [set() for _ in range((len(guilds) + 399) // 400)]
+            for key in required_keys:
+                grouped[batches[key[1]]].add(key)
+            return {key: rate for group in grouped
+                    for key, rate in query_monthly_rated_members(conn, month, required_keys=group).items()}
     guild_filter = 'and union_id = ?' if union_id is not None else ''
     guild_args = (union_id,) if union_id is not None else ()
+    if required_keys is not None:
+        guild_args = tuple(guilds)
+        guild_filter = 'and union_id in (' + ','.join('?' for _ in guild_args) + ')'
     tables = {
         to_text(row[0])
         for row in conn.execute(
@@ -1618,6 +1635,13 @@ def query_monthly_rated_members(
             key = (int(row[0]), to_text(row[1]), to_text(row[2]))
             result[key] = int(row[3])
 
+    if required_keys is not None:
+        result = {key: value for key, value in result.items() if key in required_keys}
+        missing = required_keys.difference(result)
+        if not missing:
+            return result
+        guild_args = tuple(sorted({key[1] for key in missing}))
+        guild_filter = 'and union_id in (' + ','.join('?' for _ in guild_args) + ')'
     if 'member_rating_observations' in tables:
         start = f'{month}-01'
         year, month_number = (int(part) for part in month.split('-'))
@@ -1645,7 +1669,8 @@ def query_monthly_rated_members(
             key = (int(row[0]), to_text(row[1]), to_text(row[2]))
             # A monthly snapshot is the first successful value. Observations
             # rescue missing snapshots only and never overwrite that value.
-            result.setdefault(key, int(row[3]))
+            if required_keys is None or key in required_keys:
+                result.setdefault(key, int(row[3]))
     return result
 
 

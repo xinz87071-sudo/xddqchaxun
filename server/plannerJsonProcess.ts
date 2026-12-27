@@ -65,6 +65,7 @@ export async function runPlannerJsonProcess(command: string, args: string[], inp
     if (exitCode !== 0) {
       if (result && typeof result === 'object' && 'type' in result && result.type === 'error' && 'code' in result) {
         if (exitCode === 2 && result.code === 'planner_invalid_input') throw new PlannerProcessError('planner_invalid_input')
+        if (exitCode === 1 && result.code === 'planner_timeout') throw new PlannerProcessError('planner_timeout')
         if (exitCode === 1 && result.code === 'planner_unavailable') throw new PlannerProcessError('planner_unavailable')
       }
       throw new PlannerProcessError('planner_process_failed')

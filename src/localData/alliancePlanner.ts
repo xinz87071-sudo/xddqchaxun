@@ -23,11 +23,27 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
     signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(35000)]) : AbortSignal.timeout(35000),
     headers: { Accept: 'application/json', ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...init.headers } })
   const data = await res.json() as { error?: string }
-  if (!res.ok) throw Error(messages[data.error ?? ''] ?? '请求失败，请稍后重试')
+  if (!res.ok) {
+    const error = Error(messages[data.error ?? ''] ?? '请求失败，请稍后重试')
+    if (res.status === 408 && data.error === 'planner_timeout') error.name = 'TimeoutError'
+    throw error
+  }
   return data as T
 }
-export const readPlannerMembers = (target?: PlannerTarget, quota?: number[], signal?: AbortSignal) =>
-  request<PlannerMembersResponse>(root + '/members' + query(target, quota), { signal })
+export async function readPlannerMembers(target?: PlannerTarget, quota?: number[], signal?: AbortSignal, onRetry?: () => void) {
+  const url = root + '/members' + query(target, quota)
+  for (let attempt = 0; ; attempt++) {
+    try {
+      signal?.throwIfAborted()
+      return await request<PlannerMembersResponse>(url, { signal })
+    } catch (error) {
+      if (signal?.aborted || !(error instanceof Error) || error.name !== 'TimeoutError') throw error
+      // This is a read-only preflight, not an instruction to resubmit a plan.
+      if (!target?.mergeMonth || attempt > 0) throw Error('成员预检超时，请点击「重新预检」。')
+      onRetry?.()
+    }
+  }
+}
 export const readSavedPlannerJob = (target?: PlannerTarget, signal?: AbortSignal) =>
   request<{job: PlannerJob | null}>(root + '/saved' + query(target), { signal }).then(data => data.job)
 export const startPlannerJob = (input: Omit<PlannerRequest, 'budgetMs'>, target?: PlannerTarget, signal?: AbortSignal) =>

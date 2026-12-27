@@ -54,6 +54,36 @@ it('sends the selected month through preflight, restore, start, poll and cancel'
     Array(5).fill('regionId=101&unionId=test-a&mergeMonth=2027-02'))
 })
 
+it('retries a timed-out future roster once, retaining month and quota, never a planning POST', async () => {
+  const timeout = () => Response.json({error:'planner_timeout'}, {status:408})
+  const fetcher = vi.fn().mockResolvedValueOnce(timeout()).mockResolvedValueOnce(Response.json({members:[]}))
+    .mockImplementation(async () => timeout())
+  vi.stubGlobal('fetch',fetcher)
+  const target = {regionId:407,unionId:'test',mergeMonth:'2027-01'}
+  const retry = vi.fn()
+  await expect(readPlannerMembers(target,[1,2,3,4],undefined,retry)).resolves.toEqual({members:[]})
+  expect(retry).toHaveBeenCalledTimes(1)
+  expect(fetcher.mock.calls[0][0]).toEqual(fetcher.mock.calls[1][0])
+  await expect(readPlannerMembers(target)).rejects.toThrow('成员预检超时')
+  expect(fetcher).toHaveBeenCalledTimes(4)
+  await expect(readPlannerMembers()).rejects.toThrow('成员预检超时')
+  expect(fetcher).toHaveBeenCalledTimes(5)
+  await expect(startPlannerJob({mode:'named',counts:[0,0,0,0,0],namedIds:['member_'+'a'.repeat(32)],protectedIds:[],
+    snapshotVersion:'a'.repeat(64),holdGrowthPercent:1.5,capacity:65,currentQuota:null},target)).rejects.toThrow('任务超时')
+  expect(fetcher).toHaveBeenCalledTimes(6)
+})
+
+it('does not retry a cancelled or blocked roster', async () => {
+  const controller = new AbortController()
+  const fetcher = vi.fn().mockResolvedValueOnce(Response.json({error:'planner_busy'},{status:409}))
+    .mockImplementationOnce(async () => { controller.abort(); throw new DOMException('timeout','TimeoutError') })
+  vi.stubGlobal('fetch',fetcher)
+  const target = {regionId:407,unionId:'test',mergeMonth:'2027-01'}
+  await expect(readPlannerMembers(target)).rejects.toThrow('已有预检')
+  await expect(readPlannerMembers(target,undefined,controller.signal)).rejects.toMatchObject({name:'TimeoutError'})
+  expect(fetcher).toHaveBeenCalledTimes(2)
+})
+
 it('maps public errors and does not echo unknown internal error values', async () => {
   const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ error: 'planner_snapshot_changed' }, { status: 409 }))
     .mockResolvedValueOnce(Response.json({ error: 'private/server/path' }, { status: 500 }))

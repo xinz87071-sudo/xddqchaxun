@@ -16,6 +16,8 @@ it.each([
   [`console.log('not-json')`, 'planner_invalid_result'],
   [`console.log('{}');console.log('{}')`, 'planner_invalid_result'],
   [`process.stderr.write('private-path-secret');process.exit(3)`, 'planner_process_failed'],
+  [`console.log(JSON.stringify({type:'error',code:'planner_timeout'}));process.exitCode=1`, 'planner_timeout'],
+  [`console.log(JSON.stringify({type:'error',code:'planner_timeout'}));process.exitCode=2`, 'planner_process_failed'],
   [`process.stdout.write('x'.repeat(600000))`, 'planner_output_limit'],
 ])('rejects bounded invalid process output (%s)', async (script, code) => {
   await expect(run(script)).rejects.toMatchObject({ message: code, code })
