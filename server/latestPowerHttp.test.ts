@@ -119,7 +119,7 @@ it('runs the real admin HTTP → snapshot → JSON-only Python → complete fail
     for (const [method, route] of [['GET', '/readiness'], ['GET', '/members'], ['POST', '/jobs'], ['GET', '/jobs/00000000-0000-0000-0000-000000000000'], ['DELETE', '/jobs/00000000-0000-0000-0000-000000000000']]) {
       const denied = await request('/local-data/alliance-planner' + route, { method, headers: { Origin: base, 'Content-Type': 'application/json' }, ...(method === 'POST' ? { body: '{}' } : {}) })
       expect(denied.status).toBe(403)
-      expect(await denied.json()).toEqual({ error: 'membership_required' })
+      expect(await denied.json()).toEqual({ error: 'admin_required' })
     }
   } catch (error) {
     throw new Error(`${error instanceof Error ? error.message : 'fixture failure'}\nfixture stderr: ${stderr.slice(-1500)}`)

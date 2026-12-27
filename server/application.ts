@@ -9163,9 +9163,9 @@ export function createWendingtaiApplication(): WendingtaiApplication {
     allowRead: (req, res) => enforceRateLimit(req, res, REQUEST_RATE_LIMITS.alliancePlannerReadiness),
     audit: (req, user, detail) => auditRequest(req, 'alliance_planner_readiness', detail.status !== 'failed', detail, user),
     resolveTarget: async (user, url) => {
-      // Any serviced guild may be planned once its data readiness passes; the
-      // selected target is explicit from search, or defaults to the signed-in
-      // member's bound guild when the URL carries no target.
+      // Administrators may select any serviced guild once its data readiness
+      // passes; the target is explicit from search, or defaults to the bound
+      // guild when the URL carries no target.
       const requestedRegionId = String(url.searchParams.get('regionId') ?? '').trim()
       const requestedUnionId = String(url.searchParams.get('unionId') ?? '').trim()
       const hasRequestedTarget = Boolean(requestedRegionId || requestedUnionId)

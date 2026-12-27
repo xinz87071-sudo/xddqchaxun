@@ -81,7 +81,7 @@ export function Layout({ children }: { children: ReactNode }) {
               >
                 九幽
               </NavLink>
-              {premiumAllowed && <NavLink
+              {user?.role === 'admin' && <NavLink
                 to="/alliance-planner"
                 className={({ isActive }) => (isActive ? 'active' : undefined)}
                 onMouseEnter={() => preloadRoute('/alliance-planner')}
