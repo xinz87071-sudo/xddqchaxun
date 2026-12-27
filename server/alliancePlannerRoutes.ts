@@ -4,8 +4,8 @@ import type { GuildAccessUser } from './guildAccess.ts'
 import { createPlannerJobs, parsePlannerRequest } from './alliancePlannerJobs.ts'
 import { PlannerProcessError } from './plannerJsonProcess.ts'
 
-const errorStatus: Record<string, number> = { admin_required: 403, invalid_guild_target: 400, guild_target_required: 403,
-  guild_not_found: 404, own_guild_required: 403, planner_busy: 409, planner_closed: 503, planner_job_not_found: 404,
+const errorStatus: Record<string, number> = { admin_required: 403, membership_required: 403, invalid_guild_target: 400,
+  guild_target_required: 403, guild_not_found: 404, own_guild_required: 403, planner_busy: 409, planner_closed: 503, planner_job_not_found: 404,
   planner_cancelled: 409, planner_unavailable: 503, planner_invalid_input: 400, planner_input_limit: 413, planner_timeout: 408 }
 
 /** This reader owns and removes all listeners, including disconnect and timeout. */
@@ -43,7 +43,7 @@ export function createAlliancePlannerRouteHandler(options: {
     if (url.pathname !== root && !url.pathname.startsWith(root + '/')) return false
     const send = (status: number, error: string) => { options.sendJson(res, status, { error }); return true }
     if (!user) return send(401, 'authentication_required')
-    if (user.role !== 'admin') return send(403, 'admin_required')
+    if (user.role !== 'admin' && user.role !== 'member') return send(403, 'membership_required')
     const readiness = url.pathname === root + '/readiness'
     const members = url.pathname === root + '/members' && Boolean(options.members)
     const start = url.pathname === root + '/jobs' && Boolean(options.jobs)

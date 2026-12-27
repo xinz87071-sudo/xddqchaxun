@@ -53,8 +53,17 @@
 .ap-table-wrap table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .ap-table-wrap td, .ap-table-wrap th { padding: 10px; text-align: left; border-bottom: 1px solid var(--border); }
 .ap-table-wrap code { overflow-wrap: anywhere; }
-.ap-admin { padding: 16px; background: var(--bg-s1); border: 1px solid var(--border); border-radius: var(--radius-control); margin-bottom: 20px; align-items: flex-end; }
-.ap-admin label { flex: 1; min-width: 0; }
+.ap-selector { padding: 20px 24px; }
+.ap-selector > label { display: block; }
+.ap-selector input[type="search"] { margin-bottom: 12px; }
+.ap-current { margin: 12px 0 0; font-size: 13px; color: var(--fg-secondary); overflow-wrap: anywhere; }
+.ap-current strong { color: var(--fg); }
+.ap-guild-results { list-style: none; margin: 0 0 4px; padding: 0; max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--bg-s1); }
+.ap-guild-results li + li { border-top: 1px solid var(--border); }
+.ap-guild-option { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 10px 12px; border: 0; background: transparent; color: var(--fg); text-align: left; cursor: pointer; font: inherit; }
+.ap-guild-option:hover, .ap-guild-option:focus-visible { background: var(--bg-s2); }
+.ap-guild-option strong { font-size: 14px; overflow-wrap: anywhere; }
+.ap-guild-option small { font-size: 12px; color: var(--fg-secondary); overflow-wrap: anywhere; }
 .ap-footer { text-align: center; }
 @media (max-width: 820px) { .ap-workspace { grid-template-columns: 1fr; gap: 0; } .ap-heading { display: block; } .ap-heading > .ap-tag { margin-top: 12px; } }
-@media (max-width: 520px) { .alliance-planner { padding-top: 12px; } .ap-panel { padding: 18px; } .ap-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 18px 10px; } .ap-admin { flex-wrap: wrap; } .ap-admin button { width: 100%; } .ap-fields { grid-template-columns: 1fr; } .ap-grades { gap: 5px; } .ap-grades input { padding: 8px 5px !important; } .ap-section-title { gap: 8px; } }
+@media (max-width: 520px) { .alliance-planner { padding-top: 12px; } .ap-panel { padding: 18px; } .ap-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 18px 10px; } .ap-fields { grid-template-columns: 1fr; } .ap-grades { gap: 5px; } .ap-grades input { padding: 8px 5px !important; } .ap-section-title { gap: 8px; } }

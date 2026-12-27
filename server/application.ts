@@ -9163,16 +9163,31 @@ export function createWendingtaiApplication(): WendingtaiApplication {
     allowRead: (req, res) => enforceRateLimit(req, res, REQUEST_RATE_LIMITS.alliancePlannerReadiness),
     audit: (req, user, detail) => auditRequest(req, 'alliance_planner_readiness', detail.status !== 'failed', detail, user),
     resolveTarget: async (user, url) => {
-      const target = resolveGuildTrendTarget(user, { regionId: url.searchParams.get('regionId') ?? undefined,
-        unionId: url.searchParams.get('unionId') ?? undefined })
-      if (!target.ok) throw Object.assign(new Error('planner_target_rejected'), { code: target.error })
-      const identity = await resolveOwnedCrossGuildIdentity(target.regionId, target.unionId)
-      if (!identity || siteAuth.excludedAllianceIds().has(target.unionId)) throw Object.assign(new Error('planner_target_rejected'), { code: 'guild_not_found' })
-      const accessIds = resolvedGuildRegionIds(target.regionId, identity, identity.canonicalRegionId)
-      if (!accessIds.some(regionId => canReadGuildTrends(user, regionId, target.unionId))) {
-        throw Object.assign(new Error('planner_target_rejected'), { code: 'own_guild_required' })
+      // Any serviced guild may be planned once its data readiness passes; the
+      // selected target is explicit from search, or defaults to the signed-in
+      // member's bound guild when the URL carries no target.
+      const requestedRegionId = String(url.searchParams.get('regionId') ?? '').trim()
+      const requestedUnionId = String(url.searchParams.get('unionId') ?? '').trim()
+      const hasRequestedTarget = Boolean(requestedRegionId || requestedUnionId)
+      let regionId: number
+      let unionId: string
+      if (hasRequestedTarget) {
+        if (!/^[1-9][0-9]*$/.test(requestedRegionId) || !Number.isSafeInteger(Number(requestedRegionId))
+          || !/^[A-Za-z0-9._~-]{1,128}$/.test(requestedUnionId)) {
+          throw Object.assign(new Error('planner_target_rejected'), { code: 'invalid_guild_target' })
+        }
+        regionId = Number(requestedRegionId)
+        unionId = requestedUnionId
+      } else {
+        regionId = Number(user.region_id)
+        unionId = String(user.union_id ?? '').trim()
+        if (!Number.isSafeInteger(regionId) || regionId <= 0 || !/^[A-Za-z0-9._~-]{1,128}$/.test(unionId)) {
+          throw Object.assign(new Error('planner_target_rejected'), { code: 'guild_target_required' })
+        }
       }
-      return { regionId: identity.canonicalRegionId, unionId: target.unionId }
+      const identity = await resolveOwnedCrossGuildIdentity(regionId, unionId)
+      if (!identity || siteAuth.excludedAllianceIds().has(unionId)) throw Object.assign(new Error('planner_target_rejected'), { code: 'guild_not_found' })
+      return { regionId: identity.canonicalRegionId, unionId }
     },
   })
 

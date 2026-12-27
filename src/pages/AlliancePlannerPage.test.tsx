@@ -3,10 +3,12 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { PlannerReadiness, PlannerResult } from '../../shared/alliancePlanner'
-const h = vi.hoisted(() => ({ members: vi.fn(), start: vi.fn(), read: vi.fn(), cancel: vi.fn(), download: vi.fn(),
-  params: new URLSearchParams(), user: { id: 1, role: 'member', region_id: 101, union_id: 'test-a' } }))
+const h = vi.hoisted(() => ({ members: vi.fn(), start: vi.fn(), read: vi.fn(), cancel: vi.fn(), download: vi.fn(), search: vi.fn(),
+  setParams: vi.fn(), params: new URLSearchParams(), user: { id: 1, role: 'member', region_id: 101, union_id: 'test-a', alliance_name: '测试本盟' } as {
+    id: number; role: string; region_id: number; union_id: string; alliance_name?: string } }))
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: h.user }) }))
-vi.mock('../router', () => ({ useSearchParams: () => [h.params, vi.fn()] }))
+vi.mock('../router', () => ({ useSearchParams: () => [h.params, h.setParams] }))
+vi.mock('../localData/client', () => ({ fetchLocalSearch: h.search }))
 vi.mock('../localData/alliancePlanner', () => ({ readPlannerMembers: h.members, startPlannerJob: h.start,
   readPlannerJob: h.read, cancelPlannerJob: h.cancel, downloadPlannerJson: h.download }))
 import { AlliancePlannerPage } from './AlliancePlannerPage'
@@ -27,8 +29,9 @@ const result: PlannerResult = { target, targetMode:'counts',hypotheticalTargets:
   snapshotVersion: 'a'.repeat(64), asOfDay: '2026-11-04', modelVersion: 'synthetic', ruleVersion: 'synthetic-rule', reason: null }
 let root: Root, container: HTMLDivElement
 beforeEach(() => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); h.params = new URLSearchParams()
-  h.members.mockReset().mockResolvedValue(response()); h.start.mockReset(); h.read.mockReset(); h.cancel.mockReset(); h.download.mockReset()
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); h.params = new URLSearchParams(); h.setParams.mockReset()
+  h.user = { id: 1, role: 'member', region_id: 101, union_id: 'test-a', alliance_name: '测试本盟' }
+  h.members.mockReset().mockResolvedValue(response()); h.start.mockReset(); h.read.mockReset(); h.cancel.mockReset(); h.download.mockReset(); h.search.mockReset()
   container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container)
 })
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.useRealTimers(); vi.unstubAllGlobals() })
@@ -46,7 +49,7 @@ it('shows actual blockers, defaults controlled growth to 1.5, and never starts o
   expect(container.querySelector<HTMLInputElement>('#ap-hold')?.value).toBe('1.5')
   expect(button('开始规划').disabled).toBe(true)
   expect(h.start).not.toHaveBeenCalled()
-  expect(h.members.mock.calls[0][0]).toBeUndefined()
+  expect(h.members.mock.calls[0][0]).toEqual(target)
 })
 it('explains collected-rating eligibility and never submits missing-rating data even with validated models', async () => {
   const readiness = { ...ready(), status: 'blocked', dataState: 'blocked',
@@ -77,15 +80,46 @@ it('submits public selections, polls a real job contract and exports the verifie
   await click('导出 JSON')
   expect(h.download.mock.calls[0][0]).toEqual(result)
 })
-it('uses named candidates without leaking an unrelated query override for members', async () => {
+it('uses named candidates against the explicitly selected target', async () => {
   h.params = new URLSearchParams('regionId=999&unionId=foreign')
-  h.start.mockResolvedValue({ id: 'job', target, status: 'blocked', issues: [] })
+  h.start.mockResolvedValue({ id: 'job', target: { regionId: 999, unionId: 'foreign' }, status: 'blocked', issues: [] })
   await act(async () => root.render(<AlliancePlannerPage />))
   await click('按成员点名')
   await act(async () => container.querySelector<HTMLInputElement>('input[aria-label="招募 合成候选"]')!.click())
   await click('开始规划')
   expect(h.start.mock.calls[0][0]).toMatchObject({ mode: 'named', counts: [0,0,0,0,0], namedIds: [candidateId] })
-  expect(h.start.mock.calls[0][1]).toBeUndefined()
+  expect(h.start.mock.calls[0][1]).toEqual({ regionId: 999, unionId: 'foreign' })
+})
+it('searches guilds with the site search mechanism and switches target on selection', async () => {
+  vi.useFakeTimers()
+  h.user = { id: 2, role: 'member', region_id: 0, union_id: '' }
+  h.search.mockResolvedValue({ alliances: [{ regionId: 202, unionId: '3100010202', name: '合成目标盟', regionName: '测试区', serverId: 310001, rank: 1,
+    totalPower: '100', memberCount: 12, leaderName: '盟主', recordedAt: '2026-11-04T00:00:00Z' }] })
+  await act(async () => root.render(<AlliancePlannerPage />))
+  expect(h.members).not.toHaveBeenCalled()
+  expect(container.textContent).toContain('搜索并选择一个妖盟')
+  await input('#ap-guild-search', '目标')
+  expect(container.textContent).toContain('搜索妖盟中')
+  await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+  expect(h.search).toHaveBeenCalledWith('目标', 'alliances', 20, undefined, 0, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+  expect(container.textContent).toContain('合成目标盟')
+  await act(async () => container.querySelector<HTMLButtonElement>('.ap-guild-option')!.click())
+  expect(h.setParams).toHaveBeenCalledWith({ regionId: '202', unionId: '3100010202' })
+  expect(h.members.mock.calls.at(-1)?.[0]).toEqual({ regionId: 202, unionId: '3100010202' })
+})
+it('shows a search empty state only after a search returned no guilds', async () => {
+  vi.useFakeTimers()
+  h.user = { id: 2, role: 'member', region_id: 0, union_id: '' }
+  h.search.mockResolvedValue({ alliances: [] })
+  await act(async () => root.render(<AlliancePlannerPage />))
+  await input('#ap-guild-search', '不存在的盟')
+  await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+  expect(container.textContent).toContain('未找到匹配妖盟')
+})
+it('shows the selected guild label from the bound guild or search pick', async () => {
+  await act(async () => root.render(<AlliancePlannerPage />))
+  expect(container.textContent).toContain('当前规划妖盟')
+  expect(container.textContent).toContain('测试本盟')
 })
 it('never invents unknown quotas and requires a new preflight after manual input', async () => {
   h.members.mockResolvedValueOnce({ readiness: ready(false), currentQuota: null, members: [] })

@@ -552,7 +552,7 @@ export function GuildPage() {
                 {ratingConfigured ? '更换评级账号' : '配置评级账号'}
               </button>
             )}
-            {user?.role === 'admin' && canViewGuildTrend && guild.has_rating === true && (
+            {hasPremiumAccess(user?.role) && canViewGuildTrend && guild.has_rating === true && (
               <Link to={`/alliance-planner?regionId=${encodeURIComponent(String(overviewRegionId))}&unionId=${encodeURIComponent(unionId || '')}`} className="btn btn-ghost btn-sm">
                 <Waypoints size={16} aria-hidden="true" />
                 合盟规划

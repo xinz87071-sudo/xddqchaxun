@@ -3,6 +3,8 @@ import { useAuth } from '../auth/AuthContext'
 import { useSearchParams } from '../router'
 import type { PlannerJob, PlannerMember, PlannerReadiness, PlannerTarget } from '../../shared/alliancePlanner'
 import { readPlannerMembers, startPlannerJob, readPlannerJob, cancelPlannerJob, downloadPlannerJson } from '../localData/alliancePlanner'
+import { fetchLocalSearch } from '../localData/client'
+import type { LocalSearchAlliance } from '../localData/types'
 import './AlliancePlannerPage.css'
 
 const grades = ['至尊', '巅峰', '精锐', '逍遥', '云游']
@@ -11,14 +13,40 @@ const jobLabels: Record<PlannerJob['status'], string> = { running: '计算中', 
 const integer = (s: string, max = 200) => /^(0|[1-9][0-9]*)$/.test(s) && Number(s) <= max
 function toggle(ids: string[], id: string) { return ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id] }
 
+function parsePlannerTarget(regionId: string | null, unionId: string | null): PlannerTarget | null {
+  if (!regionId || !unionId) return null
+  if (!/^[1-9][0-9]*$/.test(regionId) || !Number.isSafeInteger(Number(regionId))) return null
+  if (!/^[A-Za-z0-9._~-]{1,128}$/.test(unionId)) return null
+  return { regionId: Number(regionId), unionId }
+}
+
 export function AlliancePlannerPage() {
   const { user } = useAuth()
   const [params, setParams] = useSearchParams()
-  const isAdmin = user?.role === 'admin'
-  const selectedRegion = isAdmin ? params.get('regionId') : null, selectedUnion = isAdmin ? params.get('unionId') : null
-  const target = useMemo<PlannerTarget | undefined>(() => selectedRegion || selectedUnion
-    ? { regionId: Number(selectedRegion), unionId: selectedUnion ?? '' } : undefined, [selectedRegion, selectedUnion])
-  const identityKey = `${user?.id}:${target?.regionId ?? user?.region_id}:${target?.unionId ?? user?.union_id}`
+  const urlTarget = useMemo(() => parsePlannerTarget(params.get('regionId'), params.get('unionId')), [params])
+  const ownTarget = useMemo<PlannerTarget | null>(() => {
+    const regionId = Number(user?.region_id)
+    const unionId = String(user?.union_id ?? '').trim()
+    return Number.isSafeInteger(regionId) && regionId > 0 && unionId ? { regionId, unionId } : null
+  }, [user?.region_id, user?.union_id])
+  const [picked, setPicked] = useState<{ target: PlannerTarget; name: string } | null>(null)
+  const urlKey = urlTarget ? `${urlTarget.regionId}:${urlTarget.unionId}` : ''
+  const pickedKey = picked ? `${picked.target.regionId}:${picked.target.unionId}` : ''
+  const ownKey = ownTarget ? `${ownTarget.regionId}:${ownTarget.unionId}` : ''
+  const targetKey = urlKey || pickedKey || ownKey
+  const target = useMemo<PlannerTarget | undefined>(() => {
+    if (!targetKey) return undefined
+    const split = targetKey.indexOf(':')
+    return { regionId: Number(targetKey.slice(0, split)), unionId: targetKey.slice(split + 1) }
+  }, [targetKey])
+  const targetLabel = !target ? '' : picked && pickedKey === targetKey ? picked.name
+    : ownTarget && ownKey === targetKey && user?.alliance_name ? user.alliance_name
+      : `${target.regionId} 区 · ${target.unionId}`
+  const identityKey = `${user?.id}:${targetKey}`
+  const [guildQuery, setGuildQuery] = useState('')
+  const [guildResults, setGuildResults] = useState<LocalSearchAlliance[]>([])
+  const [guildSearching, setGuildSearching] = useState(false), [guildSearched, setGuildSearched] = useState('')
+  const [guildSearchError, setGuildSearchError] = useState('')
   const [readiness, setReadiness] = useState<PlannerReadiness | null>(null)
   const [members, setMembers] = useState<PlannerMember[]>([])
   const [quotas, setQuotas] = useState(['', '', '', ''])
@@ -32,8 +60,11 @@ export function AlliancePlannerPage() {
   const action = useRef<AbortController | null>(null), initial = useRef<AbortController | null>(null)
   const busy = acting || job?.status === 'running'
   const load = useCallback(async (quota?: number[]) => {
-    initial.current?.abort(); const c = new AbortController(); initial.current = c
-    setVisibleLimit(100); setLoading(true); setError(''); setReadiness(null); setMembers([])
+    initial.current?.abort()
+    setVisibleLimit(100); setError(''); setReadiness(null); setMembers([])
+    if (!target) { setLoading(false); return }
+    const c = new AbortController(); initial.current = c
+    setLoading(true)
     try {
       const data = await readPlannerMembers(target, quota, c.signal)
       if (c.signal.aborted) return
@@ -50,6 +81,26 @@ export function AlliancePlannerPage() {
     void load()
     return () => { initial.current?.abort(); action.current?.abort() }
   }, [identityKey, load])
+  useEffect(() => {
+    const q = guildQuery.trim()
+    if (!q) { setGuildResults([]); setGuildSearching(false); setGuildSearched(''); setGuildSearchError(''); return }
+    const c = new AbortController()
+    setGuildSearching(true); setGuildSearchError(''); setGuildSearched('')
+    const timer = setTimeout(() => {
+      void fetchLocalSearch(q, 'alliances', 20, undefined, 0, { signal: c.signal })
+        .then(data => { if (!c.signal.aborted) { setGuildResults(data.alliances ?? []); setGuildSearched(q) } })
+        .catch(reason => { if (!c.signal.aborted) { setGuildResults([]); setGuildSearched(q)
+          setGuildSearchError(reason instanceof Error ? reason.message : '妖盟搜索失败') } })
+        .finally(() => { if (!c.signal.aborted) setGuildSearching(false) })
+    }, 250)
+    return () => { clearTimeout(timer); c.abort() }
+  }, [guildQuery])
+  const chooseGuild = (guild: LocalSearchAlliance) => {
+    const next = { regionId: guild.regionId, unionId: guild.unionId }
+    setPicked({ target: next, name: guild.name })
+    setGuildQuery(''); setGuildResults([]); setGuildSearched('')
+    setParams({ regionId: String(next.regionId), unionId: next.unionId })
+  }
   useEffect(() => {
     if (job?.status !== 'running') return
     const c = new AbortController(); let timer: ReturnType<typeof setTimeout>
@@ -94,14 +145,30 @@ export function AlliancePlannerPage() {
     <header className="ap-heading"><div><p className="ap-eyebrow">问鼎台 · 本站数据</p><h1>合盟规划</h1>
       <p className="page-sub">估计群体成长，选择本盟卡增长安排，寻找更早完成合盟的可行方案。</p></div>
       <span className="ap-tag">本地模型 · 独立回放</span></header>
-    <p className="ap-note">仅已采集当月有效游戏评级的妖盟可计算；人工评级不能代替采集评级。过期或因合区失效的评级不参与规划，仍需通过完整成员、参考池及模型检查。</p>
-    {isAdmin && <form className="ap-admin" onSubmit={e => { e.preventDefault(); const f = new FormData(e.currentTarget); setParams({ regionId: String(f.get('regionId')), unionId: String(f.get('unionId')) }) }}>
-      <label>区服编号<input name="regionId" inputMode="numeric" defaultValue={selectedRegion ?? String(user?.region_id || '')} required /></label>
-      <label>妖盟编号<input name="unionId" defaultValue={selectedUnion ?? user?.union_id ?? ''} required /></label><button className="btn btn-ghost" disabled={busy}>切换妖盟</button>
-    </form>}
+    <p className="ap-note">搜索并选择任意妖盟；只要数据已经就绪即可规划，无需绑定本盟。仅已采集当月有效游戏评级的妖盟可计算；人工评级不能代替采集评级。过期或因合区失效的评级不参与规划，仍需通过完整成员、参考池及模型检查。</p>
+    <section className="ap-panel ap-selector">
+      <div className="ap-section-title"><h2>选择妖盟</h2>{target && <span className="ap-tag">区服 {target.regionId} · 妖盟 {target.unionId}</span>}</div>
+      <label htmlFor="ap-guild-search">搜索妖盟</label>
+      <input id="ap-guild-search" type="search" autoComplete="off" value={guildQuery}
+        placeholder="输入妖盟名称或妖盟编号" aria-controls="ap-guild-results"
+        onChange={e => setGuildQuery(e.target.value)} />
+      {guildSearching && <p className="ap-note" role="status">搜索妖盟中…</p>}
+      {guildSearchError && <p className="ap-error" role="alert">{guildSearchError}</p>}
+      {!guildSearching && guildSearched && guildQuery.trim() === guildSearched && guildResults.length === 0 && !guildSearchError
+        && <p className="ap-note">未找到匹配妖盟</p>}
+      {guildResults.length > 0 && <ul className="ap-guild-results" id="ap-guild-results" aria-label="妖盟搜索结果">
+        {guildResults.map(guild => <li key={`${guild.regionId}:${guild.unionId}`}>
+          <button type="button" className="ap-guild-option" onClick={() => chooseGuild(guild)}>
+            <strong>{guild.name || guild.unionId}</strong>
+            <small>{guild.regionName || `${guild.regionId} 区`} · 妖盟 {guild.unionId}{guild.memberCount ? ` · ${guild.memberCount} 人` : ''}</small>
+          </button></li>)}
+      </ul>}
+      {target ? <p className="ap-current">当前规划妖盟：<strong>{targetLabel}</strong></p>
+        : <p className="ap-note">搜索并选择一个妖盟；数据已经就绪的妖盟即可开始规划，未就绪时会列出具体原因。</p>}
+    </section>
     {error && <div className="ap-error" role="alert">{error}</div>}
     <section className="ap-panel ap-readiness" aria-busy={loading}>
-      <div className="ap-section-title"><h2>数据预检</h2><span className={`ap-status ${readiness?.status === 'ready' ? 'is-ready' : ''}`}>{loading ? '读取本站快照…' : readiness?.status === 'ready' ? '可开始规划' : '尚不可计算'}</span></div>
+      <div className="ap-section-title"><h2>数据预检</h2><span className={`ap-status ${readiness?.status === 'ready' ? 'is-ready' : ''}`}>{!target ? '待选择妖盟' : loading ? '读取本站快照…' : readiness?.status === 'ready' ? '可开始规划' : '尚不可计算'}</span></div>
       {readiness && <><div className="ap-metrics">
         <div><span>快照日期</span><strong>{readiness.dataDay ?? '暂无'}</strong></div><div><span>当月评级</span><strong>{readiness.ratingMonth}</strong></div>
         <div><span>完整妖盟</span><strong>{readiness.counts.completeGuilds} / {readiness.counts.expectedGuilds ?? '?'}</strong></div>
@@ -110,6 +177,7 @@ export function AlliancePlannerPage() {
       {readiness.issues.length > 0 && <ul className="ap-issues">{readiness.issues.map(i => <li key={i.code}>{i.message}</li>)}</ul>}
       <p className="ap-note">{readiness.populationEvidence === 'game-total-confirmed' ? '范围总量已确认。' : '仅覆盖本站已知目录，不代表游戏全体玩家。'} 缺少数据或合格模型时停算，不借用外站参数。</p></>}
     </section>
+    {target ? <>
     <div className="ap-workspace"><section className="ap-panel">
       <h2>规划目标</h2><div className="ap-mode" role="group" aria-label="招募模式">
         <button className={mode === 'counts' ? 'is-active' : ''} aria-pressed={mode === 'counts'} disabled={busy} onClick={() => setMode('counts')}>按评级人数</button>
@@ -163,6 +231,7 @@ export function AlliancePlannerPage() {
       {result.alternatives.length > 0 && <details><summary>其他已回放方案（{result.alternatives.length}）</summary>{result.alternatives.map((a,i) => <p key={i}>第 {a.month} 次月初 · 卡增长 {a.holderCount} 人 · {a.choiceLabel}</p>)}</details>}
       </>}
     </section>}
+    </> : <section className="ap-panel"><p className="ap-note">请先在上方搜索并选择要规划的妖盟；数据预检通过后即可设置目标并开始规划。</p></section>}
     <p className="ap-note ap-footer">规划是基于所选数据与假设的推演，不承诺游戏实际结果。任务在服务重启后清空，完成后保留至多1小时；JSON用于复核，不用于回写游戏或训练模型。</p>
   </div>
 }
