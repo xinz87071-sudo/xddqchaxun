@@ -177,7 +177,7 @@ export function AdminManualRatingBlockLauncher() {
         <div>
           <h2>评级区块启动器</h2>
           <p className="hint">
-            评级接口按服号顺序分 12 个区块返回成员评级。启动器按账号归属服号区块自动选用有效登录账号，
+            评级接口按服号可见段分块返回成员评级。启动器按账号归属服段自动选用有效登录账号，
             启动每个区块时先刷新该账号登录 JSON，再只采本区块妖盟的当月评级与四档名额；不修改账号已保存的山头范围。
           </p>
         </div>
@@ -217,7 +217,7 @@ export function AdminManualRatingBlockLauncher() {
           {preview.missingBlocks.length > 0 && (
             <p className="hint" role="status">
               以下区块有妖盟目标但缺少有效登录账号，无法采集：{formatBlockRange(preview.missingBlocks)}。
-              请先为对应区块的跨服账号刷新有效登录 JSON。
+              请先为对应区块的跨服账号刷新有效登录 JSON，或在「账号配置」补充归属该区块的账号。
             </p>
           )}
           {preview.noTargetBlocks.length > 0 && (

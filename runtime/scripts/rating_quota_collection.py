@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+import time
 from account_task_lock import storage_lock
 
 from rating_quota_values import collected_grade_values, reject_constant, strict_pairs, timestamp
@@ -238,9 +239,8 @@ def persist_quota_observations(db_path, rows, *, connection=None):
 
     if not records:
         return 0
-    owned = connection is None
-    conn = sqlite3.connect(db_path, timeout=10) if owned else connection
-    try:
+
+    def write_records(conn):
         if not conn.in_transaction:
             conn.execute('BEGIN')
         conn.execute('''
@@ -255,7 +255,7 @@ def persist_quota_observations(db_path, rows, *, connection=None):
                 PRIMARY KEY (rating_month, union_id, server_id, source_region_id)
             ) WITHOUT ROWID
         ''')
-        result = conn.executemany('''
+        return conn.executemany('''
             INSERT INTO union_rating_quota_observations
               (rating_month, union_id, server_id, source_region_id, observed_at, member_count, grade_list_json)
             VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -266,13 +266,38 @@ def persist_quota_observations(db_path, rows, *, connection=None):
             WHERE excluded.observed_at > observed_at
                 OR (excluded.observed_at = observed_at AND grade_list_json IS NOT NULL
                     AND excluded.grade_list_json IS NOT grade_list_json)
-        ''', ((*key, *record) for key, record in records.items()))
-        if owned:
+        ''', ((*key, *record) for key, record in records.items())).rowcount
+
+    if connection is not None:
+        # Caller owns the transaction and commit.
+        return write_records(connection)
+    # Multiple block workers may finish at the same time. Retry lock contention
+    # and start with BEGIN IMMEDIATE so SQLite uses busy_timeout instead of
+    # failing immediately on a deferred read-to-write upgrade.
+    attempts = 0
+    while True:
+        conn = None
+        try:
+            conn = sqlite3.connect(db_path, timeout=60)
+            conn.execute('PRAGMA busy_timeout = 60000')
+            conn.execute('BEGIN IMMEDIATE')
+            result = write_records(conn)
             conn.commit()
-        return result.rowcount
-    finally:
-        if owned:
-            conn.close()
+            return result
+        except sqlite3.OperationalError as error:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except sqlite3.Error:
+                    pass
+            message = str(error).lower()
+            if ('locked' not in message and 'busy' not in message) or attempts >= 6:
+                raise
+            attempts += 1
+            time.sleep(min(4.0, 0.25 * (2 ** attempts)))
+        finally:
+            if conn is not None:
+                conn.close()
 
 
 def _database_rows(conn, month, by_id):

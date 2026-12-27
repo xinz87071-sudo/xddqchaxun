@@ -4496,7 +4496,7 @@ function projectManualRatingBlockBatchBlock(
   job: Awaited<ReturnType<typeof loadManualRatingBlockJobProgress>>,
 ) {
   const loginFailure = job?.loginDiagnosticsByAccount?.[0]?.loginDiagnostics?.lastFailure
-  const loginMessage = loginFailure
+  const loginMessage = loginFailure && (job?.targetUnionSuccess ?? 0) === 0
     ? `游戏登录未成功（${loginFailure.phase}：${loginFailure.status}），未取得评级`
     : null
   return {

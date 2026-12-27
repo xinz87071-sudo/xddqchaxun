@@ -4,6 +4,7 @@ from io import BytesIO
 import json
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -138,6 +139,32 @@ class RatingQuotaCollectionTests(unittest.TestCase):
             'observedAt': self.at,
             'grades': self.grades,
         })
+
+    def test_quota_persistence_waits_for_a_concurrent_writer_instead_of_failing(self):
+        path = self.root / 'contended.sqlite3'
+        blocker = sqlite3.connect(path, timeout=5, isolation_level=None, check_same_thread=False)
+        blocker.execute('CREATE TABLE IF NOT EXISTS writer_probe (id INTEGER)')
+        blocker.execute('BEGIN IMMEDIATE')
+        released = threading.Event()
+
+        def release_lock():
+            try:
+                blocker.commit()
+            finally:
+                blocker.close()
+                released.set()
+
+        timer = threading.Timer(0.35, release_lock)
+        timer.start()
+        try:
+            changes = quota_store.persist_quota_observations(path, [self.row()])
+        finally:
+            timer.join(timeout=5)
+        self.assertTrue(released.is_set())
+        self.assertEqual(changes, 1)
+        with closing(sqlite3.connect(path)) as conn:
+            quotas = quota_coverage(conn, None, '2026-11', [self.target], include_grades=True)
+        self.assertEqual(quotas['12345']['limits'], [0, 3, 5, 5])
 
     def test_database_and_artifact_evidence_use_observation_time_in_both_directions(self):
         path = self.root / 'history.sqlite3'

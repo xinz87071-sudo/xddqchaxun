@@ -2,14 +2,18 @@ import type { ManualRatingTarget } from './manualRatingBackfill.ts'
 
 /**
  * The rating protocol exposes one account's member rates only for the server
- * block that contains its home server.  Production history matches twelve
- * contiguous rank blocks over the trusted mountain/server catalog:
- * seven 2048-server blocks, four 1540-server blocks, then the remaining tail.
+ * range that contains its home server. Production attempts (historical 2519
+ * attempts plus the 2026-12-27 full run across all blocks) show that the
+ * visible ranges are aligned to 512-server units (16 current regions of 32
+ * servers). The first seven ranges cover four units (2048 servers) each; the
+ * remaining observed range ends are listed below, followed by the final tail.
+ * Do not assume later ranges are 1540 servers wide: the 2026-12-27 live run
+ * proved that blocks 10-14 are narrower and shifted.
  */
-export const RATING_BLOCK_REGULAR_SIZE = 2048
-export const RATING_BLOCK_REGULAR_COUNT = 7
-export const RATING_BLOCK_TAIL_SIZE = 1540
-export const RATING_BLOCK_TAIL_COUNT = 4
+export const RATING_BLOCK_RANK_ENDS = [
+  2048, 4096, 6144, 8192, 10240, 12288, 14336,
+  15872, 17408, 18432, 19968, 20480, 20992,
+] as const
 export const RATING_BLOCK_MAX_CONCURRENCY = 12
 
 export interface RatingBlockDefinition {
@@ -108,15 +112,11 @@ export function buildRatingBlockCatalog(mountains: readonly unknown[]): RatingBl
     rank += count
   }
   const totalServers = rank
-  const sizes = [
-    ...Array.from({ length: RATING_BLOCK_REGULAR_COUNT }, () => RATING_BLOCK_REGULAR_SIZE),
-    ...Array.from({ length: RATING_BLOCK_TAIL_COUNT }, () => RATING_BLOCK_TAIL_SIZE),
-  ]
   const blocks: RatingBlockDefinition[] = []
   let rankStart = 1
-  for (const size of sizes) {
+  for (const end of RATING_BLOCK_RANK_ENDS) {
     if (rankStart > totalServers) break
-    const rankEnd = Math.min(totalServers, rankStart + size - 1)
+    const rankEnd = Math.min(totalServers, end)
     blocks.push(buildBlock(blocks.length + 1, rankStart, rankEnd, bands))
     rankStart = rankEnd + 1
   }
