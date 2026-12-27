@@ -14,7 +14,9 @@ function validBundle(raw: unknown,scopeKey: string,day: string): ObjectValue {
   const validDay=(x:unknown) => typeof x==='string' && /^\d{4}-\d{2}-\d{2}$/.test(x) && new Date(x).toISOString().slice(0,10)===x
   if (b.schemaVersion!==1 || b.status!=='validated' || b.enabled!==true || b.eligibleForPlanner!==true || b.source!=='site-only'
       || typeof b.version!=='string' || !/^[A-Za-z0-9_.-]{1,80}$/.test(b.version)
-      || !Array.isArray(b.scopeKeys) || !b.scopeKeys.includes(scopeKey) || approval.confirmed!==true
+      || !Array.isArray(b.scopeKeys) || !b.scopeKeys.length
+      || !b.scopeKeys.every(x => typeof x==='string' && x.length>0 && x.length<=80)
+      || !(b.scopeKeys.includes('*') || b.scopeKeys.includes(scopeKey)) || approval.confirmed!==true
       || typeof approval.at!=='string' || !Number.isFinite(Date.parse(approval.at)) || !/(Z|[+-]\d{2}:\d{2})$/.test(approval.at)
       || ![v.trainEnd,v.testStart,v.testEnd].every(validDay)
       || !(String(v.trainEnd)<String(v.testStart) && String(v.testStart)<=String(v.testEnd) && String(v.testEnd)<day)

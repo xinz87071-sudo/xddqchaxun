@@ -14,6 +14,7 @@ import { createSupremeDailyRecalculation } from './supremeDailyRecalculation.ts'
 import { loadSupremeInferredCatalog } from './supremeInferredCatalog.ts'
 import { createSupremeTierTracker } from './supremeTierState.ts'
 import { readPlannerModelBundle } from './alliancePlannerModels.ts'
+import { readLatestPlannerQuota } from './alliancePlannerQuota.ts'
 import { PlannerProcessError } from './plannerJsonProcess.ts'
 import { readCrossProjectionVersion } from './crossProjectionVersion.ts'
 import { CollectionJobControl, initialFullPoolJob, type FullPoolKind } from './collectionJobControl.ts'
@@ -8400,6 +8401,10 @@ export function createWendingtaiApplication(): WendingtaiApplication {
       const fullUnionPool = await readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {})
       const scope = buildPlannerScope({ target, asOfDay, catalog: projection.snapshot.catalog,
         catalogVersion: createHash('sha256').update(version.key).digest('hex'), fullUnionPool })
+      if (scope.currentQuota === null) {
+        const observedQuota = readLatestPlannerQuota(LOCAL_HISTORY_DB, target.unionId, scope.ratingMonth)
+        if (observedQuota) scope.currentQuota = observedQuota
+      }
       // A last-good display generation is useful for browsing, never a current
       // planning snapshot. Do not label it with the newer source version.
       if (projection.refreshing || projection.refreshFailed) {

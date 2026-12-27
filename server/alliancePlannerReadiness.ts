@@ -24,6 +24,16 @@ const messages: Record<PlannerIssueCode, string> = {
 }
 const modelCodes: PlannerIssueCode[] = ['growth_unavailable', 'rating_model_unavailable', 'rule_profile_unverified']
 function publicIssue(code: PlannerIssueCode): PlannerIssue { return { code, message: messages[code] } }
+
+/** Effective rating prefixes are the current scope's cumulative real grade counts. */
+export function plannerRatingPrefixes(members: Array<{ rate: number }>): [number, number, number, number] {
+  const counts = [0, 0, 0, 0]
+  for (const member of members) {
+    if (Number.isInteger(member.rate) && member.rate >= 1 && member.rate <= 4) counts[4 - member.rate] += 1
+  }
+  return [counts[0], counts[0] + counts[1], counts[0] + counts[1] + counts[2],
+    counts[0] + counts[1] + counts[2] + counts[3]]
+}
 export function plannerShanghaiDay(date = new Date()): string {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date)
   const part = (key: string) => parts.find(p => p.type === key)!.value
@@ -111,7 +121,14 @@ export function createPlannerReadinessService(deps: {
           if (!deps.publicId) throw new PlannerProcessError('planner_unavailable')
           const members = loaded.snapshot.members.map(m => ({ id: deps.publicId!(m), name: m.name, power: m.power, rate: m.rate, own: m.own }))
           if (members.some(m => !/^member_[A-Za-z0-9_-]{32}$/.test(m.id)) || new Set(members.map(m => m.id)).size !== members.length) throw new PlannerProcessError('planner_unavailable')
-          return { readiness, snapshot: { ...loaded.snapshot, snapshotVersion: readiness.snapshotVersion, members, quotaSource: currentQuota === undefined ? 'site' : 'user' }, ...(model ? { bundle: model.bundle } : {}) }
+          let bundle = model?.bundle
+          if (bundle && bundle.rating && typeof bundle.rating === 'object' && !Array.isArray(bundle.rating)) {
+            // A global model carries the growth curve; the grade-rank prefixes
+            // are the scope's own verified cumulative monthly ratings.
+            bundle = { ...bundle, rating: { ...(bundle.rating as Record<string, unknown>),
+              prefixes: plannerRatingPrefixes(loaded.snapshot.members) } }
+          }
+          return { readiness, snapshot: { ...loaded.snapshot, snapshotVersion: readiness.snapshotVersion, members, quotaSource: currentQuota === undefined ? 'site' : 'user' }, ...(bundle ? { bundle } : {}) }
         } catch (error) {
           if (active.signal.aborted) ensureActive()
           if (error instanceof PlannerProcessError && ['planner_cancelled', 'planner_timeout'].includes(error.code)) throw error

@@ -20,7 +20,9 @@ class LocalPolicies:
         try:
             if (type(bundle['schemaVersion']) is not int or bundle['schemaVersion'] != 1 or bundle['status'] != 'validated'
                     or bundle['enabled'] is not True or bundle['eligibleForPlanner'] is not True
-                    or bundle['source'] != 'site-only' or not isinstance(bundle['scopeKeys'], list) or scope_key not in bundle['scopeKeys']
+                    or bundle['source'] != 'site-only' or not isinstance(bundle['scopeKeys'], list)
+                    or not ('*' in bundle['scopeKeys'] or scope_key in bundle['scopeKeys'])
+                    or not all(isinstance(x, str) and 1 <= len(x) <= 80 for x in bundle['scopeKeys'])
                     or not re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', bundle['version'])
                     or bundle['approval']['confirmed'] is not True):
                 raise ValueError('planner_models_unavailable')

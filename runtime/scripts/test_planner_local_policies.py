@@ -34,6 +34,11 @@ class LocalPolicyTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 self.module().LocalPolicies(b, '2026-11-03', 'other' if key=='scope' else 'synthetic-scope', 1.5)
 
+    def test_global_wildcard_scope_bundle_applies_to_any_scope(self):
+        b=bundle(); b['scopeKeys']=['*']
+        p=self.module().LocalPolicies(b, '2026-11-03', 'any-scope', 1.5)
+        self.assertEqual(p.grow('1000000', 30), '1100000')
+
     def test_hold_is_user_default_not_normal_population_growth(self):
         p=self.module().LocalPolicies(bundle(), '2026-11-03', 'synthetic-scope', 1.5)
         self.assertEqual(p.hold('1000000', 30), '1015000')

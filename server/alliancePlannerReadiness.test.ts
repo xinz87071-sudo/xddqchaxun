@@ -106,6 +106,27 @@ it('loads a fresh private snapshot, maps IDs, and applies only an explicit quota
   await service.close()
 })
 
+it('derives the effective rating prefixes from the verified scope ratings', async () => {
+  const deps = fixture()
+  const service = createPlannerReadinessService({ ...deps,
+    models: async () => ({ bundle: { version: 'synthetic', rating: { kind: 'explicit-rank-prefixes-v1', prefixes: [1,1,1,1] } }, sha256: 'b'.repeat(64) }),
+    snapshot: async s => ({ audit: data, snapshot: { asOfDay: s.asOfDay, ratingMonth: s.ratingMonth, scopeKey: s.scopeKey,
+      catalogVersion: s.catalogVersion, target: s.target, currentQuota: s.currentQuota!, populationEvidence: s.populationEvidence,
+      snapshotVersion: data.snapshotVersion, members: [
+        { playerId: '1', regionId: 101, unionId: 'test-a', name: 'a', power: '400', rate: 4, own: true },
+        { playerId: '2', regionId: 101, unionId: 'test-a', name: 'b', power: '300', rate: 3, own: true },
+        { playerId: '3', regionId: 101, unionId: 'test-a', name: 'c', power: '200', rate: 2, own: true },
+        { playerId: '4', regionId: 101, unionId: 'test-a', name: 'd', power: '100', rate: 1, own: true },
+        { playerId: '5', regionId: 101, unionId: 'test-a', name: 'e', power: '50', rate: 0, own: true },
+      ] } }),
+    publicId: m => 'member_' + String(m.playerId).padStart(32, 'a'),
+  })
+  const loaded = await service.load(scope.target)
+  expect(loaded.readiness.status).toBe('ready')
+  expect((loaded.bundle?.rating as { prefixes: number[] }).prefixes).toEqual([1, 2, 3, 4])
+  await service.close()
+})
+
 it('never releases executable input for missing ratings even with an approved model and explicit quota', async () => {
   const service = createPlannerReadinessService({ ...fixture(),
     models: async () => ({ bundle: { version: 'synthetic' }, sha256: 'b'.repeat(64) }),

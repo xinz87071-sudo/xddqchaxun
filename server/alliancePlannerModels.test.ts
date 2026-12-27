@@ -26,6 +26,8 @@ it('reads an approved hash-bound bundle and rejects wrong scope, temporal leakag
     expect(await readPlannerModelBundle(config,models,'synthetic','2026-11-04')).toBeNull()
     await put({...b,validation:{...b.validation,testStart:b.validation.trainEnd}})
     expect(await readPlannerModelBundle(config,models,'synthetic','2026-11-04')).toBeNull()
+    await put({...b,scopeKeys:['*']})
+    expect((await readPlannerModelBundle(config,models,'any-other-scope','2026-11-04'))?.sha256).toBeTruthy()
   } finally { await rm(root,{recursive:true,force:true}) }
 })
 
