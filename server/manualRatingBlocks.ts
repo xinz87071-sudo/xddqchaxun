@@ -12,7 +12,7 @@ import type { ManualRatingTarget } from './manualRatingBackfill.ts'
  */
 export const RATING_BLOCK_RANK_ENDS = [
   2048, 4096, 6144, 8192, 10240, 12288, 14336,
-  15872, 17408, 18432, 19968, 20480, 20992,
+  15872, 17408, 18432, 18944, 19968, 20480, 20992,
 ] as const
 export const RATING_BLOCK_MAX_CONCURRENCY = 12
 

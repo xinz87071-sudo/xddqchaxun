@@ -21,10 +21,10 @@ const samples = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'samples', 
 }
 
 describe('rating block catalog', () => {
-  it('maps the trusted mountain catalog into fourteen observed server-rank blocks', () => {
+  it('maps the trusted mountain catalog into fifteen observed server-rank blocks', () => {
     const catalog = buildRatingBlockCatalog(samples.mountains)
     expect(catalog.totalServers).toBe(21230)
-    expect(catalog.blockCount).toBe(14)
+    expect(catalog.blockCount).toBe(15)
     expect(catalog.blocks.map((row) => [
       row.block, row.rankStart, row.rankEnd, row.serverStart, row.serverEnd, row.minSid, row.maxSid,
     ])).toEqual([
@@ -38,10 +38,11 @@ describe('rating block catalog', () => {
       [8, 14337, 15872, 3114337, 3115872, 717, 794],
       [9, 15873, 17408, 3115873, 3117408, 794, 871],
       [10, 17409, 18432, 3117409, 3118432, 871, 922],
-      [11, 18433, 19968, 3118433, 3119968, 922, 999],
-      [12, 19969, 20480, 3119969, 3120480, 999, 1024],
-      [13, 20481, 20992, 3120481, 3120992, 1025, 1050],
-      [14, 20993, 21230, 3120993, 3199999, 1050, 1064],
+      [11, 18433, 18944, 3118433, 3118944, 922, 948],
+      [12, 18945, 19968, 3118945, 3119968, 948, 999],
+      [13, 19969, 20480, 3119969, 3120480, 999, 1024],
+      [14, 20481, 20992, 3120481, 3120992, 1025, 1050],
+      [15, 20993, 21230, 3120993, 3199999, 1050, 1064],
     ])
     expect(catalog.blocks.every((row, index) => row.block === index + 1)).toBe(true)
     expect(catalog.blocks.at(-1)?.serverEnd).toBe(3199999)
@@ -53,21 +54,23 @@ describe('rating block catalog', () => {
     expect(ratingBlockOfServer(catalog, 312048)).toBe(1)
     expect(ratingBlockOfServer(catalog, 312049)).toBe(2)
     expect(ratingBlockOfServer(catalog, 310001)).toBe(1)
-    // Live 2026-12-27 runs showed 512-rank-aligned high blocks, not 1540-wide ones.
+    // Live 2026-12-27 runs showed 512-rank-aligned high blocks, with an extra split at 18944.
     expect(ratingBlockOfServer(catalog, 3118432)).toBe(10)
     expect(ratingBlockOfServer(catalog, 3118433)).toBe(11)
-    expect(ratingBlockOfServer(catalog, 3119968)).toBe(11)
-    expect(ratingBlockOfServer(catalog, 3119969)).toBe(12)
-    expect(ratingBlockOfServer(catalog, 3120480)).toBe(12)
-    expect(ratingBlockOfServer(catalog, 3120481)).toBe(13)
-    expect(ratingBlockOfServer(catalog, 3120992)).toBe(13)
-    expect(ratingBlockOfServer(catalog, 3120993)).toBe(14)
-    expect(ratingBlockOfServer(catalog, 3199999)).toBe(14)
+    expect(ratingBlockOfServer(catalog, 3118944)).toBe(11)
+    expect(ratingBlockOfServer(catalog, 3118945)).toBe(12)
+    expect(ratingBlockOfServer(catalog, 3119968)).toBe(12)
+    expect(ratingBlockOfServer(catalog, 3119969)).toBe(13)
+    expect(ratingBlockOfServer(catalog, 3120480)).toBe(13)
+    expect(ratingBlockOfServer(catalog, 3120481)).toBe(14)
+    expect(ratingBlockOfServer(catalog, 3120992)).toBe(14)
+    expect(ratingBlockOfServer(catalog, 3120993)).toBe(15)
+    expect(ratingBlockOfServer(catalog, 3199999)).toBe(15)
     expect(ratingBlockOfServer(catalog, 3299999)).toBeNull()
     expect(ratingBlockOfServer(catalog, 0)).toBeNull()
     expect(ratingBlockOfServer(catalog, '312048')).toBe(1)
-    expect(ratingBlockByNumber(catalog, 12)).toMatchObject({ rankStart: 19969, rankEnd: 20480 })
-    expect(ratingBlockByNumber(catalog, 15)).toBeNull()
+    expect(ratingBlockByNumber(catalog, 12)).toMatchObject({ rankStart: 18945, rankEnd: 19968 })
+    expect(ratingBlockByNumber(catalog, 16)).toBeNull()
   })
 
   it('keeps only targets whose home server belongs to the block, even inside one boundary mountain', () => {
@@ -76,15 +79,18 @@ describe('rating block catalog', () => {
       { targetSid: 103, targetRegionId: 10, targetUnionId: 'u1', targetServerId: 312048, unionName: '甲' },
       { targetSid: 103, targetRegionId: 10, targetUnionId: 'u2', targetServerId: 312049, unionName: '乙' },
       { targetSid: 2, targetRegionId: 10, targetUnionId: 'u3', targetServerId: 310021, unionName: '丙' },
-      { targetSid: 1024, targetRegionId: 10, targetUnionId: 'u4', targetServerId: 3120480, unionName: '丁' },
-      { targetSid: 1025, targetRegionId: 10, targetUnionId: 'u5', targetServerId: 3120481, unionName: '戊' },
-      { targetSid: 1064, targetRegionId: 10, targetUnionId: 'u6', targetServerId: 3199999, unionName: '己' },
+      { targetSid: 999, targetRegionId: 10, targetUnionId: 'u4', targetServerId: 3119968, unionName: '丁' },
+      { targetSid: 999, targetRegionId: 10, targetUnionId: 'u5', targetServerId: 3119969, unionName: '戊' },
+      { targetSid: 1024, targetRegionId: 10, targetUnionId: 'u6', targetServerId: 3120480, unionName: '己' },
+      { targetSid: 1025, targetRegionId: 10, targetUnionId: 'u7', targetServerId: 3120481, unionName: '庚' },
+      { targetSid: 1064, targetRegionId: 10, targetUnionId: 'u8', targetServerId: 3199999, unionName: '辛' },
     ]
     expect(ratingTargetsForBlock(targets, catalog, 1).map((row) => row.targetUnionId)).toEqual(['u1', 'u3'])
     expect(ratingTargetsForBlock(targets, catalog, 2).map((row) => row.targetUnionId)).toEqual(['u2'])
     expect(ratingTargetsForBlock(targets, catalog, 12).map((row) => row.targetUnionId)).toEqual(['u4'])
-    expect(ratingTargetsForBlock(targets, catalog, 13).map((row) => row.targetUnionId)).toEqual(['u5'])
-    expect(ratingTargetsForBlock(targets, catalog, 14).map((row) => row.targetUnionId)).toEqual(['u6'])
+    expect(ratingTargetsForBlock(targets, catalog, 13).map((row) => row.targetUnionId)).toEqual(['u5', 'u6'])
+    expect(ratingTargetsForBlock(targets, catalog, 14).map((row) => row.targetUnionId)).toEqual(['u7'])
+    expect(ratingTargetsForBlock(targets, catalog, 15).map((row) => row.targetUnionId)).toEqual(['u8'])
     expect(ratingTargetsForBlock(targets, catalog, 7)).toEqual([])
   })
 

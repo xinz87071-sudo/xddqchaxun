@@ -142,7 +142,7 @@ it('previews rating blocks, starts scoped block jobs and serializes shared login
         // Block 3 has a target but no usable account: the launcher must report it.
         { union_id: '3140970001', region_id: 901, alliance_name: '三区缺号盟' },
         // Block 12 tail.
-        { union_id: '31201000001', region_id: 901, alliance_name: '十二区甲盟' },
+        { union_id: '31199690001', region_id: 901, alliance_name: '十三区甲盟' },
       ],
     })
     const loginPath = async (name: string, playerId: number) => {
@@ -159,7 +159,7 @@ it('previews rating blocks, starts scoped block jobs and serializes shared login
     const accounts = [
       await account('block1-account', '区块1账号', 310001, 3110001, await loginPath('block1', 3110001)),
       await account('block2-account', '区块2账号', 312050, 3110002, await loginPath('block2', 3110002)),
-      await account('block12-account', '十二区账号', 3120100, 3110012, await loginPath('block12', 3110012)),
+      await account('block13-account', '十三区账号', 3119969, 3110013, await loginPath('block13', 3110013)),
       await account('expired-account', '过期账号', 314097, 3110003, await loginPath('expired', 3110003), { tokenStatus: 'expired' }),
       await account('missing-json-account', '缺登录账号', 3120501, 3110013, path.join(loginRoot, 'absent.json')),
     ]
@@ -170,7 +170,7 @@ it('previews rating blocks, starts scoped block jobs and serializes shared login
     const privateRows = [
       `block1-account,901,区块1跨服,310001-310020,${loginSentinel}-shared,fixture-pass-a,,3,,3110001,valid,,`,
       `block2-account,901,区块2跨服,312041-312060,${loginSentinel}-shared,fixture-pass-b,,3,,3110002,valid,,`,
-      `block12-account,901,十二区跨服,3120081-3120100,${loginSentinel}-tail,fixture-pass-c,,3,,3110012,valid,,`,
+      `block13-account,901,十三区跨服,3119969-3120000,${loginSentinel}-tail,fixture-pass-c,,3,,3110013,valid,,`,
     ].join('\n')
     await writeFile(path.join(secrets, 'cross_accounts.private.csv'), `${privateHeader}\n${privateRows}\n`, 'utf8')
     for (const name of ['application', 'crossProjectionWorker', 'crossProjectionStoreWorker']) {
@@ -244,12 +244,12 @@ it('previews rating blocks, starts scoped block jobs and serializes shared login
     const preview = await request('/local-admin/manual-rating/blocks')
     expect(preview.status).toBe(200)
     expect(preview.data).toMatchObject({
-      ok: true, blockCount: 14, totalServers: 21230, catalogMaxSid: 1064,
+      ok: true, blockCount: 15, totalServers: 21230, catalogMaxSid: 1064,
       missingBlocks: [3], concurrencyMax: 12,
     })
-    expect(preview.data.noTargetBlocks).toEqual([4, 5, 6, 7, 8, 9, 10, 11, 13, 14])
+    expect(preview.data.noTargetBlocks).toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15])
     const previewBlocks = preview.data.blocks as Array<Record<string, any>>
-    expect(previewBlocks).toHaveLength(14)
+    expect(previewBlocks).toHaveLength(15)
     expect(previewBlocks[0]).toMatchObject({
       block: 1, minSid: 1, maxSid: 103, targetUnionCount: 2, targetMountainCount: 2,
       account: { id: 'block1-account', label: '区块1账号' },
@@ -259,12 +259,12 @@ it('previews rating blocks, starts scoped block jobs and serializes shared login
       account: { id: 'block2-account', label: '区块2账号' },
     })
     expect(previewBlocks[2]).toMatchObject({ block: 3, targetUnionCount: 1, account: null })
-    expect(previewBlocks[11]).toMatchObject({
-      block: 12, targetUnionCount: 1, targetMountainCount: 1,
-      account: { id: 'block12-account', label: '十二区账号' },
+    expect(previewBlocks[12]).toMatchObject({
+      block: 13, targetUnionCount: 1, targetMountainCount: 1,
+      account: { id: 'block13-account', label: '十三区账号' },
     })
 
-    expect((await request('/local-admin/manual-rating/block-batches', { method: 'POST', body: { blocks: [13] } })).status).toBe(400)
+    expect((await request('/local-admin/manual-rating/block-batches', { method: 'POST', body: { blocks: [16] } })).status).toBe(400)
     expect((await request('/local-admin/manual-rating/block-batches', { method: 'POST', body: { concurrency: 13 } })).status).toBe(400)
     expect((await request('/local-admin/manual-rating/block-batches', { method: 'POST', body: { unknown: true } })).status).toBe(400)
     const missingStart = await request('/local-admin/manual-rating/block-batches', { method: 'POST', body: { blocks: [3] } })
