@@ -1,6 +1,7 @@
 import unittest
 import sqlite3
 import hashlib
+import gzip
 import json
 import subprocess
 import sys
@@ -8,7 +9,8 @@ from pathlib import Path
 from unittest.mock import patch
 from contextlib import closing
 from planner_test_support import planner_fixture, seed_current_scope
-from planner_local_data import open_readonly, audit_scope, summary_inventory, classify_point, eligible_growth_intervals
+from planner_local_data import open_readonly, audit_scope, summary_inventory, classify_point, eligible_growth_intervals, observation_proofs
+from history_db import query_monthly_rated_members
 
 
 class PlannerFixtureTests(unittest.TestCase):
@@ -78,6 +80,24 @@ class PlannerReadonlyTests(unittest.TestCase):
             self.change(f, 'DELETE FROM member_monthly_ratings')
             self.change(f, "UPDATE member_union_status SET rate='4'")
             self.assertEqual(self.audit(f)['counts']['ratedMembers'], 0)
+
+    def test_scoped_ratings_equal_global_slice_and_observations_only_rescue_missing_rows(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            self.change(f, "DELETE FROM member_monthly_ratings WHERE player_id='synthetic-2'")
+            for player in ('synthetic-1', 'synthetic-2'):
+                self.change(f, f"""INSERT INTO member_rating_observations VALUES
+                    ('first',1,101,'test-a','{player}',1,'2026-11-02 01:00:00'),
+                    ('later',2,101,'test-a','{player}',3,'2026-11-03 01:00:00')""")
+            with closing(open_readonly(f.db_path)) as conn:
+                all_rates = query_monthly_rated_members(conn, '2026-11')
+                scoped = query_monthly_rated_members(conn, '2026-11', union_id='test-a')
+                self.assertEqual(scoped, {key: rate for key, rate in all_rates.items() if key[1] == 'test-a'})
+                self.assertEqual(scoped[(101, 'test-a', 'synthetic-1')], 4)
+                self.assertEqual(scoped[(101, 'test-a', 'synthetic-2')], 1)
+            self.assertEqual(self.audit(f)['dataState'], 'ready')
+            self.change(f, "UPDATE member_monthly_ratings SET source='manual' WHERE player_id='synthetic-1'")
+            self.assertEqual(self.audit(f)['counts']['ratedMembers'], 2)
 
     def test_manual_monthly_source_is_not_game_evidence(self):
         with planner_fixture() as f:
@@ -156,6 +176,21 @@ class PlannerReadonlyTests(unittest.TestCase):
 
 
 class PlannerProvenanceTests(unittest.TestCase):
+    def test_proof_filter_preserves_versions_and_skips_inflating_oversize_gzip(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            oversize = f.evidence_root / 'full_member_data_latest.json.gz'
+            with gzip.open(oversize, 'wb', compresslevel=1) as out:
+                for _ in range(33):
+                    out.write(b' ' * (1024 * 1024))
+            with patch('planner_local_data.gzip.open', side_effect=AssertionError('should not inflate')):
+                proofs, versions = observation_proofs(f.evidence_root, f.scope['asOfDay'])
+                selected, filtered_versions = observation_proofs(f.evidence_root, f.scope['asOfDay'], union_ids={'test-b'})
+            self.assertIn([oversize.name, 'oversize'], versions)
+            self.assertEqual(filtered_versions, versions)
+            self.assertEqual(selected, {p for p in proofs if p[4] == 'test-b'})
+            self.assertEqual(len(selected), 1)
+
     def test_requires_positive_proof_and_derived_wins(self):
         for args, want in [((False, False, False), 'unproven'), ((False, False, True), 'observed'),
                            ((True, False, True), 'backfill'), ((False, True, True), 'projection')]:
@@ -195,6 +230,23 @@ class PlannerProvenanceTests(unittest.TestCase):
             with patch('socket.create_connection', side_effect=AssertionError('network')), \
                  patch('urllib.request.urlopen', side_effect=AssertionError('network')):
                 self.assertEqual(audit_scope(f.db_path, f.scope, f.evidence_root)['dataState'], 'ready')
+
+    def test_real_projection_index_checks_all_migrations_without_requiring_a_run_record(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            with closing(sqlite3.connect(f.db_path)) as conn, conn:
+                conn.execute('''CREATE TABLE member_daily_projection_audit (
+                    migration_id text not null, player_id text not null, target_day text not null,
+                    primary key (migration_id, player_id))''')
+                conn.executemany('INSERT INTO member_daily_projection_audit VALUES (?,?,?)', [
+                    ('previous', 'synthetic-1', '2026-11-02'),
+                    ('first', 'synthetic-2', '2026-11-03'),
+                    ('second', 'synthetic-2', '2026-11-03'),
+                    ('second', 'unrelated', '2026-11-03'),
+                ])
+            audit = audit_scope(f.db_path, f.scope, f.evidence_root, include_snapshot=True)
+            self.assertEqual(audit['audit']['counts']['projectedPoints'], 1)
+            self.assertIsNone(audit['snapshot'])
 
     def test_adjacent_derived_point_is_not_skipped_to_make_growth_pair(self):
         points = [{'playerId': 'x', 'at': f'2026-08-{day}T12:00:00+08:00', 'power': power,

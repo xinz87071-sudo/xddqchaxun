@@ -16,6 +16,7 @@ export interface PlannerReadiness {
   snapshotVersion: string | null
   counts: {
     expectedGuilds: number | null
+    excludedGuilds?: number
     completeGuilds: number
     activeMembers: number
     ratedMembers: number
@@ -54,7 +55,25 @@ export interface PlannerTimeline {
   quotaBefore: number[]; quotaAfter: number[]; countsBefore: number[] | null; countsAfter: number[] | null
   events: Array<{ type: 'retire' | 'arrival' | 'quota'; id?: string; label?: string; tier?: number; from?: number; to?: number; count?: number }>
 }
+export interface PlannerAdvice {
+  coverage?: { completeGuilds: number; expectedGuilds: number | null; excludedGuilds: number }
+  referenceCount: number
+  personalCount: number
+  nearCount: number
+  near: Array<{ id: string; month: number; low: number; high: number }>
+  prefixes: number[]
+  populationConfirmed: boolean
+  scenarios: Partial<Record<'faster' | 'personal' | 'slip', 'passed' | 'changed' | 'unsupported'>>
+  limits: Array<{ id: string; month: number; date: string; startPower: string; plannedPower: string; cap: string; personalPower?: string }>
+}
+export interface PlannerDayCheck {
+  day: string
+  powers: Record<string, string>
+  inGuild: string[]
+  expected: number
+}
 export interface PlannerResult {
+  advice?: PlannerAdvice
   target: PlannerTarget; targetMode: 'counts' | 'named'; hypotheticalTargets: boolean; quotaSource: 'site' | 'user'
   status: 'succeeded' | 'limited' | 'incomplete'
   complete: boolean; month: number | null; timeline: PlannerTimeline[]
@@ -69,6 +88,8 @@ export interface PlannerResult {
 }
 export type PlannerJobStatus = 'running' | 'succeeded' | 'blocked' | 'limited' | 'incomplete' | 'cancelled' | 'failed'
 export interface PlannerJob {
+  tracking?: PlannerDayCheck
+  saveFailed?: boolean
   id: string; status: PlannerJobStatus; target: PlannerTarget; createdAt: string; completedAt?: string
   issues?: PlannerIssue[]; error?: string; result?: PlannerResult
 }

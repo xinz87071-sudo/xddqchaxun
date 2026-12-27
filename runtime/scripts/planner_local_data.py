@@ -170,7 +170,7 @@ def point_key(row):
             row['region_id'], str(row['union_id']), row['server_id'])
 
 
-def observation_proofs(evidence_root, as_of_day):
+def observation_proofs(evidence_root, as_of_day, *, union_ids=None):
     """Only fixed, bounded local artifact names; legacy rows lacking time abstain."""
     root = Path(evidence_root).resolve()
     if not root.is_dir():
@@ -193,12 +193,21 @@ def observation_proofs(evidence_root, as_of_day):
         if not file.resolve().is_relative_to(root):
             raise ValueError('planner_evidence_unavailable')
         before = file.stat()
-        if before.st_size > 32 * 1024 * 1024:
+        limit = 32 * 1024 * 1024
+        if before.st_size > limit:
             versions.append([file.name, 'oversize'])
             continue
+        # ISIZE is the last gzip member's uncompressed size modulo 2^32.
+        # Only use it to reject oversized payloads, never to relax the read cap.
+        if file.suffix == '.gz' and before.st_size >= 18:
+            with file.open('rb') as compressed:
+                compressed.seek(-4, 2)
+                if int.from_bytes(compressed.read(4), 'little') > limit:
+                    versions.append([file.name, 'oversize'])
+                    continue
         with (gzip.open(file, 'rb') if file.suffix == '.gz' else file.open('rb')) as stream:
-            raw = stream.read(32 * 1024 * 1024 + 1)
-        if len(raw) > 32 * 1024 * 1024:
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
             # Historical full payloads can exceed the per-file budget. They are
             # ignored individually (compact proof sidecars carry the same
             # observations) instead of vetoing every other proof file.
@@ -218,6 +227,8 @@ def observation_proofs(evidence_root, as_of_day):
         for row in artifact.get('members', []):
             if not isinstance(row, dict) or not row.get('recorded_at'):
                 continue
+            if union_ids is not None and str(row.get('union_id')) not in union_ids:
+                continue
             try:
                 key = point_key(row)
                 if isinstance(key[2], str) and re.fullmatch(r'0|[1-9][0-9]*', key[2]):
@@ -227,15 +238,56 @@ def observation_proofs(evidence_root, as_of_day):
     return proofs, versions
 
 
-def derived_keys(conn, table, day_column, day=None):
+def derived_keys(conn, table, day_column, day, player_ids):
     if table not in tables(conn):
         return set()
-    columns = {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}
-    if not {'player_id', day_column} <= columns:
+    columns = {row[1]: row for row in conn.execute(f'PRAGMA table_info({table})')}
+    if not {'player_id', day_column} <= columns.keys():
         raise sqlite3.OperationalError('planner_schema_unsupported')
-    where = f' WHERE {day_column}=?' if day is not None else ''
-    return {(row[0], row[1]) for row in conn.execute(f'SELECT DISTINCT player_id,{day_column} FROM {table}' + where,
-                                                   (day,) if day is not None else ())}
+    # Projection audit uses PK (migration_id, player_id). Enumerate the leading
+    # keys from the audit index itself, never assume every run has metadata.
+    # Older/nullable schemas must still match records with no migration id.
+    migration = columns.get('migration_id')
+    by_run = (f' AND migration_id IN (SELECT DISTINCT migration_id FROM {table})'
+              if migration and migration[3] and migration[5] == 1 else '')
+    matches = set()
+    for i in range(0, len(player_ids), 800):
+        batch = player_ids[i:i+800]
+        marks = ','.join('?' for _ in batch)
+        matches.update((r[0], r[1]) for r in conn.execute(
+            f'SELECT player_id,{day_column} FROM {table} WHERE {day_column}=? AND player_id IN ({marks}){by_run}',
+            [day, *batch]))
+    return matches
+
+
+def growth_hints(conn, as_of, members):
+    """Median simple monthly growth from at least two clean lookbacks.
+
+    These are sensitivity inputs, not a replacement for the approved curve.
+    """
+    ids = [m['playerId'] for m in members]
+    current = {m['playerId']: m for m in members}
+    samples = {mid: [] for mid in ids}
+    for days in (7, 14, 30):
+        day = (dt.date.fromisoformat(as_of) - dt.timedelta(days=days)).isoformat()
+        excluded = derived_keys(conn, 'member_daily_backfill_provenance', 'recorded_day', day, ids)
+        excluded |= derived_keys(conn, 'member_daily_projection_audit', 'target_day', day, ids)
+        for i in range(0, len(ids), 800):
+            batch = ids[i:i+800]
+            marks = ','.join('?' for _ in batch)
+            for mid, region, server, at, power in conn.execute(
+                    f'''SELECT player_id,region_id,server_id,recorded_at,fight_power FROM member_daily_history
+                        WHERE player_id IN ({marks}) AND recorded_day=?''', [*batch, day]):
+                m = current[mid]
+                if ((mid, day) in excluded or region != m['regionId'] or server != m['serverId']
+                        or not str(at).startswith(day) or not str(power).isdigit() or int(power) <= 0):
+                    continue
+                change = (int(m['power']) - int(power)) * 300000 // (int(power) * days)
+                if 0 <= change <= 10000:
+                    samples[mid].append(change)
+    for mid, values in samples.items():
+        if len(values) >= 2:
+            current[mid]['growthBps'] = sorted(values)[1] if len(values) == 3 else sum(values) // 2
 
 
 def had_invalidated_game_rating(conn, aliases, union, player, month, server):
@@ -279,7 +331,8 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
         block('pool_incomplete')
     days, version_rows, seen, snapshot_rows = [], [], set(), []
     try:
-        proofs, proof_versions = observation_proofs(evidence_root, scope['asOfDay'])
+        proofs, proof_versions = observation_proofs(evidence_root, scope['asOfDay'],
+                                                   union_ids={g['unionId'] for g in guilds}) if guilds else (set(), [])
     except ValueError as error:
         if str(error) != 'planner_snapshot_changed':
             raise
@@ -291,23 +344,24 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
                     'member_monthly_ratings', 'member_rating_observations'}
         if not required <= tables(conn):
             raise sqlite3.OperationalError('planner_schema_unsupported')
-        backfilled = derived_keys(conn, 'member_daily_backfill_provenance', 'recorded_day', scope['asOfDay'])
-        projected = derived_keys(conn, 'member_daily_projection_audit', 'target_day', scope['asOfDay'])
-        rated = query_monthly_rated_members(conn, scope['ratingMonth'])
-        # The shared reader applies merge cutoffs. This stricter consumer also
-        # refuses labels/imports that do not identify direct game evidence.
-        for row in conn.execute('''SELECT region_id,union_id,player_id FROM member_monthly_ratings
-            WHERE rating_month=? AND (source IS NULL OR source NOT IN ('full-member','game'))''', (scope['ratingMonth'],)):
-            rated.pop((row[0], row[1], row[2]), None)
-        for guild in guilds:
+        rosters = [active_members(conn, g['sourceRegionIds'], g['unionId']) for g in guilds]
+        players = [m['player_id'] for members in rosters for m in members]
+        backfilled = derived_keys(conn, 'member_daily_backfill_provenance', 'recorded_day', scope['asOfDay'], players)
+        projected = derived_keys(conn, 'member_daily_projection_audit', 'target_day', scope['asOfDay'], players)
+        for guild, members in zip(guilds, rosters):
             ids, union = guild['sourceRegionIds'], guild['unionId']
             if not ids:
                 block('pool_incomplete')
                 continue
             marks = ','.join('?' for _ in ids)
+            rated = query_monthly_rated_members(conn, scope['ratingMonth'], union_id=union)
+            # Keep the game-only rule even when an observation could rescue a manual row.
+            for row in conn.execute('''SELECT region_id,union_id,player_id FROM member_monthly_ratings
+                WHERE rating_month=? AND union_id=? AND (source IS NULL OR source NOT IN ('full-member','game'))''',
+                (scope['ratingMonth'], union)):
+                rated.pop((row[0], row[1], row[2]), None)
             run = conn.execute(f'''SELECT recorded_at,member_count FROM member_union_collection_runs
                 WHERE region_id IN ({marks}) AND union_id=? ORDER BY recorded_at DESC LIMIT 1''', [*ids, union]).fetchone()
-            members = active_members(conn, ids, union)
             version_rows.append([guild, tuple(run) if run else None, members])
             if run:
                 days.append(timestamp(run['recorded_at']).date().isoformat())
@@ -369,6 +423,9 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
                     block('rating_missing')
                     if had_invalidated_game_rating(conn, ids, union, player, scope['ratingMonth'], member['server_id']):
                         block('rating_invalidated')
+        if not issues and snapshot_rows:
+            growth_hints(conn, scope['asOfDay'], snapshot_rows)
+            version_rows.append(['growth-hints-v1', [m.get('growthBps') for m in snapshot_rows]])
         conn.rollback()
     audit = {'schemaVersion': 1, 'dataDay': max(days, default=None), 'snapshotVersion': digest([scope, version_rows, proof_versions]),
              'dataState': 'blocked' if issues else 'ready', 'counts': counts, 'issues': list(issues.values())}

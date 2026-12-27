@@ -6,6 +6,27 @@ from contextlib import closing
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_individual_growth_needs_two_same_server_original_samples_and_is_versioned(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            def read():
+                return audit_scope(f.db_path, f.scope, f.evidence_root, include_snapshot=True)['snapshot']
+            with closing(sqlite3.connect(f.db_path)) as conn, conn:
+                for day, power, sid in [('2026-10-27', '195', 310001), ('2026-10-20', '190', 310001),
+                                        ('2026-10-04', '150', 310002)]:
+                    conn.execute('''INSERT INTO member_daily_history
+                        (player_id,recorded_day,recorded_at,region_id,union_id,server_id,fight_power)
+                        VALUES ('synthetic-2',?,?,101,'test-a',?,?)''', (day, day+' 10:00:00', sid, power))
+            original = read()
+            expected = (5 * 300000 // (195 * 7) + 10 * 300000 // (190 * 14)) // 2
+            self.assertEqual(original['members'][1]['growthBps'], expected)
+            with closing(sqlite3.connect(f.db_path)) as conn, conn:
+                conn.execute('CREATE TABLE member_daily_backfill_provenance(player_id text,recorded_day text)')
+                conn.execute("INSERT INTO member_daily_backfill_provenance VALUES('synthetic-2','2026-10-20')")
+            revised = read()
+            self.assertNotIn('growthBps', revised['members'][1])
+            self.assertNotEqual(original['snapshotVersion'], revised['snapshotVersion'])
+
     def test_only_current_valid_collected_ratings_can_release_a_snapshot(self):
         for sql in [
             'DELETE FROM member_monthly_ratings',

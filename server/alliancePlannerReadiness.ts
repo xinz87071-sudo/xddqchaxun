@@ -5,6 +5,7 @@ import type { PlannerDataAudit, PlannerRawMember, PlannerRawSnapshot, PlannerSna
 import { PlannerProcessError } from './plannerJsonProcess.ts'
 
 export interface PlannerLoaded {
+  sources?: Array<{ id: string; regionId: number; unionId: string }>
   readiness: PlannerReadiness
   roster?: Array<Omit<PlannerRosterMember, 'serverLabel'> & { serverId: number }>
   snapshot?: Omit<PlannerRawSnapshot, 'members'> & { members: PlannerMember[]; quotaSource: 'site' | 'user' }
@@ -12,6 +13,7 @@ export interface PlannerLoaded {
 }
 export interface PlannerReadinessService {
   inspect(target: PlannerTarget, signal?: AbortSignal): Promise<PlannerReadiness>
+  loadRoster(target: PlannerTarget, signal?: AbortSignal, currentQuota?: number[]): Promise<PlannerLoaded>
   load(target: PlannerTarget, signal?: AbortSignal, currentQuota?: number[]): Promise<PlannerLoaded>
   close(): Promise<void>
 }
@@ -42,10 +44,10 @@ export function plannerShanghaiDay(date = new Date()): string {
 }
 
 export function createPlannerReadinessService(deps: {
-  resolveScope(target: PlannerTarget, asOfDay: string): Promise<PlannerScopeEnvelope & { guildLabels?: PlannerGuildLabels }>
+  resolveScope(target: PlannerTarget, asOfDay: string): Promise<PlannerScopeEnvelope & { guildLabels?: PlannerGuildLabels; excludedGuilds?: number }>
   audit(scope: PlannerScopeEnvelope, signal?: AbortSignal): Promise<PlannerDataAudit>
   currentDay(): string
-  readSourceVersion(): Promise<string>
+  readSourceVersion(asOfDay: string): Promise<string>
   models?(scope: PlannerScopeEnvelope, day: string): Promise<{ bundle: Record<string, unknown>; sha256: string } | null>
   snapshot?(scope: PlannerScopeEnvelope, signal?: AbortSignal): Promise<PlannerSnapshotRead>
   publicId?(member: PlannerRawMember): string
@@ -53,7 +55,9 @@ export function createPlannerReadinessService(deps: {
   let closed = false
   let controller: AbortController | null = null
   let pending: Promise<PlannerLoaded> | null = null
-  function load(target: PlannerTarget, signal?: AbortSignal, currentQuota?: number[], includeSnapshot = true): Promise<PlannerLoaded> {
+  // At most one verified, public-ID roster; jobs and audits never use it.
+  let recent: { key: string; expires: number; value: PlannerLoaded } | undefined
+  function load(target: PlannerTarget, signal?: AbortSignal, currentQuota?: number[], purpose: 'job' | 'roster' | 'audit' = 'job'): Promise<PlannerLoaded> {
       if (closed) return Promise.reject(new PlannerProcessError('planner_closed'))
       if (pending) return Promise.reject(new PlannerProcessError('planner_busy'))
       if (!Number.isSafeInteger(target.regionId) || target.regionId <= 0 || typeof target.unionId !== 'string'
@@ -85,32 +89,45 @@ export function createPlannerReadinessService(deps: {
         try {
           ensureActive()
           const asOfDay = deps.currentDay()
-          const before = await read(deps.readSourceVersion())
+          const before = await read(deps.readSourceVersion(asOfDay))
           ensureActive()
           // Keep presentation labels out of the strict Python scope and snapshot hash.
-          const { guildLabels, ...scope } = await read(deps.resolveScope(target, asOfDay))
+          const { guildLabels, excludedGuilds = 0, ...scope } = await read(deps.resolveScope(target, asOfDay))
           ensureActive()
           if (scope.target.regionId !== target.regionId || scope.target.unionId !== target.unionId
               || scope.asOfDay !== asOfDay || scope.ratingMonth !== asOfDay.slice(0, 7)) {
             throw new PlannerProcessError('planner_unavailable')
           }
           if (currentQuota !== undefined) scope.currentQuota = [...currentQuota] as [number, number, number, number]
+          const rosterKey = purpose === 'roster' ? JSON.stringify([before, scope, currentQuota, excludedGuilds, [...(guildLabels ?? [])]]) : undefined
+          if (recent && recent.expires <= Date.now()) recent = undefined
+          if (recent && recent.key === rosterKey && deps.models) {
+            const cached = recent
+            const currentModel = await read(deps.models(scope, asOfDay))
+            if (currentModel && currentModel.sha256 === cached.value.readiness.modelVersion
+                && before === await read(deps.readSourceVersion(asOfDay)) && deps.currentDay() === asOfDay) {
+              ensureActive()
+              return cached.value
+            }
+            recent = undefined
+          }
+          const includeSnapshot = purpose !== 'audit'
           const loaded = includeSnapshot && deps.snapshot ? await deps.snapshot(scope, active.signal) : null
           const data = loaded?.audit ?? await deps.audit(scope, active.signal)
           ensureActive()
           const model = deps.models ? await read(deps.models(scope, asOfDay)) : null
           ensureActive()
-          const after = await read(deps.readSourceVersion())
+          const after = await read(deps.readSourceVersion(asOfDay))
           ensureActive()
           const dataCodes = new Set([...scope.issues, ...data.issues].map(i => i.code))
-          if (before !== after) dataCodes.add('snapshot_changed')
+          if (before !== after || deps.currentDay() !== asOfDay) dataCodes.add('snapshot_changed')
           if (data.dataState === 'ready' && data.dataDay !== asOfDay) dataCodes.add('stale_snapshot')
           const c = data.counts
           const readiness: PlannerReadiness = { status: model && dataCodes.size === 0 ? 'ready' : 'blocked', dataState: data.dataState === 'ready' && dataCodes.size === 0 ? 'ready' : 'blocked',
             asOfDay, dataDay: data.dataDay, ratingMonth: scope.ratingMonth,
             target: { regionId: target.regionId, unionId: target.unionId },
             snapshotVersion: before === after && !dataCodes.has('snapshot_changed') ? createHash('sha256').update(JSON.stringify([before, data.snapshotVersion, scope.scopeKey, model?.sha256 ?? null, 1])).digest('hex') : null,
-            counts: { expectedGuilds: c.expectedGuilds, completeGuilds: c.completeGuilds, activeMembers: c.activeMembers,
+            counts: { expectedGuilds: c.expectedGuilds, completeGuilds: c.completeGuilds, excludedGuilds, activeMembers: c.activeMembers,
               ratedMembers: c.ratedMembers, ownMembers: c.ownMembers, backfillPoints: c.backfillPoints,
               projectedPoints: c.projectedPoints, unprovenPoints: c.unprovenPoints },
             populationEvidence: scope.populationEvidence,
@@ -135,7 +152,17 @@ export function createPlannerReadinessService(deps: {
             bundle = { ...bundle, rating: { ...(bundle.rating as Record<string, unknown>),
               prefixes: plannerRatingPrefixes(loaded.snapshot.members) } }
           }
-          return { readiness, roster, snapshot: { ...loaded.snapshot, snapshotVersion: readiness.snapshotVersion, members, quotaSource: currentQuota === undefined ? 'site' : 'user' }, ...(bundle ? { bundle } : {}) }
+          const inputMembers = members.map((m, i) => {
+            const growthBps = loaded.snapshot!.members[i].growthBps
+            return growthBps == null ? m : { ...m, growthBps }
+          })
+          const value: PlannerLoaded = { readiness, roster, snapshot: { ...loaded.snapshot, snapshotVersion: readiness.snapshotVersion,
+            members: inputMembers, quotaSource: currentQuota === undefined ? 'site' : 'user' } }
+          if (rosterKey && readiness.status === 'ready') {
+            recent = { key: rosterKey, expires: Date.now() + 30_000, value }
+          }
+          return purpose === 'job' && bundle ? { ...value, bundle,
+            sources: loaded.snapshot.members.map((m,i) => ({id:members[i].id,regionId:m.regionId,unionId:m.unionId})) } : value
         } catch (error) {
           if (active.signal.aborted) ensureActive()
           if (error instanceof PlannerProcessError && ['planner_cancelled', 'planner_timeout'].includes(error.code)) throw error
@@ -150,10 +177,12 @@ export function createPlannerReadinessService(deps: {
       return work
   }
   return {
-    inspect: async (target, signal) => (await load(target, signal, undefined, false)).readiness,
+    inspect: async (target, signal) => (await load(target, signal, undefined, 'audit')).readiness,
+    loadRoster: (target, signal, quota) => load(target, signal, quota, 'roster'),
     load,
     async close() {
       closed = true
+      recent = undefined
       controller?.abort()
       await pending?.catch(() => undefined)
     },

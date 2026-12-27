@@ -1,4 +1,4 @@
-import type { PlannerResult, PlannerTimeline } from '../shared/alliancePlanner.ts'
+import type { PlannerAdvice, PlannerResult, PlannerTimeline } from '../shared/alliancePlanner.ts'
 import { PlannerProcessError,runPlannerJsonProcess } from './plannerJsonProcess.ts'
 
 function invalid(): never { throw new PlannerProcessError('planner_invalid_result') }
@@ -65,9 +65,49 @@ export function parsePlannerResult(raw:unknown,input:unknown):PlannerResult {
       || r.hypotheticalTargets !== (request.mode === 'counts') || r.quotaSource !== (snapshot.quotaSource ?? 'site')) return invalid()
   if (assumptions.holdGrowthPercentPer30Days!==request.holdGrowthPercent || assumptions.controlledGrowthIsUserScenario!==true
       || assumptions.unusedGrowthIsAutomaticReserve!==false || optimality.globalOptimalityProven!==false || typeof optimality.bestFound!=='boolean') return invalid()
+  const steps = timeline(r.timeline)
+  let advice: PlannerAdvice | undefined
+  if (r.complete && r.advice != null) {
+    const a = object(r.advice)
+    if (a.referenceCount !== members.length || a.personalCount !== members.filter(m => object(m).growthBps != null).length
+        || !whole(a.nearCount, ids.size) || !Array.isArray(a.near) || a.near.length !== a.nearCount
+        || !Array.isArray(a.prefixes) || a.prefixes.length !== 4
+        || JSON.stringify(a.prefixes) !== JSON.stringify(object(bundle.rating).prefixes)
+        || !a.prefixes.every((n,i,all) => whole(n) && (!i || n >= all[i-1]))
+        || !Array.isArray(a.limits) || a.limits.length !== steps.reduce((sum,s) => sum + s.holds.length, 0)) return invalid()
+    const scenarios: PlannerAdvice['scenarios'] = {}
+    for (const [key, value] of Object.entries(object(a.scenarios))) {
+      if ((key !== 'personal' && key !== 'faster' && key !== 'slip')
+          || (value !== 'passed' && value !== 'changed' && value !== 'unsupported')) return invalid()
+      scenarios[key] = value
+    }
+    const seen = new Set<string>()
+    const near = a.near.map(raw => {
+      const n = object(raw), step = steps.find(s => s.month === n.month)
+      if (!step?.month || !validId(n.id) || !step.powers[n.id] || seen.has(n.id)
+          || !whole(n.high, ids.size) || !whole(n.low, Number(n.high)) || !n.low) return invalid()
+      seen.add(n.id)
+      return { id:n.id, month:step.month, low:Number(n.low), high:Number(n.high) }
+    })
+    seen.clear()
+    const limits = a.limits.map(raw => {
+      const l = object(raw), step = steps.find(s => s.month === l.month)
+      const key = l.month + ':' + l.id
+      if (!step?.month || !validId(l.id) || !step.holds.includes(l.id) || l.date !== step.date || seen.has(key)
+          || l.startPower !== steps[step.month - 1]?.powers[l.id]
+          || (l.personalPower !== undefined && (!power(l.personalPower) || !power(l.startPower) || BigInt(String(l.personalPower)) < BigInt(String(l.startPower))))
+          || !power(l.cap) || !power(l.startPower) || l.plannedPower !== step.powers[l.id] || !power(l.plannedPower)
+          || BigInt(String(l.plannedPower)) < BigInt(String(l.startPower)) || BigInt(String(l.cap)) < BigInt(String(l.plannedPower))) return invalid()
+      seen.add(key)
+      return { id:l.id, month:step.month, date:step.date, startPower:String(l.startPower), plannedPower:String(l.plannedPower), cap:String(l.cap),
+        ...(l.personalPower === undefined ? {} : { personalPower:String(l.personalPower) }) }
+    })
+    advice = { referenceCount:members.length, personalCount:Number(a.personalCount), nearCount:near.length, near,
+      prefixes:[...a.prefixes], populationConfirmed:snapshot.populationEvidence === 'game-total-confirmed', scenarios, limits }
+  }
   return { status:r.status as PlannerResult['status'],complete:Boolean(r.complete),month:r.month as number|null,
     target:{regionId:Number(target.regionId),unionId:String(target.unionId)},targetMode:r.targetMode as PlannerResult['targetMode'],hypotheticalTargets:Boolean(r.hypotheticalTargets),quotaSource:r.quotaSource as PlannerResult['quotaSource'],
-    timeline:timeline(r.timeline),finalRoster,verification:r.complete?checked(r.verification):null,
+    timeline:steps,finalRoster,verification:r.complete?checked(r.verification):null, ...(advice ? {advice} : {}),
     holderCount:Number(r.holderCount),holdPersonDays:Number(r.holdPersonDays),runtimeMs:Number(r.runtimeMs),checked:Number(r.checked),
     alternatives:r.alternatives.map(value=>{const a=object(value);if(!whole(a.month,36)||!whole(a.holderCount)||!text(a.choiceLabel,100))return invalid()
       return {month:Number(a.month),holderCount:Number(a.holderCount),choiceLabel:String(a.choiceLabel),verification:checked(a.verification),timeline:timeline(a.timeline)}}),

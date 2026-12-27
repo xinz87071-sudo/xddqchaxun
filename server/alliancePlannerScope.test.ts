@@ -81,6 +81,7 @@ describe('planner scope', () => {
       catalog: catalog([retired]), catalogVersion: 'synthetic', fullUnionPool: pool,
       excludedUnionIds: new Set(['test-b', 'retired-c']) })
     expect(scope.guilds.map(g => g.unionId)).toEqual(['test-a'])
+    expect(scope.excludedGuilds).toBe(2)
     expect(scope.guildLabels.has('test-b')).toBe(false)
     expect(scope.guilds.every(g => g.disposition === 'active')).toBe(true)
     expect(scope.issues.map(i => i.code)).not.toContain('pool_incomplete')

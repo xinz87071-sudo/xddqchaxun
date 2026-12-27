@@ -12,6 +12,7 @@ from planner_local_data import strict_pairs, reject_constant
 from xddq_planner.planner import prepare, verify_sequential
 from xddq_planner.quota import quota_plan
 from xddq_planner.search import plan_sequential
+from xddq_planner.advice import assess
 
 
 def run_plan(snapshot, request, bundle):
@@ -34,6 +35,8 @@ def run_plan(snapshot, request, bundle):
         if (not re.fullmatch(r'member_[A-Za-z0-9_-]{32}', str(m.get('id')))
                 or m['id'] in seen or type(m.get('rate')) is not int or not 0 <= m['rate'] <= 4
                 or type(m.get('own')) is not bool or not isinstance(m.get('name'), str) or len(m['name']) > 100):
+            raise ValueError('planner_invalid_input')
+        if 'growthBps' in m and (type(m['growthBps']) is not int or not 0 <= m['growthBps'] <= 10000):
             raise ValueError('planner_invalid_input')
         power_int(m['power']); seen.add(m['id'])
     own = [m for m in members if m['own']]
@@ -87,6 +90,7 @@ def run_plan(snapshot, request, bundle):
             'target':snapshot['target'],'targetMode':request['mode'],'hypotheticalTargets':request['mode']=='counts',
             'quotaSource':snapshot.get('quotaSource','site'),
             'timeline':result.get('timeline',[]),'finalRoster':final,
+            'advice':assess(p, result, members, env) if result.get('complete') else None,
             'verification':result.get('verification'),
             'holderCount':result.get('holderCount',0),'holdPersonDays':result.get('holdPersonDays',0),
             'runtimeMs':result.get('runtimeMs',0),'checked':result.get('checked',0),

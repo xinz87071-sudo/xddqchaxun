@@ -60,16 +60,17 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
   }
   if (!valid) {
     block('scope_unresolved', '实际服范围尚无法唯一确认')
-    return { ...scope, guildLabels }
+    return { ...scope, guildLabels, excludedGuilds: 0 }
   }
   // Site-managed exclusions are never collected into the full union pool, so
   // they cannot be part of the expected guild denominator. Keeping them would
   // permanently block every range that still lists a retired alliance.
   const excluded = input.excludedUnionIds
+  const skipped = new Set<string>()
   if (excluded?.has(input.target.unionId)) block('pool_incomplete', '目标妖盟已停用，不在当前目录范围内')
   const guilds = new Map<string, PlannerScopeEnvelope['guilds'][number]>()
   for (const unionId of region.unionIds ?? []) {
-    if (excluded?.has(unionId)) continue
+    if (excluded?.has(unionId)) { skipped.add(unionId); continue }
     guilds.set(unionId, { unionId, sourceRegionIds: scope.sourceRegionIds.slice(), homeServerId: null,
       expectedMembers: null, disposition: 'failed', queriedAt: null })
   }
@@ -78,8 +79,12 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
     const source = unsigned(row.source_region_id)
     const home = unsigned(row.server_id)
     const unionId = String(row.union_id ?? '').trim()
-    if (!source || !unionId || excluded?.has(unionId)) continue
+    if (!source || !unionId) continue
     const owner = resolver(source, unionId, home)
+    if (excluded?.has(unionId)) {
+      if (owner === region) skipped.add(unionId)
+      continue
+    }
     if (!owner) {
       if (scope.sourceRegionIds.includes(source)) block('pool_incomplete', '存在范围无法确认的目录目标')
       continue
@@ -117,5 +122,5 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
       || (input.fullUnionPool.total != null && (input.fullUnionPool.results?.length ?? 0) < input.fullUnionPool.total)) {
     block('pool_incomplete', '已知妖盟目录或成员列表尚不完整')
   }
-  return { ...scope, guildLabels }
+  return { ...scope, guildLabels, excludedGuilds: skipped.size }
 }

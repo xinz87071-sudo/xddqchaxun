@@ -27,7 +27,9 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
 }
 export const readPlannerMembers = (target?: PlannerTarget, quota?: number[], signal?: AbortSignal) =>
   request<PlannerMembersResponse>(root + '/members' + query(target, quota), { signal })
-export const startPlannerJob = (input: PlannerRequest, target?: PlannerTarget, signal?: AbortSignal) =>
+export const readSavedPlannerJob = (target?: PlannerTarget, signal?: AbortSignal) =>
+  request<{job: PlannerJob | null}>(root + '/saved' + query(target), { signal }).then(data => data.job)
+export const startPlannerJob = (input: Omit<PlannerRequest, 'budgetMs'>, target?: PlannerTarget, signal?: AbortSignal) =>
   request<PlannerJob>(root + '/jobs' + query(target), { method: 'POST', body: JSON.stringify(input), signal })
 export const readPlannerJob = (id: string, target?: PlannerTarget, signal?: AbortSignal) =>
   request<PlannerJob>(root + '/jobs/' + encodeURIComponent(id) + query(target), { signal })

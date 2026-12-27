@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { PlannerJob, PlannerReadiness, PlannerRequest, PlannerResult, PlannerTarget } from '../shared/alliancePlanner.ts'
 import { PlannerProcessError } from './plannerJsonProcess.ts'
+import type { PlannerSource } from './alliancePlannerSaved.ts'
 
 const invalid = () => { throw new PlannerProcessError('planner_invalid_input') }
 export function parsePlannerRequest(raw: unknown): PlannerRequest {
@@ -29,7 +30,8 @@ export function parsePlannerRequest(raw: unknown): PlannerRequest {
 }
 
 export function createPlannerJobs(deps: {
-  prepare(target: PlannerTarget, request: PlannerRequest, signal: AbortSignal): Promise<{ readiness: PlannerReadiness; input?: unknown }>
+  prepare(target: PlannerTarget, request: PlannerRequest, signal: AbortSignal): Promise<{ readiness: PlannerReadiness; input?: unknown; sources?: PlannerSource[] }>
+  save?(owner: number, job: PlannerJob, sources?: PlannerSource[]): void
   run(input: unknown, signal: AbortSignal): Promise<PlannerResult>
 }) {
   const jobs = new Map<string,{ owner: number; job: PlannerJob }>()
@@ -62,6 +64,15 @@ export function createPlannerJobs(deps: {
             const result = await deps.run(prepared.input,controller.signal)
             if (controller.signal.aborted) throw new PlannerProcessError('planner_cancelled')
             job.status=result.status; job.result=result
+            if (result.advice) {
+              const { completeGuilds, expectedGuilds, excludedGuilds = 0 } = prepared.readiness.counts
+              result.advice.coverage = { completeGuilds, expectedGuilds, excludedGuilds }
+            }
+            if (result.status === 'succeeded' && result.complete && deps.save) {
+              job.completedAt = new Date().toISOString()
+              try { deps.save(owner, job, prepared.sources) }
+              catch { job.saveFailed = true }
+            }
           }
         } catch (error) {
           if (job.status !== 'cancelled') {
@@ -71,7 +82,7 @@ export function createPlannerJobs(deps: {
               ? error.code : 'planner_unavailable'
           }
         } finally {
-          clearTimeout(timer); job.completedAt=new Date().toISOString()
+          clearTimeout(timer); job.completedAt ??= new Date().toISOString()
           release(job.id)
         }
       })

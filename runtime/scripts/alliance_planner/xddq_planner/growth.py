@@ -77,7 +77,7 @@ def _js_round(x: float) -> int:
 
 
 def step_power(power: Any, days: int, *, hold: bool = False, percent: float | None = None,
-               cohorts: dict) -> str:
+               cohorts: dict, member_id: str | None = None) -> str:
     """推进一次妖力。
 
     - hold：低速成长（1.5%/30 天）
@@ -95,7 +95,13 @@ def step_power(power: Any, days: int, *, hold: bool = False, percent: float | No
         factor = _js_round((1 + percent / 100 * days / 30) * 1_000_000)
         return str(p * factor // 1_000_000)
     if cohorts.get("_localPolicy") is not None:
-        return cohorts["_localPolicy"].grow(str(p), days)
+        base = int(cohorts["_localPolicy"].grow(str(p), days))
+        bps = cohorts.get("personalBps", {}).get(member_id)
+        if bps is not None:
+            personal = p + p * bps * days // 300000
+            return str((base + personal) // 2)
+        extra = cohorts.get("extraGrowthBps", 0)
+        return str(base + p * extra * days // 300000)
     gain = _whole(cohort_for(power, cohorts)["effectiveDailyGain"])
     return str(p + gain * days)
 

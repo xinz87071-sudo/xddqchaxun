@@ -170,6 +170,20 @@ runpy.run_path(${JSON.stringify(path.join(scripts, 'planner_original.py'))},run_
     const approved = await readyResponse.json() as PlannerReadiness
     expect(approved.status).toBe('ready')
     expect(approved.snapshotVersion).not.toBe(report.snapshotVersion)
+    const displayRoster = async () => {
+      const response = await fetch(`${base}/local-data/alliance-planner/members?regionId=101&unionId=${union}`, { headers })
+      expect(response.status).toBe(200)
+      return await response.json() as { readiness: PlannerReadiness; members: unknown[] }
+    }
+    const beforeProof = await displayRoster()
+    expect(beforeProof.readiness.status).toBe('ready')
+    const proofFile = path.join(dir, 'runtime/outputs/full_member_pool/full_member_proof_latest.json')
+    await writeFile(proofFile, JSON.stringify({ status: 'complete', members: [] }))
+    try {
+      expect((await displayRoster()).readiness.snapshotVersion).not.toBe(beforeProof.readiness.snapshotVersion)
+    } finally {
+      await rm(proofFile)
+    }
     const positive = await fetch(`${base}/local-data/alliance-planner/jobs?regionId=101&unionId=${union}`, { method:'POST',
       headers:{...headers,Origin:base,'Content-Type':'application/json'},body:JSON.stringify({snapshotVersion:approved.snapshotVersion,
         mode:'counts',counts:[0,0,0,0,1],namedIds:[],protectedIds:[],capacity:65,currentQuota:null}) })
@@ -183,6 +197,13 @@ runpy.run_path(${JSON.stringify(path.join(scripts, 'planner_original.py'))},run_
     }
     expect(finished.status).toBe('succeeded')
     expect(finished.result?.verification.admissionsAndSlotsChecked).toBe(true)
+    const saved = await fetch(`${base}/local-data/alliance-planner/saved?regionId=101&unionId=${union}`,{headers})
+    expect(saved.status).toBe(200)
+    expect(saved.headers.get('cache-control')).toContain('no-store')
+    const restored = await saved.json() as {job:{id:string;result:unknown}}
+    expect(restored.job.id).toBe(positiveJob.id)
+    expect(restored.job.result).toEqual(finished.result)
+    expect(JSON.stringify(restored)).not.toMatch(/synthetic-http-1|baseQuotas|scopeKeys|reportSha256|dbPath/)
     expect(JSON.stringify(finished)).not.toMatch(/synthetic-http-1|baseQuotas|scopeKeys|reportSha256|dbPath/)
     // A real collected rating is mandatory even after an approved model has
     // succeeded. A direct POST with manual quota must re-audit, not reuse
@@ -214,6 +235,9 @@ with closing(sqlite3.connect(sys.argv[1])) as c,c:
     expect(rejected.status).toBe('failed')
     expect(rejected.error).toBe('planner_snapshot_changed')
     expect(rejected.result).toBeUndefined()
+    const preserved = await fetch(base + '/local-data/alliance-planner/saved',{headers})
+    expect(preserved.status).toBe(200)
+    expect(await preserved.json()).toMatchObject({job:{id:positiveJob.id,status:'succeeded'}})
     // Revoking the disposable approved fixture restores fail-closed behavior.
     await rm(path.join(dir,'runtime/config/alliance_planner_models.json'))
     expect((await fetch(base + '/local-data/alliance-planner/unknown', { headers })).status).toBe(404)

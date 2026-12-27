@@ -11,6 +11,7 @@ const result = { status: 'succeeded', complete: true } as PlannerResult
 
 it('defaults hold to 1.5 and rejects hidden models, wrong grades and oversized counts', () => {
   expect(parsePlannerRequest(input()).holdGrowthPercent).toBe(1.5)
+  expect(parsePlannerRequest(input()).budgetMs).toBe(5000)
   for (const change of [{ ready: true }, { specialGrowth: [] }, { counts: [true,0,0,0,1] },
     { counts: [0,0,0,0,201] }, { holdGrowthPercent: NaN }, { capacity: 0 }, { budgetMs: 10001 }]) {
     expect(() => parsePlannerRequest({ ...input(), ...change })).toThrow()
@@ -60,6 +61,15 @@ it('cancellation aborts the worker and does not release capacity before cleanup'
   expect(() => jobs.start(2,target,parsePlannerRequest(input()))).toThrow()
   release(); await jobs.close()
   expect(JSON.stringify(jobs.get(1,job.id))).not.toContain('private-path')
+})
+
+it('keeps the verified result available and marks a failed durable save', async () => {
+  const save = vi.fn(() => { throw new Error('disk full') })
+  const jobs = createPlannerJobs({prepare:async () => ({readiness:readiness(true),input:{}}), run:async () => result, save})
+  const job = jobs.start(1,target,parsePlannerRequest(input()))
+  await vi.waitFor(() => expect(jobs.get(1,job.id)).toMatchObject({status:'succeeded',result,saveFailed:true}))
+  expect(save).toHaveBeenCalledOnce()
+  await jobs.close()
 })
 
 it('cleans up on hard timeout and masks internal failures', async () => {

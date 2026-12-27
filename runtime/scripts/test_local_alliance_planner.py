@@ -40,6 +40,52 @@ class WorkerTests(unittest.TestCase):
         b=bundle(); b['status']='candidate'
         with self.assertRaises(ValueError): self.module().run_plan(snapshot(),request(),b)
 
+    def test_monthly_retirement_waits_for_arrival_only_if_member_stays_cloud(self):
+        s = snapshot()
+        s['members'][0].update(power='1300', rate=4, growthBps=1000)
+        s['members'][1].update(power='1200', rate=3, growthBps=1000)
+        s['members'][2].update(power='1190', rate=4, growthBps=1000)
+        s['members'].append(dict(id='member_'+'d'*32, power='1170', name='outside', rate=3, own=False))
+        s['members'].append(dict(id='member_'+'e'*32, power='10', name='cloud', rate=0, own=True))
+        r = request()
+        entrant = s['members'][2]['id']
+        r.update(mode='named', counts=[0]*5, namedIds=[entrant], budgetMs=600)
+        b = bundle()
+        b['rating']['prefixes'] = [3,4,4,4]
+        plan = self.module().run_plan(s, r, b)
+        self.assertTrue(all(plan['verification'].values()))
+        self.assertEqual(plan['timeline'][0]['events'], [])
+        self.assertEqual([e['type'] for e in plan['timeline'][1]['events']], ['retire', 'arrival'])
+        advice = plan['advice']
+        self.assertEqual(advice['limits'], [dict(id=entrant, month=1, date='2026-12-01',
+            startPower='1190', plannedPower='1206', cap='1246', personalPower='1305')])
+        self.assertEqual(advice['scenarios'], dict(faster='passed', personal='passed', slip='passed'))
+        self.assertEqual((advice['personalCount'], advice['nearCount']), (3, 3))
+        self.assertIn(dict(id=entrant, month=1, low=4, high=4), advice['near'])
+        # A slower competitor still allows the baseline but rules out the
+        # wider ceiling; lowering their power further breaks both scenarios.
+        slower = copy.deepcopy(s)
+        slower['members'][3].update(growthBps=0)
+        guarded = self.module().run_plan(slower, r, b)['advice']
+        self.assertEqual(guarded['scenarios']['personal'], 'passed')
+        self.assertEqual(guarded['limits'][0]['cap'], '1206')
+        slower['members'][3].update(power='1100')
+        risky = self.module().run_plan(slower, r, b)['advice']
+        self.assertEqual(risky['scenarios']['personal'], 'changed')
+        self.assertEqual(risky['scenarios']['slip'], 'changed')
+        self.assertEqual(risky['limits'][0]['cap'], '1206')
+        b['rating']['prefixes'] = [2,3,4,5]
+        early = self.module().run_plan(s, r, b)
+        self.assertEqual(early['timeline'][0]['events'][0]['type'], 'retire')
+        self.assertTrue(all(early['verification'].values()))
+
+    def test_untrusted_growth_inputs_do_not_reach_calculation(self):
+        for field in (-1, '150', True, 10001):
+            s = snapshot()
+            s['members'][0]['growthBps'] = field
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'planner_invalid_input'):
+                self.module().run_plan(s, request(), bundle())
+
     def test_forged_snapshot_version_and_foreign_name_are_rejected(self):
         for change in ('version','target'):
             r=request()

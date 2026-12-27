@@ -10,7 +10,7 @@ export interface PlannerDataAudit {
   counts: PlannerReadiness['counts']
   issues: PlannerIssue[]
 }
-export interface PlannerRawMember { playerId: string; regionId: number; serverId: number; unionId: string; name: string; power: string; rate: number; own: boolean }
+export interface PlannerRawMember { playerId: string; regionId: number; serverId: number; unionId: string; name: string; power: string; rate: number; own: boolean; growthBps?: number }
 export interface PlannerRawSnapshot {
   asOfDay: string; ratingMonth: string; scopeKey: string; catalogVersion: string; target: PlannerScopeEnvelope['target']
   currentQuota: number[]; populationEvidence: PlannerReadiness['populationEvidence']; snapshotVersion: string; members: PlannerRawMember[]
@@ -101,7 +101,9 @@ export function createPlannerDataRunner(config: { python: string; scriptPath: st
             || !Number.isSafeInteger(m.rate) || Number(m.rate) < 0 || Number(m.rate) > 4 || typeof m.own !== 'boolean'
             || m.own !== (m.unionId === scope.target.unionId) || ids.has(m.playerId)) throw new PlannerProcessError('planner_invalid_result')
         ids.add(m.playerId)
-        return { playerId: m.playerId, regionId: Number(m.regionId), serverId: Number(m.serverId), unionId: m.unionId, name: m.name, power: m.power, rate: Number(m.rate), own: m.own }
+        if (m.growthBps !== undefined && (!Number.isSafeInteger(m.growthBps) || Number(m.growthBps) < 0 || Number(m.growthBps) > 10000)) throw new PlannerProcessError('planner_invalid_result')
+        return { playerId: m.playerId, regionId: Number(m.regionId), serverId: Number(m.serverId), unionId: m.unionId, name: m.name, power: m.power, rate: Number(m.rate), own: m.own,
+          ...(m.growthBps !== undefined ? { growthBps: Number(m.growthBps) } : {}) }
       })
       if (members.filter(m => m.own).length !== audit.counts.ownMembers) throw new PlannerProcessError('planner_invalid_result')
       return { audit, snapshot: { asOfDay: scope.asOfDay, ratingMonth: scope.ratingMonth, scopeKey: scope.scopeKey,

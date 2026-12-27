@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { PlannerRosterMember, PlannerReadiness, PlannerTarget } from '../shared/alliancePlanner.ts'
+import type { PlannerJob, PlannerRosterMember, PlannerReadiness, PlannerTarget } from '../shared/alliancePlanner.ts'
 import type { GuildAccessUser } from './guildAccess.ts'
 import { createPlannerJobs, parsePlannerRequest } from './alliancePlannerJobs.ts'
 import { PlannerProcessError } from './plannerJsonProcess.ts'
@@ -32,6 +32,7 @@ export function createAlliancePlannerRouteHandler(options: {
   inspect(target: PlannerTarget, signal?: AbortSignal): Promise<PlannerReadiness>
   members?(target: PlannerTarget, signal?: AbortSignal, quota?: number[]): Promise<{ readiness: PlannerReadiness; members: PlannerRosterMember[]; currentQuota: number[] | null }>
   jobs?: ReturnType<typeof createPlannerJobs>
+  saved?(owner: number, target?: PlannerTarget): PlannerJob | null
   resolveTarget(user: GuildAccessUser, url: URL): Promise<PlannerTarget>
   sendJson(res: ServerResponse, status: number, value: unknown): void
   allowRead(req: IncomingMessage, res: ServerResponse): boolean
@@ -47,9 +48,10 @@ export function createAlliancePlannerRouteHandler(options: {
     const readiness = url.pathname === root + '/readiness'
     const members = url.pathname === root + '/members' && Boolean(options.members)
     const start = url.pathname === root + '/jobs' && Boolean(options.jobs)
+    const saved = url.pathname === root + '/saved' && Boolean(options.saved)
     const match = url.pathname.match(/^\/local-data\/alliance-planner\/jobs\/([a-f0-9-]{36})$/)
     const jobId = options.jobs && match ? match[1] : null
-    if (!readiness && !members && !start && !jobId) return send(404, 'planner_route_not_found')
+    if (!readiness && !members && !start && !jobId && !saved) return send(404, 'planner_route_not_found')
     const methods = start ? ['POST'] : jobId ? ['GET','DELETE'] : ['GET']
     if (!methods.includes(req.method ?? '')) { res.setHeader('Allow', methods.join(', ')); return send(405, 'method_not_allowed') }
     const keys = [...url.searchParams.keys()]
@@ -70,6 +72,24 @@ export function createAlliancePlannerRouteHandler(options: {
     req.once('aborted', abort); res.once('close', closed)
     try {
       if (req.aborted || res.destroyed) { abort(); return true }
+      if (saved) {
+        if (!Number.isSafeInteger(user.id) || user.id! < 1) return send(401, 'authentication_required')
+        const explicit = keys.length ? await options.resolveTarget(user, url) : undefined
+        const job = options.saved!(user.id!, explicit)
+        if (job) {
+          const targetUrl = new URL(url)
+          targetUrl.searchParams.set('regionId', String(job.target.regionId))
+          targetUrl.searchParams.set('unionId', job.target.unionId)
+          const allowed = explicit ?? await options.resolveTarget(user, targetUrl)
+          if (allowed.regionId !== job.target.regionId || allowed.unionId !== job.target.unionId) return send(404, 'planner_job_not_found')
+        }
+        if (!disconnected && !res.destroyed) {
+          res.setHeader('Cache-Control','private, no-store')
+          options.audit(req,user,{action:'saved',status:job ? 'found' : 'empty'})
+          options.sendJson(res,200,{job})
+        }
+        return true
+      }
       const target = await options.resolveTarget(user, url)
       if (disconnected) return true
       let result: unknown, status = 200

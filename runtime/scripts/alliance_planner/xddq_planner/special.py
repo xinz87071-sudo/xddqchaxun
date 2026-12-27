@@ -141,8 +141,11 @@ def personal_step(*, rows: list[dict], member_id: str, month: int, power: Any, d
         actions.append({"id": member_id, "month": month, "kind": "target",
                         "power": str(nxt), "requestedPower": target["power"]})
     else:
-        nxt = int(step_power(power, days, hold=hold,
+        nxt = int(step_power(power, days, hold=hold, member_id=member_id,
                              percent=rate["percent"] if rate else percent, cohorts=cohorts))
+        if hold:
+            nxt = cohorts.get("trialCaps", {}).get((month, member_id), nxt)
+            nxt += int(power) * cohorts.get("holdSlipBps", 0) * days // 300000
     if rate and not target:
         actions.append({"id": member_id, "month": month, "kind": "rate",
                         "percent": rate["percent"], "power": str(nxt)})

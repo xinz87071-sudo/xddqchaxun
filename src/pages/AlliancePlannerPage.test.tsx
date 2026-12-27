@@ -3,13 +3,13 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { PlannerReadiness, PlannerResult } from '../../shared/alliancePlanner'
-const h = vi.hoisted(() => ({ members: vi.fn(), start: vi.fn(), read: vi.fn(), cancel: vi.fn(), download: vi.fn(), search: vi.fn(),
+const h = vi.hoisted(() => ({ saved: vi.fn(), members: vi.fn(), start: vi.fn(), read: vi.fn(), cancel: vi.fn(), download: vi.fn(), search: vi.fn(),
   setParams: vi.fn(), params: new URLSearchParams(), user: { id: 1, role: 'member', region_id: 101, union_id: 'test-a', alliance_name: '测试本盟' } as {
     id: number; role: string; region_id: number; union_id: string; alliance_name?: string } }))
 vi.mock('../auth/AuthContext', () => ({ useAuth: () => ({ user: h.user }) }))
 vi.mock('../router', () => ({ useSearchParams: () => [h.params, h.setParams] }))
 vi.mock('../localData/client', () => ({ fetchLocalSearch: h.search }))
-vi.mock('../localData/alliancePlanner', () => ({ readPlannerMembers: h.members, startPlannerJob: h.start,
+vi.mock('../localData/alliancePlanner', () => ({ readSavedPlannerJob:h.saved, readPlannerMembers: h.members, startPlannerJob: h.start,
   readPlannerJob: h.read, cancelPlannerJob: h.cancel, downloadPlannerJson: h.download }))
 import { AlliancePlannerPage } from './AlliancePlannerPage'
 const memberId = 'member_' + 'a'.repeat(32), candidateId = 'member_' + 'b'.repeat(32)
@@ -33,6 +33,7 @@ let root: Root, container: HTMLDivElement
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); h.params = new URLSearchParams(); h.setParams.mockReset()
   h.user = { id: 1, role: 'member', region_id: 101, union_id: 'test-a', alliance_name: '测试本盟' }
+  h.saved.mockReset().mockResolvedValue(null)
   h.members.mockReset().mockResolvedValue(response()); h.start.mockReset(); h.read.mockReset(); h.cancel.mockReset(); h.download.mockReset(); h.search.mockReset()
   container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container)
 })
@@ -50,6 +51,53 @@ const input = async (id: string, value: string) => act(async () => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value)
   el.dispatchEvent(new Event('input', { bubbles: true }))
 })
+it('restores the last successful guild before preflight and keeps it on edits, failed preflight and cancelled replan', async () => {
+  const previous = { regionId:102, unionId:'last' }
+  h.saved.mockResolvedValue({id:'old', status:'succeeded', target:previous, result:{...result,target:previous}})
+  await act(async () => root.render(<AlliancePlannerPage />))
+  expect(h.members).toHaveBeenCalledTimes(1)
+  expect(h.members.mock.calls[0][0]).toEqual(previous)
+  expect(h.saved).toHaveBeenCalledTimes(1)
+  expect(container.textContent).toContain('上次合盟方案')
+  await input('#ap-capacity','80')
+  await click('按评级人数')
+  await input('#ap-count-1','1')
+  expect(container.textContent).toContain('上次合盟方案')
+  h.start.mockResolvedValue({id:'attempt',status:'cancelled',target:previous})
+  await click('开始规划')
+  expect(container.textContent).toContain('已取消')
+  await click('查看上次成功方案')
+  h.members.mockRejectedValueOnce(new Error('预检出错'))
+  await click('重新预检')
+  expect(container.textContent).toContain('预检出错')
+  expect(container.textContent).toContain('上次合盟方案')
+  expect(container.textContent).toContain('9007199254740993123')
+  h.user = { ...h.user, id:2 }
+  h.saved.mockResolvedValue(null)
+  await act(async () => root.render(<AlliancePlannerPage />))
+  expect(container.querySelector('.ap-result')).toBeNull()
+})
+it('uses explicit URL scope, shows a measured cap overrun and identifies the first critical rank', async () => {
+  h.params = new URLSearchParams({regionId:'101',unionId:'test-a'})
+  const step = { ...result.timeline[0], month:1,date:'2026-12-01',holds:[memberId] }
+  h.saved.mockResolvedValue({ id:'old', status:'succeeded', target,
+    result:{ ...result, month:1, holderCount:1, timeline:[...result.timeline, step],
+      advice:{referenceCount:90, personalCount:60, populationConfirmed:false, prefixes:[4,13,28,43],
+        coverage:{completeGuilds:2,expectedGuilds:2,excludedGuilds:1},
+        nearCount:1, near:[{id:memberId,month:1,low:14,high:14}], scenarios:{personal:'changed'},
+        limits:[{id:memberId,month:1,date:step.date,startPower:'1000',plannedPower:'1100',cap:'1200',personalPower:'1500'}]} },
+    tracking:{day:'2026-11-10',expected:1,inGuild:[memberId],powers:{[memberId]:'1201'}} })
+  await act(async () => root.render(<AlliancePlannerPage />))
+  expect(h.saved.mock.calls[0][0]).toEqual(target)
+  expect(container.textContent).toContain('合成成员已超出建议上限')
+  expect(container.textContent).toContain('不卡预计')
+  await click('展开明细')
+  expect(container.textContent).toContain('巅峰第 5–13 名')
+  expect(container.textContent).toContain('精锐第 14–28 名')
+  expect(container.textContent).toContain('逍遥第 29–43 名')
+  expect(container.textContent).toContain('合成成员（第 1 次月初，第 14 名）')
+  expect(container.textContent).toContain('未纳入停用妖盟 1 个')
+})
 it('shows actual blockers, defaults controlled growth to 1.5, and never starts on mount', async () => {
   h.members.mockResolvedValue(response(false))
   await act(async () => root.render(<AlliancePlannerPage />))
@@ -62,16 +110,16 @@ it('shows actual blockers, defaults controlled growth to 1.5, and never starts o
 it('explains collected-rating eligibility and never submits missing-rating data even with validated models', async () => {
   const readiness = { ...ready(), status: 'blocked', dataState: 'blocked',
     issues: [{ code: 'rating_missing', message: '缺少当月真实游戏评级' }] } as PlannerReadiness
-  h.members.mockResolvedValue({ readiness, currentQuota: [1,1,1,1], members: [] })
+  h.members.mockResolvedValue({ readiness, currentQuota: null, members: [] })
   await act(async () => root.render(<AlliancePlannerPage />))
-  expect(container.textContent).toContain('仅已采集当月有效游戏评级的妖盟可计算')
-  expect(container.textContent).toContain('人工评级不能代替采集评级')
+  expect(container.textContent).toContain('缺少当月真实游戏评级')
   await click('按评级人数')
   await input('#ap-count-0', '1')
   expect(button('开始规划').disabled).toBe(true)
   await click('开始规划')
   expect(h.start).not.toHaveBeenCalled()
-  expect(container.querySelectorAll('.ap-member')).toHaveLength(0)
+  expect(container.querySelector<HTMLButtonElement>('.ap-protect-trigger')?.disabled).toBe(true)
+  expect(container.querySelector('.pc-member-dialog')).toBeNull()
 })
 it('submits public selections, polls a real job contract and exports the verified result', async () => {
   vi.useFakeTimers()
@@ -80,15 +128,96 @@ it('submits public selections, polls a real job contract and exports the verifie
   await act(async () => root.render(<AlliancePlannerPage />))
   await click('按评级人数')
   await input('#ap-count-0', '1')
-  await act(async () => container.querySelector<HTMLInputElement>(`input[aria-label="保护 合成成员"]`)!.click())
+  await press('.ap-protect-trigger')
+  await press('.pc-member-card')
+  await click('完成')
   await click('开始规划')
   expect(h.start.mock.calls[0][0]).toMatchObject({ counts: [1,0,0,0,0], protectedIds: [memberId], holdGrowthPercent: 1.5, snapshotVersion: 'a'.repeat(64) })
+  expect(h.start.mock.calls[0][0]).not.toHaveProperty('budgetMs')
   await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
-  expect(container.textContent).toContain('独立回放通过')
+  expect(container.textContent).not.toContain('独立回放通过')
   expect(container.textContent).toContain('9007199254740993123')
-  expect(container.textContent).toContain('不保证全局最优')
+  expect(container.textContent).not.toContain('不保证全局最优')
+  expect(container.textContent).not.toContain('名额来源')
+  expect(container.textContent).not.toContain('synthetic-rule')
   await click('导出 JSON')
   expect(h.download.mock.calls[0][0]).toEqual(result)
+})
+async function showPlan(plan: PlannerResult) {
+  h.start.mockResolvedValue({ id: 'result-job', target, status: plan.status, result: plan })
+  await act(async () => root.render(<AlliancePlannerPage />))
+  await click('按评级人数')
+  await input('#ap-count-0', '1')
+  await click('开始规划')
+  return container.querySelector<HTMLElement>('.ap-result')!
+}
+it('renders the five rating shares in site order using the verified 68-person roster', async () => {
+  const counts = [9, 8, 14, 13, 24]
+  const view = await showPlan({ ...result, finalRoster: Array.from({ length: 68 }, (_, i) => ({
+    id: String(i), name: `成员${i}`, power: String(500 - i),
+  })), timeline: [{ ...result.timeline[0], countsBefore: counts, countsAfter: counts }] })
+  const after = view.querySelectorAll('.ap-distribution')[1]
+  expect(after.textContent).toContain('共 68 人')
+  const segments = [...after.querySelectorAll<HTMLElement>('.ap-grade-bar span')]
+  expect(segments.map(s => Number(s.style.flexGrow))).toEqual(counts)
+  expect(segments.map(s => s.style.backgroundColor)).toEqual(['s','a','b','c','d'].map(t => `var(--rating-fill-${t})`))
+  expect(view.querySelector('.ap-result-fold')?.hasAttribute('open')).toBe(false)
+  await press('.ap-result-fold summary')
+  expect(view.querySelector('.ap-result-fold')?.hasAttribute('open')).toBe(true)
+})
+it('compares actual and planned grades and preserves the order of transfers and arrivals', async () => {
+  const step = result.timeline[0]
+  const view = await showPlan({ ...result, month: 1, holderCount: 1, holdPersonDays: 27,
+    timeline: [
+      { ...step, countsBefore: [0,0,0,0,1], countsAfter: [0,0,0,0,1] },
+      { ...step, month: 1, date: '2026-12-01', holds: [memberId], countsBefore: [0,0,0,1,0], countsAfter: [1,0,1,0,0],
+        quotaAfter: [2,0,2,0], events: [
+          { type: 'retire', id: 'old', label: '离盟成员' },
+          { type: 'quota', from: 1, to: 0, count: 1 },
+          { type: 'arrival', id: 'new', label: '新成员', tier: 0 },
+          { type: 'quota', from: 3, to: 2, count: 1 },
+          { type: 'arrival', id: 'next', label: '另一位', tier: 2 },
+        ] },
+    ], finalRoster: [{ id: 'new', name: '新成员', power: '9007199254740993123' },
+      { id: 'next', name: '另一位', power: '9007199254740993124' }] })
+  const [before, after] = view.querySelectorAll('.ap-distribution')
+  expect(before.textContent).toContain('共 1 人')
+  expect(after.textContent).toContain('共 2 人')
+  expect([...after.querySelectorAll('.ap-grade-legend li')].map(item => item.textContent))
+    .toEqual(['至尊1','巅峰0','精锐1','逍遥0','云游0'])
+  expect([...after.querySelectorAll<HTMLElement>('.ap-grade-bar span')].map(item => item.style.flexGrow)).toEqual(['1','1'])
+  expect(view.textContent).toContain('模拟招募')
+  expect(view.textContent).toContain('2026-12-01')
+  expect(view.querySelectorAll('.ap-step')).toHaveLength(2)
+  const actions = view.querySelectorAll('.ap-step')[1].querySelectorAll('.ap-event')
+  expect([...actions].map(e => e.querySelector('strong')?.textContent)).toEqual(['卡增长','退盟','调档','入盟','调档','入盟'])
+  expect(actions[0].textContent).toContain('合成成员')
+  expect(actions[3].querySelector('.ap-tier')?.textContent).toBe('至尊')
+  expect(view.querySelector('.ap-step-quota')).toBeNull()
+  await click('展开明细')
+  expect(view.querySelectorAll('.ap-step-quota')).toHaveLength(2)
+  expect(view.querySelectorAll('.ap-step-quota')[1].textContent).toContain('至尊1 → 2')
+  expect(view.querySelector('.ap-step .ap-distribution')?.textContent).toContain('共 1 人')
+  await click('收起明细')
+  expect(view.querySelector('.ap-step-quota')).toBeNull()
+  expect(view.querySelector('tbody tr')?.textContent).toContain('另一位')
+  expect(view.querySelector('tbody tr')?.textContent).toContain('9007199254740993124')
+})
+it('does not count uncertain grades twice or turn unavailable ratings into zeroes', async () => {
+  const view = await showPlan({ ...result, timeline: [{ ...result.timeline[0], countsBefore: null, countsAfter: [1,1,0,0,0] }] })
+  const [before, after] = view.querySelectorAll('.ap-distribution')
+  expect(before.textContent).toContain('暂无评级数据')
+  expect(after.textContent).toContain('共 1 人')
+  expect(after.textContent).toContain('可能计入多个档位')
+  expect(view.querySelector('.ap-grade-bar')).toBeNull()
+  expect(view.textContent).not.toContain('NaN')
+})
+it('does not present a limited attempt as an empty final roster', async () => {
+  const view = await showPlan({ ...result, complete: false, status: 'limited', verification: null, month: null,
+    timeline: [], finalRoster: [], reason: '可调整目标人数后再试。' })
+  expect(view.textContent).toContain('可调整目标人数后再试。')
+  expect(view.querySelector('.ap-distribution, .ap-metrics, .ap-step, table')).toBeNull()
+  expect(button('导出 JSON')).toBeDefined()
 })
 it('uses named candidates against the explicitly selected target', async () => {
   h.params = new URLSearchParams('regionId=999&unionId=foreign')
@@ -99,6 +228,8 @@ it('uses named candidates against the explicitly selected target', async () => {
   h.start.mockResolvedValue({ id: 'job', target: { regionId: 999, unionId: 'foreign' }, status: 'blocked', issues: [] })
   await act(async () => root.render(<AlliancePlannerPage />))
   expect(button('按成员点名').getAttribute('aria-pressed')).toBe('true')
+  expect(container.querySelector('.ap-current')?.textContent).toContain('当前目标')
+  expect(container.querySelector('.ap-selector')?.textContent).not.toContain('999')
   expect(container.textContent).toContain('点名至少 1 位成员')
   expect(container.querySelector('.ap-roster')?.textContent).not.toContain('合成候选')
   await press('.pc-filter-trigger')
@@ -122,7 +253,7 @@ it('searches guilds with the site search mechanism and switches target on select
     totalPower: '100', memberCount: 12, leaderName: '盟主', recordedAt: '2026-11-04T00:00:00Z' }] })
   await act(async () => root.render(<AlliancePlannerPage />))
   expect(h.members).not.toHaveBeenCalled()
-  expect(container.textContent).toContain('搜索并选择一个妖盟')
+  expect(container.querySelector('#ap-guild-search')?.getAttribute('aria-label')).toBe('搜索妖盟')
   await input('#ap-guild-search', '目标')
   expect(container.textContent).toContain('搜索妖盟中')
   await act(async () => { await vi.advanceTimersByTimeAsync(300) })
@@ -145,6 +276,48 @@ it('shows the selected guild label from the bound guild or search pick', async (
   await act(async () => root.render(<AlliancePlannerPage />))
   expect(container.textContent).toContain('当前规划妖盟')
   expect(container.textContent).toContain('测试本盟')
+  expect(container.querySelector('.ap-readiness, label[for="ap-guild-search"]')).toBeNull()
+  for (const removed of ['估计群体成长', '搜索并选择任意妖盟', '区服 101 · 妖盟 test-a', '读取自本站当前快照', '快照日期', '成长模型：']) {
+    expect(container.textContent).not.toContain(removed)
+  }
+})
+it('keeps settings in the target panel and shows the four site quotas in rating colors, including zero', async () => {
+  h.members.mockResolvedValue({ ...response(), currentQuota: [2,3,5,0] })
+  await act(async () => root.render(<AlliancePlannerPage />))
+  const panel = container.querySelector('.ap-mode')!.closest('.ap-panel')!
+  expect(panel.querySelector('#ap-capacity')).not.toBeNull()
+  expect(panel.querySelector('#ap-hold')).not.toBeNull()
+  expect(panel.querySelector('.ap-actions')).not.toBeNull()
+  expect(container.querySelector('#ap-budget, .ap-settings')).toBeNull()
+  expect(container.textContent).not.toMatch(/规划设置|搜索预算/)
+  expect(panel.querySelector('.ap-quotas input')).toBeNull()
+  expect(['s','a','b','c'].map(tone => panel.querySelector(`.ap-quotas .badge-${tone}`)?.textContent))
+    .toEqual(['至尊2','巅峰3','精锐5','逍遥0'])
+})
+it('keeps verified manual values separate from site quotas and never carries them to the next guild', async () => {
+  h.members.mockResolvedValueOnce({ ...response(), currentQuota: [2,3,5,0] })
+    .mockResolvedValueOnce({ ...response(), currentQuota: [9,3,5,0] })
+  await act(async () => root.render(<AlliancePlannerPage />))
+  await click('按评级人数')
+  await input('#ap-count-0', '1')
+  await press('.ap-check input')
+  expect(container.querySelectorAll('.ap-quotas input')).toHaveLength(4)
+  expect(container.querySelector<HTMLInputElement>('#ap-quota-3')?.value).toBe('0')
+  await input('#ap-quota-0', '9')
+  expect(button('开始规划').disabled).toBe(true)
+  expect(container.textContent).toContain('名额已变更，请重新预检')
+  await click('重新预检')
+  expect(h.members.mock.calls.at(-1)?.[1]).toEqual([9,3,5,0])
+  expect(button('开始规划').disabled).toBe(false)
+  await press('.ap-check input')
+  expect(container.querySelector('.ap-quotas .badge-s')?.textContent).toBe('至尊2')
+  expect(button('开始规划').disabled).toBe(true)
+  await press('.ap-check input')
+  await input('#ap-quota-0', '8')
+  h.params = new URLSearchParams('regionId=102&unionId=other')
+  await act(async () => root.render(<AlliancePlannerPage />))
+  expect(container.querySelector('.ap-quotas input')).toBeNull()
+  expect(container.querySelector('.ap-quotas .badge-s')?.textContent).toBe('至尊1')
 })
 it('never invents unknown quotas and requires a new preflight after manual input', async () => {
   h.members.mockResolvedValueOnce({ readiness: ready(false), currentQuota: null, members: [] })
@@ -206,16 +379,46 @@ it('keeps same-name players distinct, sorts exact powers, and applies guild chan
   expect(container.querySelector('.pc-member-dialog')).toBeNull()
   expect(container.querySelector('.pc-filter-trigger')?.textContent).toContain('请选择')
 })
+it('opens only the target roster, searches by name or server and preserves protection across reopen', async () => {
+  const data = response()
+  data.members.push({ ...data.members[0], id: 'member_' + 'z'.repeat(32), name: '第二位', serverLabel: '合成山8服', power: '20000', rate: 0 })
+  h.members.mockResolvedValue(data)
+  await act(async () => root.render(<AlliancePlannerPage />))
+  expect(container.querySelector('.pc-member-dialog')).toBeNull()
+  expect(container.textContent).not.toContain('合成成员')
+  await press('.ap-protect-trigger')
+  expect(container.querySelector('.pc-member-dialog h2')?.textContent).toBe('本盟成员保护')
+  expect(container.querySelectorAll('.pc-member-card')).toHaveLength(2)
+  expect(container.querySelector('.pc-member-card')?.textContent).toContain('合成成员至尊')
+  expect(container.querySelector('.pc-member-dialog')?.textContent).not.toContain('合成候选')
+  await press('.pc-member-card')
+  await input('[aria-label="筛选妖盟成员"]', '山8服')
+  expect(container.querySelector('.pc-member-card')?.textContent).toContain('第二位云游')
+  await press('.pc-member-card')
+  await click('完成')
+  expect(container.querySelector('.ap-protect-trigger')?.textContent).toContain('已保护 2 / 2 人')
+  await press('.ap-protect-trigger')
+  expect(container.querySelectorAll('.pc-member-card[aria-pressed="true"]')).toHaveLength(2)
+  await input('[aria-label="筛选妖盟成员"]', '第二位')
+  await press('.pc-member-card')
+  await press('.pc-member-dialog-close')
+  expect(container.querySelector('.ap-roster')?.textContent).not.toContain('第二位')
+  await press('.ap-roster .ap-recruits button')
+  expect(container.querySelector('.ap-protect-trigger')?.textContent).toContain('已保护 0 / 2 人')
+  expect(h.members).toHaveBeenCalledTimes(1)
+})
 it('resets selection, protection and open dialog when switching planning targets', async () => {
   await act(async () => root.render(<AlliancePlannerPage />))
-  await press('[aria-label="保护 合成成员"]')
   await chooseGuilds('test-b')
+  await press('.pc-member-card')
+  await click('完成')
+  await press('.ap-protect-trigger')
   await press('.pc-member-card')
   h.params = new URLSearchParams('regionId=102&unionId=other')
   await act(async () => root.render(<AlliancePlannerPage />))
   expect(container.querySelector('.pc-member-dialog')).toBeNull()
   expect(container.querySelector('.ap-recruits')).toBeNull()
-  expect(container.querySelector<HTMLInputElement>('[aria-label="保护 合成成员"]')?.checked).toBe(false)
+  expect(container.querySelector('.ap-protect-trigger')?.textContent).toContain('已保护 0 / 1 人')
   expect(button('开始规划').disabled).toBe(true)
 })
 it('allows a full target to plan and accounts for protected cloud members separately', async () => {
@@ -232,7 +435,10 @@ it('allows a full target to plan and accounts for protected cloud members separa
   await press('.pc-member-card')
   await click('完成')
   expect(container.textContent).toContain('本盟 65 人 · 招募 1 人 · 需腾位 1 人 · 当前未保护云游 23 人')
-  await press('[aria-label="保护 道友0"]')
+  await press('.ap-protect-trigger')
+  expect(container.querySelectorAll('.pc-member-card')).toHaveLength(65)
+  await press('.pc-member-card')
+  await click('完成')
   expect(container.textContent).toContain('当前未保护云游 22 人')
   expect(button('开始规划').disabled).toBe(false)
 })

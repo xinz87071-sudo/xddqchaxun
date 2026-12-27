@@ -5,6 +5,7 @@ import { createPlannerReadinessService, plannerShanghaiDay } from './alliancePla
 import { createPlannerDataRunner } from './alliancePlannerDataRunner.ts'
 import { buildPlannerScope } from './alliancePlannerScope.ts'
 import { createPlannerJobs } from './alliancePlannerJobs.ts'
+import { createPlannerSavedStore } from './alliancePlannerSaved.ts'
 import { createPlannerRunner } from './alliancePlannerRunner.ts'
 import { parseSupremeGuildQuery, selectLegacySupremeScope, selectSupremeScope, unavailableSupremeLines, type SupremeScope } from './supremeLinesService.ts'
 import { createSupremeSegmentLinesRunner, createSupremeSegmentLinesService } from './supremeSegmentLinesService.ts'
@@ -9106,14 +9107,21 @@ export function createWendingtaiApplication(): WendingtaiApplication {
     publicId: m => createMemberPublicId(MEMBER_PUBLIC_ID_SECRET, m.regionId, m.unionId, m.playerId),
     models: (scope, day) => readPlannerModelBundle(path.join(RUNTIME_ROOT, 'config', 'alliance_planner_models.json'),
       path.join(LOCAL_OUTPUTS_ROOT, 'alliance_planner', 'models'), scope.scopeKey, day),
-    readSourceVersion: async () => {
+    readSourceVersion: async asOfDay => {
       const version = await readCrossProjectionVersion(plannerPaths)
       const evidence: Array<[string, string]> = []
       try {
-        for (const name of (await fs.readdir(evidenceRoot)).filter(name => /^full_member_data_.*\.json(?:\.gz)?$/.test(name)).sort()) {
+        // Match the worker's actual daily + latest inputs, including compact proofs.
+        const day = asOfDay.replaceAll('-', '')
+        const names = (await fs.readdir(evidenceRoot)).filter(name => {
+          const part = /^full_member_(?:data|proof)_(.*)\.json(?:\.gz)?$/.exec(name)?.[1]
+          return part === 'latest' || part?.startsWith(day)
+        }).sort()
+        if (names.length > 64) return createHash('sha256').update(JSON.stringify([version.key, 'over-limit', names])).digest('hex')
+        evidence.push(...await Promise.all(names.map(async (name): Promise<[string, string]> => {
           const stat = await fs.stat(path.join(evidenceRoot, name), { bigint: true })
-          evidence.push([name, `${stat.size}:${stat.mtimeNs}:${stat.ino}`])
-        }
+          return [name, `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`]
+        })))
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
         evidence.push(['inventory', 'missing'])
@@ -9144,19 +9152,27 @@ export function createWendingtaiApplication(): WendingtaiApplication {
   })
   const plannerCompute = createPlannerRunner({ python: PYTHON_COMMAND,
     scriptPath: path.join(LOCAL_SCRIPTS_ROOT, 'local_alliance_planner.py'), cwd: PROJECT_ROOT })
-  const plannerJobs = createPlannerJobs({ run: plannerCompute.run,
+  const plannerSaved = createPlannerSavedStore(path.join(RUNTIME_ROOT,'data','alliance_planner_saved.sqlite3'), {
+    file:LOCAL_HISTORY_DB, day:plannerShanghaiDay,
+    publicId:(region,union,player) => createMemberPublicId(MEMBER_PUBLIC_ID_SECRET,region,union,player),
+  })
+  const plannerTrackingTimer = setInterval(() => {
+    try { plannerSaved.tick() } catch { console.warn('[planner] tracking update unavailable') }
+  }, 5 * 60_000)
+  plannerTrackingTimer.unref()
+  const plannerJobs = createPlannerJobs({ run: plannerCompute.run, save:plannerSaved.save,
     prepare: async (target, request, signal) => {
       const loaded = await plannerReadinessService.load(target, signal, request.currentQuota ?? undefined)
       if (loaded.readiness.snapshotVersion !== request.snapshotVersion) throw new PlannerProcessError('planner_snapshot_changed')
       if (loaded.readiness.status !== 'ready' || !loaded.snapshot || !loaded.bundle) return { readiness: loaded.readiness }
-      return { readiness: loaded.readiness, input: { schemaVersion: 1, snapshot: loaded.snapshot, bundle: loaded.bundle,
+      return { readiness: loaded.readiness, sources:loaded.sources, input: { schemaVersion: 1, snapshot: loaded.snapshot, bundle: loaded.bundle,
         request: { ...request, currentQuota: request.currentQuota ?? loaded.snapshot.currentQuota } } }
     },
   })
   const plannerHandler = createAlliancePlannerRouteHandler({
-    inspect: plannerReadinessService.inspect, sendJson, jobs: plannerJobs,
+    inspect: plannerReadinessService.inspect, sendJson, jobs: plannerJobs, saved:plannerSaved.read,
     members: async (target, signal, quota) => {
-      const loaded = await plannerReadinessService.load(target, signal, quota)
+      const loaded = await plannerReadinessService.loadRoster(target, signal, quota)
       const catalog = loaded.roster?.length ? await loadPlayerServerCatalog() : []
       const serverLabels = new Map(catalog.map(server => [server.id, server.label]))
       const members = (loaded.roster ?? []).map(({ serverId, ...member }) =>
@@ -9211,9 +9227,11 @@ export function createWendingtaiApplication(): WendingtaiApplication {
     async close() {
       adminQueryAbort.abort()
       if (registrationCatalogTimer) clearInterval(registrationCatalogTimer)
+      clearInterval(plannerTrackingTimer)
       crossProjectionCache?.close()
       crossProjectionCache = null
       await Promise.all([latestPowerService.close(), guixuService.close(), guildOverviewService.close(), fullPoolControl.close(), manualCaptchaBroker.close(), plannerJobs.close(), plannerReadinessService.close()])
+      plannerSaved.close()
     },
   }
 }

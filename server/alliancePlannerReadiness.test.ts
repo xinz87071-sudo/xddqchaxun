@@ -129,6 +129,49 @@ it('derives the effective rating prefixes from the verified scope ratings', asyn
   await service.close()
 })
 
+it('only reuses a verified display roster for the same sources, scope, quota and model; jobs always re-read', async () => {
+  const deps = fixture()
+  const snapshot = vi.fn(async (s: PlannerScopeEnvelope) => ({
+    audit: data, snapshot: { asOfDay: s.asOfDay, ratingMonth: s.ratingMonth, scopeKey: s.scopeKey,
+      catalogVersion: s.catalogVersion, target: s.target, currentQuota: s.currentQuota!, populationEvidence: s.populationEvidence,
+      snapshotVersion: data.snapshotVersion, members: [
+        { playerId: 'PRIVATE', regionId: 101, serverId: 310002, unionId: 'test-a', name: '合成', power: '100', rate: 0, own: true },
+      ] },
+  }))
+  let hash = 'b'.repeat(64)
+  const service = createPlannerReadinessService({ ...deps, snapshot, publicId: () => 'member_' + 'a'.repeat(32),
+    models: async () => hash ? { bundle: { model: 1 }, sha256: hash } : null })
+  const roster = () => service.loadRoster(scope.target)
+  const first = await roster()
+  expect(first.bundle).toBeUndefined()
+  expect(JSON.stringify(first)).not.toContain('PRIVATE')
+  expect(await roster()).toEqual(first)
+  expect(snapshot).toHaveBeenCalledTimes(1)
+  const later = Date.now() + 31_000
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(later)
+  try {
+    await roster()
+    expect(snapshot).toHaveBeenCalledTimes(2)
+  } finally { clock.mockRestore() }
+  snapshot.mockClear()
+  expect((await service.load(scope.target)).bundle).toEqual({ model: 1 })
+  expect(snapshot).toHaveBeenCalledTimes(1)
+  deps.readSourceVersion.mockResolvedValue('changed')
+  expect((await roster()).readiness.snapshotVersion).not.toBe(first.readiness.snapshotVersion)
+  expect(snapshot).toHaveBeenCalledTimes(2)
+  deps.resolveScope.mockResolvedValue({ ...scope, catalogVersion: 'newer' })
+  await roster()
+  expect(snapshot).toHaveBeenCalledTimes(3)
+  await service.loadRoster(scope.target, undefined, [1,2,3,4])
+  expect(snapshot).toHaveBeenCalledTimes(4)
+  await roster()
+  expect(snapshot).toHaveBeenCalledTimes(5)
+  hash = ''
+  expect((await roster()).readiness.status).toBe('blocked')
+  expect(snapshot).toHaveBeenCalledTimes(6)
+  await service.close()
+})
+
 it('never releases executable input for missing ratings even with an approved model and explicit quota', async () => {
   const service = createPlannerReadinessService({ ...fixture(),
     models: async () => ({ bundle: { version: 'synthetic' }, sha256: 'b'.repeat(64) }),

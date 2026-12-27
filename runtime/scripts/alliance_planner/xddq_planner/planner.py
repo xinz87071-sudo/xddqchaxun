@@ -166,12 +166,14 @@ class Env:
                 if power is None:
                     return {**m}
                 percent = target_override if m["id"] in self.targetIds else line_growth
-                return {**m, "power": step_power(power, days, percent=percent, cohorts=self.p["cohorts"])}
+                return {**m, "power": step_power(power, days, percent=percent, cohorts=self.p["cohorts"], member_id=m["id"])}
 
-            self.worlds.append({
-                "members": [scale(m) for m in self.worlds[k - 1]["members"]],
-                "pool": [scale(m) for m in self.worlds[k - 1]["pool"]],
-            })
+            members = [scale(m) for m in self.worlds[k - 1]["members"]]
+            # The site policy ranks the complete reference set once. The
+            # independent top-member pool is only used by the legacy policy.
+            pool = members if self.model.get("_localPolicy") is not None else [
+                scale(m) for m in self.worlds[k - 1]["pool"]]
+            self.worlds.append({"members": members, "pool": pool})
 
     def rates(self, month: int, powers: dict[str, Any]) -> Rates:
         if month == 0:
@@ -187,15 +189,17 @@ class Env:
             return {**m, "power": powers.get(m["id"], m.get("power"))}
 
         rows = [replace(m) for m in world["members"]]
-        top = {m["id"]: replace(m) for m in world["pool"]}
-        for row in rows:
-            if row["id"] in self.ownIds or row["id"] in self.targetIds:
-                top[row["id"]] = row
-        top_members = sorted(top.values(), key=lambda m: model.power_key(m.get("power")) or "", reverse=True)
-        pool_model = {
-            **self.model,
-            "pool": {**self.model.get("pool", {}), "topMembers": top_members},
-        }
+        pool_model = self.model
+        if self.model.get("_localPolicy") is None:
+            top = {m["id"]: replace(m) for m in world["pool"]}
+            for row in rows:
+                if row["id"] in self.ownIds or row["id"] in self.targetIds:
+                    top[row["id"]] = row
+            top_members = sorted(top.values(), key=lambda m: model.power_key(m.get("power")) or "", reverse=True)
+            pool_model = {
+                **self.model,
+                "pool": {**self.model.get("pool", {}), "topMembers": top_members},
+            }
         result = model.forecast(rows, pool_model=pool_model)
         possibilities: dict[str, list[int]] = {}
         for mid, grades in (result.get("byMember") or {}).items():
@@ -732,6 +736,47 @@ def presentation_timeline(env: Env, steps: list[dict]) -> list[dict]:
     return out
 
 
+def defer_retirements(env: Env, steps: list[dict]) -> list[dict]:
+    """Keep the original witnesses, but use an empty slot only when needed.
+
+    Retain the initial valid fallback if a later grade or transition disallows
+    postponement. Only ordinary, unprotected cloud members can be moved.
+    """
+    if len(steps) < 2:
+        return steps
+    occupied = len(env.ownIds)
+    spare, candidates = [], []
+    for i, step in enumerate(steps):
+        for event in step.get("events", []):
+            if event["type"] == "arrival":
+                occupied += 1
+            elif event["type"] == "retire":
+                occupied -= 1
+                candidates.append((i, event))
+        spare.append(env.p["capacity"] - occupied)
+    if not candidates:
+        return steps
+    moved = [dict(at, events=list(at.get("events", []))) for at in steps]
+    rates = [env.rates(at["month"], at["powers"]) for at in steps]
+    for start, event in reversed(candidates):
+        mid = event["id"]
+        if mid in env.locked or mid in env.targetIds:
+            continue
+        last = start
+        for j in range(start + 1, len(steps)):
+            # Until it leaves the member must remain unambiguously cloud.
+            # Otherwise it may consume a slot used by a transfer or arrival.
+            if spare[j-1] <= 0 or possible_grades(rates[j], mid) != [4]:
+                break
+            last = j
+        if last != start:
+            moved[start]["events"].remove(event)
+            moved[last]["events"].insert(0, event)
+            for i in range(start, last):
+                spare[i] -= 1
+    return moved
+
+
 def summarize(env: Env, state: dict) -> dict:
     initial_power = {a["id"]: a["minimumPower"] for a in env.actors}
     final_team = sorted(
@@ -739,6 +784,12 @@ def summarize(env: Env, state: dict) -> dict:
         key=lambda mid: (model.power_key(initial_power.get(mid, "0")) or "", mid),
         reverse=True,
     )
+    steps = defer_retirements(env, state["timeline"])
+    if steps is not state["timeline"]:
+        try:
+            verify_sequential(env, {"timeline": steps, "finalTeam": final_team})
+        except ValueError:
+            steps = state["timeline"]
     return {
         "status": "ok",
         "complete": True,
@@ -758,7 +809,7 @@ def summarize(env: Env, state: dict) -> dict:
             {"id": mid, "name": next((m["name"] for m in env.members if m["id"] == mid), mid)}
             for mid in state.get("retired") or []
         ],
-        "timeline": presentation_timeline(env, state["timeline"]),
+        "timeline": presentation_timeline(env, steps),
         "finalTeam": final_team,
         "remaining": [],
         "hypothetical": any(t.get("hypothetical") for t in env.targets),

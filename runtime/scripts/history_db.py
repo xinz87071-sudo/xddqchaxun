@@ -1572,6 +1572,8 @@ def query_union_rating_state(
 def query_monthly_rated_members(
     conn: sqlite3.Connection,
     rating_month: str,
+    *,
+    union_id: str | None = None,
 ) -> dict[tuple[int, str, str], int]:
     """Read valid ratings for one month, preferring snapshots and rescuing from observations.
 
@@ -1581,6 +1583,10 @@ def query_monthly_rated_members(
     or later collections and do not identify a trustworthy monthly result.
     """
     month = _valid_rating_month(rating_month)
+    # Optional indexed lookup for consumers that only need one guild. Both
+    # paths still apply the same merge cutoffs and snapshot precedence.
+    guild_filter = 'and union_id = ?' if union_id is not None else ''
+    guild_args = (union_id,) if union_id is not None else ()
     tables = {
         to_text(row[0])
         for row in conn.execute(
@@ -1601,11 +1607,12 @@ def query_monthly_rated_members(
             select region_id, union_id, player_id, rate
             from member_monthly_ratings as monthly
             where rating_month = ?
+              {guild_filter}
               and typeof(rate) = 'integer'
               and rate between 0 and 4
               and {valid_snapshot}
             ''',
-            (month,),
+            (month, *guild_args),
         ).fetchall()
         for row in rows:
             key = (int(row[0]), to_text(row[1]), to_text(row[2]))
@@ -1626,12 +1633,13 @@ def query_monthly_rated_members(
             select region_id, union_id, player_id, rate
             from member_rating_observations as observations
             where recorded_at >= ? and recorded_at < ?
+              {guild_filter}
               and typeof(rate) = 'integer'
               and rate between 0 and 4
               and {valid_observation}
             order by recorded_at asc, rowid asc
             ''',
-            (start, next_month),
+            (start, next_month, *guild_args),
         ).fetchall()
         for row in rows:
             key = (int(row[0]), to_text(row[1]), to_text(row[2]))

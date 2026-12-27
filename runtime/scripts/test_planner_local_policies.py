@@ -62,6 +62,15 @@ class LocalPolicyTests(unittest.TestCase):
         self.assertEqual(r['byMember']['b'], [3,4])
         self.assertEqual(r['byMember']['c'], [2])
 
+    def test_middle_grades_follow_rank_not_absolute_power_or_guild_quota(self):
+        p = self.module().LocalPolicies(bundle(), '2026-11-03', 'synthetic-scope', 1.5)
+        for above, rate in [(1, 3), (2, 2), (3, 1)]:
+            rows = [{'id': str(i), 'power': str(1000 + i)} for i in range(above)]
+            rows += [{'id': 'moving', 'power': '999'}, {'id': 'last', 'power': '1'}]
+            self.assertEqual(p.forecast(rows)['byMember']['moving'], [rate])
+        tied = [{'id': str(i), 'power': '999'} for i in range(5)]
+        self.assertEqual(p.forecast(tied)['byMember']['0'], [0, 1, 2, 3, 4])
+
     def test_missing_rules_do_not_inherit_legacy_base_quota(self):
         b=bundle(); del b['rules']['baseQuotas']
         with self.assertRaises(ValueError): self.module().LocalPolicies(b, '2026-11-03', 'synthetic-scope', 1.5)
