@@ -258,6 +258,22 @@ import {
 import { buildAdminCrossRegionOptions } from '../src/localData/adminCrossRegionOptions.ts'
 import { ManualRatingScopeConflictError, validateManualRatingCollectionScope } from './manualRatingCollectionScope.ts'
 import {
+  buildManualRatingAccountAliases,
+  buildRatingBlockCatalog,
+  deriveManualRatingBlockBatchStatus,
+  isManualRatingBlockBatchTerminal,
+  parseManualRatingBlockBatchInput,
+  ratingBlockByNumber,
+  ratingBlockOfServer,
+  ratingTargetsForBlock,
+  selectManualRatingBlockAccounts,
+  type ManualRatingBlockBatch,
+  type ManualRatingBlockBatchBlock,
+  type ManualRatingBlockBatchStatus,
+  type ManualRatingBlockStatus,
+  type RatingBlockCatalog,
+} from './manualRatingBlocks.ts'
+import {
   buildAdminRatingManagement,
   queryAdminRatingManagementCoverage,
   type AdminRatingManagementTargetInput,
@@ -341,6 +357,7 @@ const LOCAL_JIUYOU_POOL_STATE_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'jiuyou_pool'
 const LOCAL_MANUAL_RATING_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_manual_rating_backfill.py')
 const LOCAL_MANUAL_RATING_ACCOUNT_SCRIPT = path.join(LOCAL_SCRIPTS_ROOT, 'collect_manual_rating_account.py')
 const LOCAL_MANUAL_RATING_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'manual_rating_backfill')
+const LOCAL_MANUAL_RATING_BLOCK_BATCH_ROOT = path.join(LOCAL_OUTPUTS_ROOT, 'manual_rating_block_batches')
 const LOCAL_MANUAL_RATING_STATE_FILE = path.join(RUNTIME_ROOT, 'data', 'manual_rating_backfill_state.json')
 // A full cross-zone Jiuyou package can legitimately contain far more than the
 // historical 60 KiB browser threshold. Keep the download limit bounded, but
@@ -393,6 +410,10 @@ const FULL_MEMBER_ATTRIBUTE_WINDOW = Math.min(
 const MANUAL_RATING_ACCOUNT_CONCURRENCY = Math.min(
   8,
   Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_MANUAL_RATING_ACCOUNT_CONCURRENCY) ?? 1)),
+)
+const MANUAL_RATING_BLOCK_CONCURRENCY = Math.min(
+  12,
+  Math.max(1, Math.floor(cleanNumber(process.env.XDDQ_MANUAL_RATING_BLOCK_CONCURRENCY) ?? 4)),
 )
 const MANUAL_RATING_REQUEST_TIMEOUT = Math.min(
   60,
@@ -1703,7 +1724,7 @@ async function loadManualRatingBackfillPlanningContext(singleAccountId?: string)
   // A single account is already reserved by the caller. Other accounts' saves
   // must not hold up this read of the atomically replaced roster.
   if (!singleAccountId) await pendingScopeWrites.settled()
-  const [{ regions, catalog, mountains, physicalServers }, alliances, storedAccounts] = await Promise.all([
+  const [{ regions, reference, catalog, mountains, physicalServers }, alliances, storedAccounts] = await Promise.all([
     loadManualRatingProjectionContext(),
     loadRegistrationAlliances(true),
     loadStoredAccounts(),
@@ -1739,6 +1760,7 @@ async function loadManualRatingBackfillPlanningContext(singleAccountId?: string)
     homeMountainSid: account.homeMountainSid,
     homeMountainName: account.homeMountainName,
     regionId: account.regionId,
+    serverId: storedAccounts[index].serverId ?? null,
     serverStart: account.serverStart,
     serverEnd: account.serverEnd,
     serverRange: account.serverRange,
@@ -1746,6 +1768,7 @@ async function loadManualRatingBackfillPlanningContext(singleAccountId?: string)
   })))
   return {
     catalog,
+    reference,
     regions,
     mountains,
     canonicalCatalog,
@@ -4093,7 +4116,7 @@ function startFullMemberUpdateJob(options: { onlyPendingToday?: boolean; concurr
   return jobId
 }
 
-async function readManualRatingBackfillJob(jobId: string): Promise<{
+async function readManualRatingBackfillJob(jobId: string, includeAttempts = true): Promise<{
   job: Record<string, unknown>
   attempts: unknown[]
 } | null> {
@@ -4113,23 +4136,25 @@ async function readManualRatingBackfillJob(jobId: string): Promise<{
   if (!job || job.type !== 'manual-rating-backfill' || cleanText(job.jobId) !== jobId) return null
   const attemptsFile = path.join(jobDirectory, 'attempts.jsonl')
   const attempts: unknown[] = []
-  try {
-    const stat = await fs.stat(attemptsFile)
-    if (stat.size <= 8 * 1024 * 1024) {
-      const lines = (await fs.readFile(attemptsFile, 'utf8'))
-        .split(/\r?\n/u)
-        .filter(Boolean)
-        .slice(-5_000)
-      for (const line of lines) {
-        try {
-          attempts.push(JSON.parse(line) as unknown)
-        } catch {
-          // Keep the task readable even if one append-only diagnostic line is damaged.
+  if (includeAttempts) {
+    try {
+      const stat = await fs.stat(attemptsFile)
+      if (stat.size <= 8 * 1024 * 1024) {
+        const lines = (await fs.readFile(attemptsFile, 'utf8'))
+          .split(/\r?\n/u)
+          .filter(Boolean)
+          .slice(-5_000)
+        for (const line of lines) {
+          try {
+            attempts.push(JSON.parse(line) as unknown)
+          } catch {
+            // Keep the task readable even if one append-only diagnostic line is damaged.
+          }
         }
       }
+    } catch {
+      // A pending task legitimately has no attempts file yet.
     }
-  } catch {
-    // A pending task legitimately has no attempts file yet.
   }
   return { job, attempts }
 }
@@ -4349,6 +4374,606 @@ async function startManualRatingBackfillJob(input: unknown) {
   } catch (error) {
     activeManualRatingJobIds.delete(jobId)
       if (activeManualRatingJobId === jobId) activeManualRatingJobId = [...activeManualRatingJobIds].at(-1) ?? null
+    throw error
+  }
+}
+
+interface ManualRatingBlockRunnable {
+  block: number
+  jobId: string
+  snapshotFile: string
+  jobFile: string
+  accountId: string
+  accountLabel: string
+  aliases: string[]
+}
+
+interface ActiveManualRatingBlockBatch {
+  batch: ManualRatingBlockBatch
+  runnable: Map<number, ManualRatingBlockRunnable>
+  running: Map<number, { child: ReturnType<typeof spawn>; aliases: string[] }>
+  queue: Promise<void>
+  write: Promise<void>
+}
+
+let activeManualRatingBlockBatch: ActiveManualRatingBlockBatch | null = null
+
+function manualRatingBlockBatchFile(batchId: string) {
+  return path.join(LOCAL_MANUAL_RATING_BLOCK_BATCH_ROOT, `${batchId}.json`)
+}
+
+function cloneManualRatingBlockBatch(batch: ManualRatingBlockBatch): ManualRatingBlockBatch {
+  return JSON.parse(JSON.stringify(batch)) as ManualRatingBlockBatch
+}
+
+function normalizeStoredManualRatingBlockBatch(value: unknown): ManualRatingBlockBatch | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  if (row.schemaVersion !== 1 || row.type !== 'manual-rating-block-batch') return null
+  const batchId = cleanText(row.batchId)
+  const status = cleanText(row.status) as ManualRatingBlockBatchStatus
+  if (!/^[A-Za-z0-9_-]{1,64}$/u.test(batchId)) return null
+  if (!['pending', 'running', 'completed', 'completed_with_failures', 'failed'].includes(status)) return null
+  const concurrency = cleanNumber(row.concurrency)
+  if (concurrency == null || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 12) return null
+  if (!Array.isArray(row.blocks) || !row.blocks.length) return null
+  const blocks: ManualRatingBlockBatchBlock[] = []
+  for (const raw of row.blocks) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const item = raw as Record<string, unknown>
+    const positive = (key: string): number | null => {
+      const number = cleanNumber(item[key])
+      return number != null && Number.isInteger(number) && number >= 1 ? number : null
+    }
+    const nonNegative = (key: string): number | null => {
+      const number = cleanNumber(item[key])
+      return number != null && Number.isInteger(number) && number >= 0 ? number : null
+    }
+    const block = positive('block')
+    const rankStart = positive('rankStart')
+    const rankEnd = positive('rankEnd')
+    const serverStart = positive('serverStart')
+    const serverEnd = positive('serverEnd')
+    const minSid = positive('minSid')
+    const maxSid = positive('maxSid')
+    const targetUnionCount = nonNegative('targetUnionCount')
+    const targetMountainCount = nonNegative('targetMountainCount')
+    const entryStatus = cleanText(item.status) as ManualRatingBlockStatus
+    if (
+      block == null || rankStart == null || rankEnd == null || serverStart == null || serverEnd == null
+      || minSid == null || maxSid == null || targetUnionCount == null || targetMountainCount == null
+      || !['queued', 'running', 'completed', 'completed_with_failures', 'failed', 'skipped'].includes(entryStatus)
+    ) return null
+    const jobId = cleanText(item.jobId) || null
+    if (jobId && !/^[A-Za-z0-9_-]{1,128}$/u.test(jobId)) return null
+    blocks.push({
+      block,
+      rankStart,
+      rankEnd,
+      serverStart,
+      serverEnd,
+      minSid,
+      maxSid,
+      targetUnionCount,
+      targetMountainCount,
+      jobId,
+      accountId: cleanText(item.accountId) || null,
+      accountLabel: cleanText(item.accountLabel) || null,
+      status: entryStatus,
+      message: cleanText(item.message) || null,
+      startedAt: cleanText(item.startedAt) || null,
+      finishedAt: cleanText(item.finishedAt) || null,
+    })
+  }
+  return {
+    schemaVersion: 1,
+    type: 'manual-rating-block-batch',
+    batchId,
+    status,
+    concurrency,
+    createdAt: cleanText(row.createdAt),
+    updatedAt: cleanText(row.updatedAt),
+    finishedAt: cleanText(row.finishedAt) || null,
+    blocks,
+  }
+}
+
+function queueManualRatingBlockBatchWrite(active: ActiveManualRatingBlockBatch, snapshot: ManualRatingBlockBatch) {
+  active.write = active.write
+    .then(() => writeJsonAtomic(manualRatingBlockBatchFile(snapshot.batchId), snapshot))
+    .catch((error) => console.error('[manual-rating-block-batch]', error instanceof Error ? error.name : 'Error'))
+}
+
+async function loadManualRatingBlockJobProgress(jobId: string) {
+  const artifact = await readManualRatingBackfillJob(jobId, false)
+  return artifact ? projectManualRatingBackfillJob(artifact.job, []) : null
+}
+
+function projectManualRatingBlockBatchBlock(
+  entry: ManualRatingBlockBatchBlock,
+  job: Awaited<ReturnType<typeof loadManualRatingBlockJobProgress>>,
+) {
+  return {
+    block: entry.block,
+    rankStart: entry.rankStart,
+    rankEnd: entry.rankEnd,
+    serverStart: entry.serverStart,
+    serverEnd: entry.serverEnd,
+    minSid: entry.minSid,
+    maxSid: entry.maxSid,
+    targetUnionCount: entry.targetUnionCount,
+    targetMountainCount: entry.targetMountainCount,
+    accountId: entry.accountId,
+    accountLabel: entry.accountLabel,
+    jobId: entry.jobId,
+    status: entry.status,
+    message: entry.message || job?.message || null,
+    startedAt: entry.startedAt,
+    finishedAt: entry.finishedAt,
+    phase: job?.phase ?? null,
+    targetUnionCompleted: job?.targetUnionCompleted ?? 0,
+    targetUnionSuccess: job?.targetUnionSuccess ?? 0,
+    attemptTotal: job?.attemptTotal ?? 0,
+    attemptCompleted: job?.attemptCompleted ?? 0,
+    requestSentCount: job?.requestSentCount ?? 0,
+    successWithoutRateCount: job?.successWithoutRateCount ?? 0,
+    serverRejectedCount: job?.serverRejectedCount ?? 0,
+    suspectedRateLimitCount: job?.suspectedRateLimitCount ?? 0,
+    loginUnavailableCount: job?.loginUnavailableCount ?? 0,
+    persistedMemberRatingCount: job?.persistedMemberRatingCount ?? 0,
+    validMemberRatingCount: job?.validMemberRatingCount ?? 0,
+    stateUpdated: job?.stateUpdated === true,
+    backfillCounts: job?.backfillCounts ?? null,
+  }
+}
+
+async function readManualRatingBlockBatch(batchId: string) {
+  if (!/^[A-Za-z0-9_-]{1,64}$/u.test(batchId)) return null
+  let raw: unknown
+  try {
+    raw = JSON.parse(await fs.readFile(manualRatingBlockBatchFile(batchId), 'utf8')) as unknown
+  } catch {
+    return null
+  }
+  const batch = normalizeStoredManualRatingBlockBatch(raw)
+  if (!batch || batch.batchId !== batchId) return null
+  if (!isManualRatingBlockBatchTerminal(batch.status) && activeManualRatingBlockBatch?.batch.batchId !== batch.batchId) {
+    const now = new Date().toISOString()
+    for (const entry of batch.blocks) {
+      if (entry.status !== 'queued' && entry.status !== 'running') continue
+      entry.status = 'failed'
+      entry.finishedAt = now
+      entry.message = '服务重启或采集批次中断，请重新启动'
+    }
+    const derived = deriveManualRatingBlockBatchStatus(batch.blocks)
+    batch.status = derived === 'pending' || derived === 'running' ? 'failed' : derived
+    batch.finishedAt = now
+    batch.updatedAt = now
+    try {
+      await writeJsonAtomic(manualRatingBlockBatchFile(batchId), batch)
+    } catch {
+      // The stale recovery still reports this read as interrupted.
+    }
+  }
+  const jobs = await Promise.all(batch.blocks.map(async (entry) => (
+    entry.jobId ? await loadManualRatingBlockJobProgress(entry.jobId) : null
+  )))
+  const blocks = batch.blocks.map((entry, index) => projectManualRatingBlockBatchBlock(entry, jobs[index]))
+  return {
+    schemaVersion: 1 as const,
+    batchId: batch.batchId,
+    status: batch.status,
+    concurrency: batch.concurrency,
+    createdAt: batch.createdAt,
+    updatedAt: batch.updatedAt,
+    finishedAt: batch.finishedAt,
+    blockCount: blocks.length,
+    completedBlockCount: blocks.filter((block) => block.status === 'completed').length,
+    failedBlockCount: blocks.filter((block) => block.status === 'failed' || block.status === 'completed_with_failures').length,
+    skippedBlockCount: blocks.filter((block) => block.status === 'skipped').length,
+    blocks,
+  }
+}
+
+async function loadLatestManualRatingBlockBatch() {
+  const activeId = activeManualRatingBlockBatch?.batch.batchId
+  if (activeId) {
+    const current = await readManualRatingBlockBatch(activeId)
+    if (current) return current
+  }
+  try {
+    const names = (await fs.readdir(LOCAL_MANUAL_RATING_BLOCK_BATCH_ROOT))
+      .filter((name) => /^[A-Za-z0-9_-]{1,64}\.json$/u.test(name))
+    if (!names.length) return null
+    const withTimes = await Promise.all(names.map(async (name) => ({
+      batchId: name.slice(0, -5),
+      mtimeMs: (await fs.stat(path.join(LOCAL_MANUAL_RATING_BLOCK_BATCH_ROOT, name))).mtimeMs,
+    })))
+    withTimes.sort((left, right) => right.mtimeMs - left.mtimeMs || right.batchId.localeCompare(left.batchId))
+    for (const row of withTimes.slice(0, 3)) {
+      const batch = await readManualRatingBlockBatch(row.batchId)
+      if (batch) return batch
+    }
+  } catch {
+    // No batch artifact directory exists before the first launch.
+  }
+  return null
+}
+
+async function loadManualRatingBlockLauncherContext() {
+  const [context, storedAccounts, privateRows] = await Promise.all([
+    loadManualRatingBackfillPlanningContext(),
+    loadStoredAccounts(),
+    readPrivateAccountCsvRows(),
+  ])
+  let catalog: RatingBlockCatalog
+  try {
+    catalog = buildRatingBlockCatalog((context.reference.mountains || []) as unknown[])
+  } catch (error) {
+    throw new RangeError(error instanceof Error ? error.message : '山头对照目录缺少区服范围')
+  }
+  return {
+    context,
+    catalog,
+    accountAliases: buildManualRatingAccountAliases(storedAccounts, privateRows),
+  }
+}
+
+function countManualRatingBlockTargets(
+  targets: readonly { targetServerId: number; targetSid: number }[],
+  catalog: RatingBlockCatalog,
+): Map<number, { targetUnionCount: number; targetMountainCount: number }> {
+  const counts = new Map<number, { targetUnionCount: number; mountainSids: Set<number> }>()
+  for (const target of targets) {
+    const block = ratingBlockOfServer(catalog, target.targetServerId)
+    if (block == null) continue
+    const row = counts.get(block) || { targetUnionCount: 0, mountainSids: new Set<number>() }
+    row.targetUnionCount += 1
+    row.mountainSids.add(target.targetSid)
+    counts.set(block, row)
+  }
+  return new Map([...counts.entries()].map(([block, row]) => [block, {
+    targetUnionCount: row.targetUnionCount,
+    targetMountainCount: row.mountainSids.size,
+  }] as const))
+}
+
+async function loadManualRatingBlocksPreview() {
+  const { context, catalog, accountAliases } = await loadManualRatingBlockLauncherContext()
+  const counts = countManualRatingBlockTargets(context.targets, catalog)
+  const selection = selectManualRatingBlockAccounts({
+    catalog,
+    accounts: context.safeAccounts,
+    accountAliases,
+    unavailableAccountIds: new Set(activeCollectionAccounts.keys()),
+  })
+  const accountByBlock = new Map(selection.accounts.map((account) => [account.block, account]))
+  const blocks = catalog.blocks.map((definition) => {
+    const count = counts.get(definition.block)
+    const account = accountByBlock.get(definition.block)
+    return {
+      ...definition,
+      targetUnionCount: count?.targetUnionCount || 0,
+      targetMountainCount: count?.targetMountainCount || 0,
+      candidateCount: selection.candidateCounts.get(definition.block) || 0,
+      account: account ? {
+        id: account.accountId,
+        label: account.label,
+        homeMountainSid: account.homeMountainSid,
+      } : null,
+    }
+  })
+  return {
+    ok: true as const,
+    schemaVersion: 1 as const,
+    blockCount: catalog.blockCount,
+    totalServers: catalog.totalServers,
+    catalogMaxSid: context.catalog.maxSid,
+    concurrencyDefault: MANUAL_RATING_BLOCK_CONCURRENCY,
+    concurrencyMax: 12 as const,
+    missingBlocks: selection.missingBlocks.filter((block) => (counts.get(block)?.targetUnionCount || 0) > 0),
+    noTargetBlocks: blocks.filter((block) => block.targetUnionCount === 0).map((block) => block.block),
+    blocks,
+    latestBatch: await loadLatestManualRatingBlockBatch(),
+  }
+}
+
+function spawnManualRatingBlockRunnable(
+  active: ActiveManualRatingBlockBatch,
+  entry: ManualRatingBlockBatchBlock,
+  runnable: ManualRatingBlockRunnable,
+): boolean {
+  const now = new Date().toISOString()
+  entry.status = 'running'
+  entry.startedAt = now
+  active.batch.updatedAt = now
+  activeManualRatingJobIds.add(runnable.jobId)
+  let child: ReturnType<typeof spawn>
+  try {
+    child = spawn(PYTHON_COMMAND, [
+      LOCAL_MANUAL_RATING_SCRIPT,
+      '--job-id', runnable.jobId,
+      '--target-snapshot', runnable.snapshotFile,
+      '--accounts-file', LOCAL_ACCOUNTS_FILE,
+      '--db', LOCAL_HISTORY_DB,
+      '--output-root', LOCAL_MANUAL_RATING_ROOT,
+      '--state-file', LOCAL_MANUAL_RATING_STATE_FILE,
+      '--max-account-concurrency', '1',
+      '--request-timeout', String(MANUAL_RATING_REQUEST_TIMEOUT),
+      '--request-sleep', String(MANUAL_RATING_REQUEST_SLEEP),
+      '--account-id', runnable.accountId,
+      '--ignore-account-scope',
+    ], {
+      cwd: path.dirname(LOCAL_SCRIPTS_ROOT),
+      detached: false,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: {
+        ...process.env,
+        PYTHONIOENCODING: 'utf-8',
+      },
+    })
+  } catch {
+    activeManualRatingJobIds.delete(runnable.jobId)
+    entry.status = 'failed'
+    entry.message = '无法启动区块补评级采集器'
+    entry.finishedAt = new Date().toISOString()
+    return false
+  }
+  active.running.set(entry.block, { child, aliases: runnable.aliases })
+  child.once('exit', (code) => {
+    enqueueManualRatingBlockSettlement(active, entry.block, runnable, code === 0 ? 'exit_ok' : `exit_${code ?? 'unknown'}`)
+  })
+  child.once('error', () => {
+    enqueueManualRatingBlockSettlement(active, entry.block, runnable, 'spawn_error')
+  })
+  return true
+}
+
+function pumpManualRatingBlockBatch(active: ActiveManualRatingBlockBatch) {
+  if (activeManualRatingBlockBatch !== active) return
+  const batch = active.batch
+  const busyAliases = new Set<string>()
+  for (const running of active.running.values()) {
+    for (const alias of running.aliases) busyAliases.add(alias)
+  }
+  for (const entry of batch.blocks) {
+    if (entry.status !== 'queued') continue
+    if (active.running.size >= batch.concurrency) break
+    const runnable = active.runnable.get(entry.block)
+    if (!runnable || runnable.aliases.some((alias) => busyAliases.has(alias))) continue
+    if (!spawnManualRatingBlockRunnable(active, entry, runnable)) continue
+    for (const alias of runnable.aliases) busyAliases.add(alias)
+  }
+  const now = new Date().toISOString()
+  if (active.running.size === 0) {
+    // No live child can hold a slot or alias; any queued row left behind is
+    // unrunnable and must fail explicitly instead of stalling the batch.
+    for (const entry of batch.blocks) {
+      if (entry.status !== 'queued') continue
+      entry.status = 'failed'
+      entry.message = '缺少可执行的区块采集配置'
+      entry.finishedAt = now
+    }
+  }
+  batch.status = active.running.size > 0 ? 'running' : deriveManualRatingBlockBatchStatus(batch.blocks)
+  batch.updatedAt = now
+  if (isManualRatingBlockBatchTerminal(batch.status)) batch.finishedAt = batch.finishedAt || now
+  queueManualRatingBlockBatchWrite(active, cloneManualRatingBlockBatch(batch))
+  if (isManualRatingBlockBatchTerminal(batch.status)) {
+    const finalWrite = active.write
+    active.write = finalWrite.finally(() => {
+      if (activeManualRatingBlockBatch === active) activeManualRatingBlockBatch = null
+    })
+  }
+}
+
+async function settleManualRatingBlock(
+  active: ActiveManualRatingBlockBatch,
+  blockNumber: number,
+  runnable: ManualRatingBlockRunnable,
+  outcome: string,
+) {
+  if (activeManualRatingBlockBatch !== active) return
+  const entry = active.batch.blocks.find((row) => row.block === blockNumber)
+  if (!entry || entry.status !== 'running' || !active.running.has(blockNumber)) return
+  active.running.delete(blockNumber)
+  activeManualRatingJobIds.delete(runnable.jobId)
+  const finishedAt = new Date().toISOString()
+  let artifact = await readManualRatingBackfillJob(runnable.jobId, false)
+  let current = artifact?.job || null
+  if (!current || !isManualRatingBackfillTerminalStatus(cleanText(current.status))) {
+    try {
+      const base = current || {
+        schemaVersion: 1,
+        type: 'manual-rating-backfill',
+        jobId: runnable.jobId,
+        phase: 'planning',
+        createdAt: entry.startedAt || finishedAt,
+        requestedMinSid: entry.minSid,
+        requestedMaxSid: entry.maxSid,
+      }
+      const failedJob = buildFailedManualRatingBackfillJob(
+        base,
+        runnable.jobId,
+        finishedAt,
+        outcome === 'exit_ok'
+          ? '区块补评级采集器未生成最终任务结果'
+          : outcome === 'spawn_error'
+            ? '无法启动区块补评级采集器'
+            : `区块补评级采集器异常退出（${outcome}）`,
+      )
+      await writeJsonAtomic(runnable.jobFile, failedJob)
+      artifact = await readManualRatingBackfillJob(runnable.jobId, false)
+      current = artifact?.job || null
+    } catch (error) {
+      console.error('[manual-rating-block-batch]', error instanceof Error ? error.name : 'Error')
+    }
+  }
+  const projected = current ? projectManualRatingBackfillJob(current, []) : null
+  entry.status = projected?.status === 'completed'
+    ? 'completed'
+    : projected?.status === 'completed_with_failures'
+      ? 'completed_with_failures'
+      : 'failed'
+  entry.finishedAt = finishedAt
+  entry.message = projected?.message || (entry.status === 'failed' ? '区块补评级采集器未生成可用任务结果' : null)
+  pumpManualRatingBlockBatch(active)
+}
+
+function enqueueManualRatingBlockSettlement(
+  active: ActiveManualRatingBlockBatch,
+  blockNumber: number,
+  runnable: ManualRatingBlockRunnable,
+  outcome: string,
+) {
+  active.queue = active.queue
+    .then(() => settleManualRatingBlock(active, blockNumber, runnable, outcome))
+    .catch((error) => console.error('[manual-rating-block-batch]', error instanceof Error ? error.name : 'Error'))
+}
+
+async function startManualRatingBlockBatch(input: unknown) {
+  if (activeManualRatingBlockBatch) throw new Error('手动评级区块采集批次正在执行，请等待结束')
+  const createdAt = new Date().toISOString()
+  const batchId = randomUUID()
+  const placeholder: ManualRatingBlockBatch = {
+    schemaVersion: 1,
+    type: 'manual-rating-block-batch',
+    batchId,
+    status: 'pending',
+    concurrency: MANUAL_RATING_BLOCK_CONCURRENCY,
+    createdAt,
+    updatedAt: createdAt,
+    finishedAt: null,
+    blocks: [],
+  }
+  const active: ActiveManualRatingBlockBatch = {
+    batch: placeholder,
+    runnable: new Map(),
+    running: new Map(),
+    queue: Promise.resolve(),
+    write: Promise.resolve(),
+  }
+  activeManualRatingBlockBatch = active
+  const createdJobIds: string[] = []
+  try {
+    const { context, catalog, accountAliases } = await loadManualRatingBlockLauncherContext()
+    const parsed = parseManualRatingBlockBatchInput(input, catalog.blockCount, MANUAL_RATING_BLOCK_CONCURRENCY)
+    const counts = countManualRatingBlockTargets(context.targets, catalog)
+    const requestedRunBlocks = parsed.blocks.filter((block) => (counts.get(block)?.targetUnionCount || 0) > 0)
+    if (!requestedRunBlocks.length) throw new RangeError('所选区块当前没有可采集的妖盟目标')
+    const selection = selectManualRatingBlockAccounts({
+      catalog,
+      accounts: context.safeAccounts,
+      blockNumbers: requestedRunBlocks,
+      accountAliases,
+      unavailableAccountIds: new Set(activeCollectionAccounts.keys()),
+    })
+    if (selection.missingBlocks.length) {
+      throw new RangeError(`以下区块缺少可用账号（需有效登录且归属该区块）：${selection.missingBlocks.map((block) => `区块${block}`).join('、')}`)
+    }
+    const accountByBlock = new Map(selection.accounts.map((account) => [account.block, account]))
+    const generatedAt = new Date().toISOString()
+    const blocks: ManualRatingBlockBatchBlock[] = []
+    const runnable = new Map<number, ManualRatingBlockRunnable>()
+    for (const blockNumber of parsed.blocks) {
+      const definition = ratingBlockByNumber(catalog, blockNumber)
+      if (!definition) continue
+      const count = counts.get(blockNumber) || { targetUnionCount: 0, targetMountainCount: 0 }
+      const base = {
+        block: definition.block,
+        rankStart: definition.rankStart,
+        rankEnd: definition.rankEnd,
+        serverStart: definition.serverStart,
+        serverEnd: definition.serverEnd,
+        minSid: definition.minSid,
+        maxSid: definition.maxSid,
+        targetUnionCount: count.targetUnionCount,
+        targetMountainCount: count.targetMountainCount,
+      }
+      if (count.targetUnionCount === 0) {
+        blocks.push({
+          ...base,
+          jobId: null,
+          accountId: null,
+          accountLabel: null,
+          status: 'skipped',
+          message: '该区块当前没有可采集的妖盟目标',
+          startedAt: null,
+          finishedAt: null,
+        })
+        continue
+      }
+      const account = accountByBlock.get(blockNumber)
+      if (!account) throw new RangeError(`区块${blockNumber}缺少可用账号`)
+      const jobId = randomUUID()
+      const blockTargets = ratingTargetsForBlock(context.targets, catalog, blockNumber)
+      const snapshot = buildManualRatingTargetSnapshot({
+        schemaVersion: 1,
+        jobId,
+        generatedAt,
+        requestedMinSid: definition.minSid,
+        requestedMaxSid: definition.maxSid,
+        catalog: {
+          maxSid: context.catalog.maxSid,
+          names: context.catalog.names,
+          targets: context.canonicalCatalog,
+        },
+        exclusions: context.exclusions,
+        targets: blockTargets,
+      })
+      const pendingJob = buildPendingManualRatingBackfillJob(snapshot)
+      const jobDirectory = path.join(LOCAL_MANUAL_RATING_ROOT, jobId)
+      const snapshotFile = path.join(jobDirectory, 'target_snapshot.json')
+      const jobFile = path.join(jobDirectory, 'job.json')
+      await writeJsonAtomic(snapshotFile, snapshot)
+      await writeJsonAtomic(jobFile, pendingJob)
+      createdJobIds.push(jobId)
+      const aliases = accountAliases.get(account.accountId)
+      runnable.set(blockNumber, {
+        block: blockNumber,
+        jobId,
+        snapshotFile,
+        jobFile,
+        accountId: account.accountId,
+        accountLabel: account.label,
+        aliases: aliases && aliases.length ? [...aliases] : [`account:${account.accountId}`],
+      })
+      blocks.push({
+        ...base,
+        jobId,
+        accountId: account.accountId,
+        accountLabel: account.label,
+        status: 'queued',
+        message: null,
+        startedAt: null,
+        finishedAt: null,
+      })
+    }
+    blocks.sort((left, right) => left.block - right.block)
+    const batch: ManualRatingBlockBatch = {
+      ...placeholder,
+      concurrency: parsed.concurrency,
+      updatedAt: generatedAt,
+      blocks,
+      status: deriveManualRatingBlockBatchStatus(blocks),
+    }
+    active.batch = batch
+    active.runnable = runnable
+    pumpManualRatingBlockBatch(active)
+    await active.write
+    return {
+      batchId,
+      status: batch.status,
+      concurrency: batch.concurrency,
+      blockCount: batch.blocks.length,
+      blockNumbers: batch.blocks.map((block) => block.block),
+    }
+  } catch (error) {
+    if (activeManualRatingBlockBatch === active) activeManualRatingBlockBatch = null
+    await Promise.all(createdJobIds.map((jobId) => (
+      fs.rm(path.join(LOCAL_MANUAL_RATING_ROOT, jobId), { recursive: true, force: true }).catch(() => undefined)
+    )))
     throw error
   }
 }
@@ -7088,6 +7713,80 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               })
             }
             return sendJson(res, 200, await loadAdminRatingManagement())
+          }
+
+          if (pathname === '/local-admin/manual-rating/blocks' && req.method === 'GET') {
+            try {
+              return sendJson(res, 200, await loadManualRatingBlocksPreview())
+            } catch (error) {
+              const message = error instanceof Error && error.message.length <= 120
+                ? error.message
+                : '评级区块启动器暂不可用'
+              return sendJson(res, 503, {
+                ok: false,
+                error: 'manual_rating_blocks_unavailable',
+                message,
+              })
+            }
+          }
+
+          if (pathname === '/local-admin/manual-rating/block-batches' && req.method === 'POST') {
+            if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.manualRatingBlockStart, browserAdmin)) return
+            let input: unknown
+            try {
+              input = await readRequestJson(req)
+            } catch {
+              return sendJson(res, 400, {
+                ok: false,
+                error: 'invalid_manual_rating_block_input',
+                message: '请求内容无效',
+              })
+            }
+            try {
+              const result = await startManualRatingBlockBatch(input)
+              auditRequest(req, 'admin_manual_rating_block_batch_started', true, {
+                batchId: result.batchId,
+                blocks: result.blockNumbers,
+                concurrency: result.concurrency,
+              }, authUser)
+              return sendJson(res, 202, { ok: true, ...result })
+            } catch (error) {
+              const message = error instanceof Error ? error.message : '无法启动评级区块采集'
+              if (error instanceof RangeError) {
+                auditRequest(req, 'admin_manual_rating_block_batch_started', false, {
+                  reason: 'invalid_request',
+                }, authUser)
+                return sendJson(res, 400, {
+                  ok: false,
+                  error: 'invalid_manual_rating_block_request',
+                  message,
+                })
+              }
+              if (message.includes('正在执行')) {
+                auditRequest(req, 'admin_manual_rating_block_batch_started', false, {
+                  reason: 'busy',
+                }, authUser)
+                return sendJson(res, 409, {
+                  ok: false,
+                  error: 'manual_rating_block_batch_busy',
+                  message,
+                })
+              }
+              throw error
+            }
+          }
+
+          const manualRatingBlockBatchMatch = pathname.match(/^\/local-admin\/manual-rating\/block-batches\/([^/]+)$/)
+          if (manualRatingBlockBatchMatch && req.method === 'GET') {
+            const batch = await readManualRatingBlockBatch(decodeURIComponent(manualRatingBlockBatchMatch[1]))
+            if (!batch) {
+              return sendJson(res, 404, {
+                ok: false,
+                error: 'manual_rating_block_batch_not_found',
+                message: '未找到评级区块采集批次',
+              })
+            }
+            return sendJson(res, 200, { ok: true, batch })
           }
 
           if (pathname === '/local-admin/manual-rating/coverage' && req.method === 'GET') {

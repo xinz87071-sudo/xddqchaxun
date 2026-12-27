@@ -35,6 +35,9 @@ import type {
   LoginCollectInput,
   ManualGuildRating,
   ManualRatingBackfillJob,
+  ManualRatingBlockBatch,
+  ManualRatingBlockBatchStatus,
+  ManualRatingBlocksResponse,
   ManualRatingCoverage,
   PrivateCrossCredential,
   RatingUpdateJob,
@@ -805,6 +808,32 @@ export async function fetchManualRatingBackfillJob(jobId: string) {
   return fetchJson<ManualRatingBackfillJob>(
     `/local-admin/manual-rating/jobs/${encodeURIComponent(jobId)}`,
   )
+}
+
+export async function fetchManualRatingBlocks() {
+  return fetchJson<ManualRatingBlocksResponse>('/local-admin/manual-rating/blocks')
+}
+
+export async function startManualRatingBlockBatch(input: { blocks?: number[]; concurrency?: number }) {
+  return fetchJson<{
+    ok: true
+    batchId: string
+    status: ManualRatingBlockBatchStatus
+    concurrency: number
+    blockCount: number
+    blockNumbers: number[]
+  }>('/local-admin/manual-rating/block-batches', {
+    method: 'POST',
+    headers: MANUAL_GAME_LOGIN_HEADERS,
+    body: JSON.stringify(input),
+  })
+}
+
+export async function fetchManualRatingBlockBatch(batchId: string) {
+  const result = await fetchJson<{ ok: true; batch: ManualRatingBlockBatch }>(
+    `/local-admin/manual-rating/block-batches/${encodeURIComponent(batchId)}`,
+  )
+  return result.batch
 }
 
 export async function publishJiuyouForecasts(captureIds: string[]) {

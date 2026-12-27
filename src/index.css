@@ -7239,6 +7239,37 @@ html[data-theme='light'] .admin-user-detail { box-shadow: 0 14px 34px rgba(42, 6
   display: grid;
   gap: 1rem;
 }
+.admin-rating-block-launcher .admin-rating-block-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.65rem;
+}
+.admin-rating-block-controls label {
+  display: grid;
+  gap: 0.25rem;
+  color: var(--fg-secondary);
+  font-size: 0.8rem;
+}
+.admin-rating-block-controls select {
+  min-width: 5.5rem;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-s1);
+  color: var(--fg);
+}
+.admin-rating-block-controls .hint { margin: 0 0 0.45rem; }
+.admin-rating-block-warnings { display: grid; gap: 0.3rem; }
+.admin-rating-block-warnings .hint { margin: 0; }
+.admin-rating-block-messages {
+  margin: 0;
+  padding-left: 1.15rem;
+  color: var(--fg-secondary);
+  font-size: 0.82rem;
+}
+.admin-rating-block-table td { vertical-align: middle; }
+.admin-rating-block-table td strong { font-variant-numeric: tabular-nums; }
 .admin-manual-rating-panel__header { align-items: flex-start; }
 .admin-manual-rating-panel__header h2,
 .admin-manual-rating-panel__header p { margin: 0; }

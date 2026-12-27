@@ -75,3 +75,24 @@ node artifacts/rating-quota-20261113/capture.cjs
 ## 2026-11-13 限定服务器发布候选
 
 评级补采与至尊线从生产基线 `f789df8` 单独集成，排除未发布的合盟规划改动和验证码提示修复。采集名额纯校验已提取到 `rating_quota_values.py`，不再依赖新版规划器。生产保留现有数据库、账号配置、采集输出；至尊线读取生产历史并生成自身派生缓存。本次发布不主动启动真实采集，不重训成长模型，也不同步或重启本地 5199。部署是否成功以发布工作区 `artifacts/release-20261113/` 的验收收据为准。
+
+## 2026-12-27 评级区块启动器
+
+生产历史手动评级任务验证：游戏月评接口只对账号归属服号所在的区块返回有效成员评级，跨区块请求协议成功但 `rate` 全空（`success_without_rate`）。按 `samples/mountains.json` 的起止服号顺序，以 `eid - bid + 1` 累计服号排名划分 12 个区块：
+
+- 区块 1–7：每块连续 2048 个服号排名（排名 1–14336）。
+- 区块 8–11：每块连续 1540 个服号排名（排名 14337–20496）。
+- 区块 12：剩余尾部（当前排名 20497–21230）。
+
+边界山头可跨两个区块（如第 103、205 山头），因此目标归属按妖盟源服 `targetServerId` 的排名判断，而不是只看目标山头号。
+
+管理页新增「评级区块启动器」面板（`GET /local-admin/manual-rating/blocks`、`POST /local-admin/manual-rating/block-batches`、`GET /local-admin/manual-rating/block-batches/:id`）：
+
+- 按山头对照目录生成区块目录与每块目标（只含源服属于该块的非排除妖盟）。
+- 账号只取 `tokenStatus=valid` 且登录 JSON 实际可用的跨服账号，按其 `serverId` 归属区块选择；每个区块一账号，缺账号区块在启动前明确列出并拒绝启动。
+- 账号登录名与玩家 ID 别名来自私密账号表；选中账号若与其它区块共用登录身份，调度器串行执行这些区块（即使并发数足够），避免同一账号并发触发账号租约冲突。
+- 每个区块生成独立的 `manual_rating_backfill` 目标快照与任务，唤起 `collect_manual_rating_backfill.py --account-id <块内账号> --ignore-account-scope`：该显式账号以本次区块山头范围作为责任范围，不修改账号保存的 `manualRatingScope`。
+- 批次状态与每块进度（尝试数、入库评级数、无评级数、名额/评级补全分类）在批次文件中持久化，并在读取时叠加对应区块任务的最终投影；服务重启遗留的非终态批次读取为中断失败，不会一直显示采集中。
+- 启动入口沿用浏览器管理员鉴权与新增的 `manualRatingBlockStart` 限流；批次文件仅保留区块、公开账号标签与统计，不写入登录名、令牌、密码或登录材料路径。
+
+离线验证：`test_collect_manual_rating_backfill.py` 覆盖 `--ignore-account-scope` 仅对显式账号生效且仍拒绝不可用登录；`server/manualRatingBlocks.test.ts` 覆盖 12 块边界、跨边界目标归属、账号归块与共享别名；`server/manualRatingBlockHttp.test.ts` 走真实 HTTP/应用与假采集器，验证预览、缺账号拒绝、快照按块拆分、共享登录串行、完成投影与中断恢复。以上均为离线测试，生产真实采集效果部署后单独验收。

@@ -5,6 +5,7 @@ import { Link } from '../router'
 import { useAuth } from '../auth/AuthContext'
 import { AdminMembershipPanel } from '../components/AdminMembershipPanel'
 import { AdminManualRatingBackfillPanel } from '../components/AdminManualRatingBackfillPanel'
+import { AdminManualRatingBlockLauncher } from '../components/AdminManualRatingBlockLauncher'
 import { AdminRatingManagementPanel } from '../components/AdminRatingManagementPanel'
 import { AdminAllianceTagPanel } from '../components/AdminAllianceTagPanel'
 import { AdminDailyUpdatePanel } from '../components/AdminDailyUpdatePanel'
@@ -876,6 +877,7 @@ export function AdminPage() {
           </div>
         )}
       </section>
+      <AdminManualRatingBlockLauncher />
       <AdminManualRatingBackfillPanel />
       </div>}
       </div>

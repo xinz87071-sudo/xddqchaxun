@@ -968,6 +968,105 @@ export interface ManualRatingCoverage {
   ratingMonth: string
 }
 
+export interface ManualRatingBlockDefinition {
+  block: number
+  rankStart: number
+  rankEnd: number
+  serverStart: number
+  serverEnd: number
+  minSid: number
+  maxSid: number
+}
+
+export interface ManualRatingBlockAccountPreview {
+  id: string
+  label: string
+  homeMountainSid: number | null
+}
+
+export interface ManualRatingBlockPreview extends ManualRatingBlockDefinition {
+  targetUnionCount: number
+  targetMountainCount: number
+  candidateCount: number
+  account: ManualRatingBlockAccountPreview | null
+}
+
+export type ManualRatingBlockStatus =
+  | 'queued'
+  | 'running'
+  | 'completed'
+  | 'completed_with_failures'
+  | 'failed'
+  | 'skipped'
+
+export type ManualRatingBlockBatchStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'completed_with_failures'
+  | 'failed'
+
+export interface ManualRatingBlockBatchBlock extends ManualRatingBlockDefinition {
+  targetUnionCount: number
+  targetMountainCount: number
+  accountId: string | null
+  accountLabel: string | null
+  jobId: string | null
+  status: ManualRatingBlockStatus
+  message: string | null
+  startedAt: string | null
+  finishedAt: string | null
+  phase: 'planning' | 'collecting' | 'persisting' | 'summarizing' | null
+  targetUnionCompleted: number
+  targetUnionSuccess: number
+  attemptTotal: number
+  attemptCompleted: number
+  requestSentCount: number
+  successWithoutRateCount: number
+  serverRejectedCount: number
+  suspectedRateLimitCount: number
+  loginUnavailableCount: number
+  persistedMemberRatingCount: number
+  validMemberRatingCount: number
+  stateUpdated: boolean
+  backfillCounts: {
+    complete: number
+    rating_missing: number
+    quota_missing: number
+    both_missing: number
+    unknown: number
+  } | null
+}
+
+export interface ManualRatingBlockBatch {
+  schemaVersion: 1
+  batchId: string
+  status: ManualRatingBlockBatchStatus
+  concurrency: number
+  createdAt: string
+  updatedAt: string
+  finishedAt: string | null
+  blockCount: number
+  completedBlockCount: number
+  failedBlockCount: number
+  skippedBlockCount: number
+  blocks: ManualRatingBlockBatchBlock[]
+}
+
+export interface ManualRatingBlocksResponse {
+  ok: true
+  schemaVersion: 1
+  blockCount: number
+  totalServers: number
+  catalogMaxSid: number
+  concurrencyDefault: number
+  concurrencyMax: number
+  missingBlocks: number[]
+  noTargetBlocks: number[]
+  blocks: ManualRatingBlockPreview[]
+  latestBatch: ManualRatingBlockBatch | null
+}
+
 export interface ManualRatingBackfillAttempt {
   attemptSequence: number
   accountId: string

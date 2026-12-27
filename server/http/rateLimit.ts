@@ -34,6 +34,7 @@ export const REQUEST_RATE_LIMITS = {
   jiuyouMatchExport: { bucket: 'jiuyou-match-export', limit: 12, windowMs: 10 * 60_000 },
   guixuCollect: { bucket: 'guixu-collect', limit: 8, windowMs: 10 * 60_000 },
   jiuyouAllGroups: { bucket: 'jiuyou-all-groups', limit: 8, windowMs: 10 * 60_000 },
+  manualRatingBlockStart: { bucket: 'manual-rating-block-start', limit: 8, windowMs: 10 * 60_000 },
   guixuExport: { bucket: 'guixu-export', limit: 12, windowMs: 10 * 60_000 },
 } as const satisfies Record<string, RequestRateLimitPolicy>
 

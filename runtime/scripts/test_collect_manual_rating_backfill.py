@@ -134,6 +134,80 @@ class ManualRatingBackfillCoreTest(unittest.TestCase):
 
             self.assertEqual([row.account_id for row in selected], ['selected'])
 
+    def test_ignore_saved_scope_uses_requested_range_only_for_the_explicit_account(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            login = self.write_login(root, 'login.json')
+            rows = [
+                # A block launcher account may have no saved scope or a stale scope
+                # outside this block; the explicit request defines its responsibility.
+                self.account('block-account', login, manualRatingScope=None),
+                self.account('stale-account', login, manualRatingScope={'minSid': 20, 'maxSid': 30}),
+                self.account('other', login),
+            ]
+
+            selected = eligible_manual_accounts(
+                rows,
+                {'minSid': 1, 'maxSid': 10},
+                account_id='block-account',
+                ignore_saved_scope=True,
+            )
+            self.assertEqual([row.account_id for row in selected], ['block-account'])
+            self.assertEqual(selected[0].responsibility_min_sid, 1)
+            self.assertEqual(selected[0].responsibility_max_sid, 10)
+
+            stale = eligible_manual_accounts(
+                rows,
+                {'minSid': 1, 'maxSid': 10},
+                account_id='stale-account',
+                ignore_saved_scope=True,
+            )
+            self.assertEqual([row.account_id for row in stale], ['stale-account'])
+            self.assertEqual(stale[0].responsibility_min_sid, 1)
+            self.assertEqual(stale[0].responsibility_max_sid, 10)
+
+            # Without an explicit account id the flag must never broaden every
+            # account; and without the flag the saved intersection still governs.
+            with self.assertRaises(ValueError):
+                eligible_manual_accounts(rows, {'minSid': 1, 'maxSid': 10}, ignore_saved_scope=True)
+            self.assertEqual(
+                eligible_manual_accounts(
+                    rows, {'minSid': 1, 'maxSid': 10}, account_id='block-account',
+                ),
+                [],
+            )
+
+    def test_ignore_saved_scope_still_rejects_unusable_login_material(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            login = self.write_login(root, 'login.json')
+            bad = self.write_login(root, 'bad.json', ret=36)
+            rows = [
+                self.account('expired', login, tokenStatus='expired', manualRatingScope=None),
+                self.account('bad-login', bad, manualRatingScope=None),
+                self.account('missing-file', str(root / 'missing.json'), manualRatingScope=None),
+            ]
+            self.assertEqual(eligible_manual_accounts(
+                rows, {'minSid': 1, 'maxSid': 10}, account_id='expired',
+                ignore_saved_scope=True,
+            ), [])
+            self.assertEqual(eligible_manual_accounts(
+                rows, {'minSid': 1, 'maxSid': 10}, account_id='bad-login',
+                ignore_saved_scope=True,
+            ), [])
+            self.assertEqual(eligible_manual_accounts(
+                rows, {'minSid': 1, 'maxSid': 10}, account_id='missing-file',
+                ignore_saved_scope=True,
+            ), [])
+
+    def test_cli_ignore_account_scope_requires_explicit_account(self):
+        args = build_arg_parser().parse_args([
+            '--job-id', 'j', '--target-snapshot', 's', '--accounts-file', 'a',
+            '--db', 'd', '--output-root', 'o', '--state-file', 'st', '--ignore-account-scope',
+        ])
+        self.assertTrue(args.ignore_account_scope)
+        self.assertEqual(args.account_id, '')
+
     def test_relative_login_path_is_resolved_from_accounts_file_directory(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)

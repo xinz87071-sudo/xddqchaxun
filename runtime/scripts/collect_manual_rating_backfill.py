@@ -209,8 +209,15 @@ def eligible_manual_accounts(
     *,
     accounts_base_dir: pathlib.Path | str | None = None,
     account_id: str = '',
+    ignore_saved_scope: bool = False,
 ) -> list[EligibleManualAccount]:
-    """Return only accounts that can execute the new manual job right now."""
+    """Return only accounts that can execute the new manual job right now.
+
+    Block launcher jobs select an account by its verified home-server block and
+    pass ``ignore_saved_scope`` with an explicit account id; that explicit
+    responsibility is the requested range, never a silent fallback for a stale
+    saved scope.
+    """
 
     requested_range = _range(requested)
     if requested_range is None:
@@ -219,17 +226,20 @@ def eligible_manual_accounts(
     selected: list[EligibleManualAccount] = []
     seen_ids: set[str] = set()
     explicit_account_id = _text(account_id)
+    if ignore_saved_scope and not explicit_account_id:
+        raise ValueError('ignoring saved scope requires an explicit account id')
     for account in accounts:
         if not isinstance(account, Mapping):
             continue
-        account_id = _text(account.get('id'))
+        row_account_id = _text(account.get('id'))
         scope = parse_manual_scope(account)
-        responsibility = intersect_scope(scope, requested_range)
+        use_requested_scope = ignore_saved_scope and row_account_id == explicit_account_id
+        responsibility = requested_range if use_requested_scope else intersect_scope(scope, requested_range)
         raw_path = _text(account.get('loginMaterialPath'))
         if (
-            not account_id
-            or account_id in seen_ids
-            or (explicit_account_id and account_id != explicit_account_id)
+            not row_account_id
+            or row_account_id in seen_ids
+            or (explicit_account_id and row_account_id != explicit_account_id)
             or account.get('tokenStatus') != 'valid'
             or responsibility is None
             or not raw_path
@@ -251,8 +261,8 @@ def eligible_manual_accounts(
         if not _is_int(home_region_id) or home_region_id < 1:
             home_region_id = None
         selected.append(EligibleManualAccount(
-            account_id=account_id,
-            account_label=_text(account.get('label')) or account_id,
+            account_id=row_account_id,
+            account_label=_text(account.get('label')) or row_account_id,
             home_mountain_sid=home_sid,
             responsibility_min_sid=responsibility['minSid'],
             responsibility_max_sid=responsibility['maxSid'],
@@ -262,7 +272,7 @@ def eligible_manual_accounts(
             ws_address=login['wsAddress'],
             home_region_id=home_region_id,
         ))
-        seen_ids.add(account_id)
+        seen_ids.add(row_account_id)
     return sorted(selected, key=lambda row: row.account_id)
 
 
@@ -1822,6 +1832,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument('--request-timeout', type=float, default=15.0)
     parser.add_argument('--request-sleep', type=float, default=0.0)
     parser.add_argument('--account-id', default='')
+    parser.add_argument(
+        '--ignore-account-scope',
+        action='store_true',
+        help='仅与 --account-id 一起使用：以本次请求范围作为该账号责任范围（区块启动器不会改写账号已保存范围）',
+    )
     return parser
 
 
@@ -1853,11 +1868,15 @@ def _load_cli_plan(args: argparse.Namespace) -> tuple[
     normalized_targets = _targets_in_range(snapshot.get('targets') or [], requested)
     if not normalized_targets:
         raise ValueError('目标快照没有可采集妖盟，任务未执行')
+    ignore_saved_scope = bool(getattr(args, 'ignore_account_scope', False))
+    if ignore_saved_scope and not _text(args.account_id):
+        raise ValueError('--ignore-account-scope 需要显式 --account-id')
     eligible = eligible_manual_accounts(
         raw_accounts,
         requested,
         accounts_base_dir=args.accounts_file.parent,
         account_id=args.account_id,
+        ignore_saved_scope=ignore_saved_scope,
     )
     if _text(args.account_id) and not eligible:
         raise ValueError('指定账号刷新后仍没有可用登录材料或有效责任范围')
