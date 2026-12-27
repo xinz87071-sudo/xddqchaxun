@@ -5,6 +5,80 @@ import os from 'node:os'
 import { expect, it } from 'vitest'
 import type { PlannerScopeEnvelope } from './alliancePlannerScope.ts'
 import { createPlannerDataRunner } from './alliancePlannerDataRunner.ts'
+import { createPlannerReadinessService } from './alliancePlannerReadiness.ts'
+import { createPlannerRunner } from './alliancePlannerRunner.ts'
+import { mergeMonthOffset } from '../shared/alliancePlanner.ts'
+
+it('uses verified powers from both planes for a month-specific simulation, not a fixed population or extra quota', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'planner-future-'))
+  const scripts = path.resolve('runtime/scripts')
+  try {
+    execFileSync('python', ['-B', '-c', `from pathlib import Path
+import sys,json,sqlite3
+from planner_test_support import PlannerFixture,seed_current_scope,planner_fixture
+from test_planner_local_policies import bundle
+from history_db import init_db
+root=Path(sys.argv[1]); db=root/'history.sqlite3'; evidence=root/'evidence'; evidence.mkdir()
+with sqlite3.connect(db) as c: init_db(c)
+with planner_fixture() as template:
+ f=PlannerFixture(db,evidence,template.scope)
+ seed_current_scope(f)
+ f.scope.update(sourceRegionIds=[101,102],currentQuota=[1,1,1,1],
+                referenceGuilds=[['test-a',310001,310032],['test-b',310033,310064]])
+ f.scope['physicalBounds']['eid']=310064
+ f.scope['guilds'][1].update(sourceRegionIds=[102],homeServerId=310033)
+ with sqlite3.connect(db) as c:
+  for table in ('member_union_status','member_daily_history'):
+   c.execute(f"UPDATE {table} SET region_id=102,server_id=310033 WHERE union_id='test-b'")
+  c.execute("UPDATE member_monthly_ratings SET region_id=102,rate=4 WHERE union_id='test-b'")
+  c.execute("UPDATE member_union_collection_runs SET region_id=102 WHERE union_id='test-b'")
+ proof=next(evidence.glob('*.json'))
+ data=json.loads(proof.read_text(encoding='utf-8'))
+ data['members'][2].update(region_id=102,server_id=310033)
+ proof.write_text(json.dumps(data),encoding='utf-8')
+ (root/'scope.json').write_text(json.dumps(f.scope),encoding='utf-8')
+ (root/'bundle.json').write_text(json.dumps(bundle()),encoding='utf-8')`,dir],{cwd:scripts,windowsHide:true})
+    const scope = JSON.parse(await readFile(path.join(dir,'scope.json'),'utf8')) as PlannerScopeEnvelope
+    const bundle = JSON.parse(await readFile(path.join(dir,'bundle.json'),'utf8'))
+    const data = createPlannerDataRunner({python:'python',scriptPath:path.join(scripts,'planner_local_data.py'),
+      dbPath:path.join(dir,'history.sqlite3'),evidenceRoot:path.join(dir,'evidence'),cwd:process.cwd()})
+    const service = createPlannerReadinessService({
+      ...data, currentDay:()=>scope.asOfDay,readSourceVersion:async ()=>'fixture',
+      models:async ()=>({bundle,sha256:'d'.repeat(64)}),
+      publicId:m=>'member_'+m.playerId.slice(-1).repeat(32),
+      resolveScope:async target=>({
+        ...scope, merge:{local:'A',peer:'B',size:64,month:target.mergeMonth!,offset:mergeMonthOffset(scope.asOfDay,target.mergeMonth!)},
+        guildLabels:new Map([
+          ['test-a',{unionName:'A',regionLabel:'A',peer:false,bounds:[310001,310032] as [number,number]}],
+          ['test-b',{unionName:'B',regionLabel:'B',peer:true,bounds:[310033,310064] as [number,number]}],
+        ]),
+      }),
+    })
+    try {
+      const target = {...scope.target,mergeMonth:'2027-01'}
+      const first = await service.loadRoster({...target,mergeMonth:'2026-12'})
+      const preview = await service.loadRoster(target)
+      const plan = await service.load(target)
+      expect(preview.readiness).toMatchObject({status:'ready',estimate:{observed:2,middle:1,power:'9007199254740993123'}})
+      expect(first.readiness.snapshotVersion).not.toBe(preview.readiness.snapshotVersion)
+      expect(plan.readiness.snapshotVersion).toBe(preview.readiness.snapshotVersion)
+      const peers = preview.roster!.filter(m=>m.peer)
+      expect(peers.map(p=>p.unionId)).toEqual(['test-b'])
+      expect(plan.snapshot?.currentQuota).toEqual([1,1,1,1])
+      const runner = createPlannerRunner({python:'python',scriptPath:path.join(scripts,'local_alliance_planner.py'),cwd:process.cwd()})
+      const result = await runner.run({schemaVersion:1,snapshot:plan.snapshot,bundle:plan.bundle,request:{
+        snapshotVersion:preview.readiness.snapshotVersion,mode:'named',counts:[0,0,0,0,0],namedIds:[peers[0].id],
+        protectedIds:[],capacity:3,currentQuota:plan.snapshot!.currentQuota,holdGrowthPercent:1.5,budgetMs:500,
+      }},new AbortController().signal)
+      expect(result.merge).toMatchObject({month:'2027-01',prefixes:[1,2,2,2],estimate:{observed:2,middle:1}})
+      expect(result.timeline.find(t=>t.events.some(e=>e.type==='arrival' && e.id===peers[0].id))?.date).toBe('2027-01-01')
+      scope.guilds[1].expectedMembers = 2
+      const partial = await service.loadRoster(target)
+      expect(partial.readiness.status).toBe('blocked')
+      expect(partial.roster).toBeUndefined()
+    } finally { await service.close() }
+  } finally { await rm(dir,{recursive:true,force:true}) }
+}, 30000)
 
 it('executes the real read-only Python protocol on an isolated fixture', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'planner-runner-'))

@@ -1172,6 +1172,10 @@ async function loadOwnedCrossRegions() {
       const alliances = region.alliances.filter((alliance) => !excludedUnionIds.has(alliance.unionId))
       return alliances.length ? [{ ...region, alliances }] : []
     })
+  const visible = new Set(rows.map(row => row.id))
+  for (const row of rows) {
+    if (row.nextRegionId != null && !visible.has(row.nextRegionId)) delete row.nextRegionId
+  }
   return {
     rows, mountains: projection.snapshot.mountains, mergeRegions: projection.snapshot.mergeRegions,
     projection: {
@@ -9134,6 +9138,7 @@ export function createWendingtaiApplication(): WendingtaiApplication {
       const fullUnionPool = await readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {})
       const scope = buildPlannerScope({ target, asOfDay, catalog: projection.snapshot.catalog,
         catalogVersion: createHash('sha256').update(version.key).digest('hex'), fullUnionPool,
+        mountains: target.mergeMonth ? (await readJson<ReferenceUnionIndex>(plannerPaths.mountains, {})).mountains : undefined,
         excludedUnionIds: siteAuth.excludedAllianceIds() })
       if (scope.currentQuota === null) {
         const observedQuota = readLatestPlannerQuota(LOCAL_HISTORY_DB, target.unionId, scope.ratingMonth)

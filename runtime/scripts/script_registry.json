@@ -44,6 +44,15 @@
       "role": "library-or-research",
       "dependencies": []
     },
+    "alliance_planner/xddq_planner/advice.py": {
+      "role": "library-or-research",
+      "dependencies": [
+        "alliance_planner/xddq_planner/__init__.py",
+        "alliance_planner/xddq_planner/growth.py",
+        "alliance_planner/xddq_planner/planner.py",
+        "alliance_planner/xddq_planner/reserve.py"
+      ]
+    },
     "alliance_planner/xddq_planner/cloud_only.py": {
       "role": "library-or-research",
       "dependencies": [
@@ -71,6 +80,7 @@
         "alliance_planner/xddq_planner/growth.py",
         "alliance_planner/xddq_planner/model.py",
         "alliance_planner/xddq_planner/quota.py",
+        "alliance_planner/xddq_planner/reserve.py",
         "alliance_planner/xddq_planner/special.py",
         "alliance_planner/xddq_planner/validation.py"
       ]
@@ -79,6 +89,12 @@
       "role": "library-or-research",
       "dependencies": [
         "alliance_planner/xddq_planner/validation.py"
+      ]
+    },
+    "alliance_planner/xddq_planner/reserve.py": {
+      "role": "library-or-research",
+      "dependencies": [
+        "alliance_planner/xddq_planner/growth.py"
       ]
     },
     "alliance_planner/xddq_planner/search.py": {
@@ -621,11 +637,19 @@
       "role": "web-support",
       "dependencies": []
     },
+    "planner_rank_audit.py": {
+      "role": "library-or-research",
+      "dependencies": []
+    },
     "planner_test_support.py": {
       "role": "library-or-research",
       "dependencies": [
         "history_db.py"
       ]
+    },
+    "predict_jiuyou_groups.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": []
     },
     "private_accounts_workbook.py": {
       "role": "web-entry",

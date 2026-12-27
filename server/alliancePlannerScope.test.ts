@@ -23,6 +23,27 @@ function build(fullUnionPool = pool, current = catalog()) {
     catalog: current, catalogVersion: 'synthetic', fullUnionPool })
 }
 describe('planner scope', () => {
+  it('includes only the paired plane, never its quota or a third plane in the recruitment pool', () => {
+    const regions = ['test-a','peer','other'].map((union,i) => ({...region,id:101+i,sourceRegionIds:[101+i],
+      sequenceKey:'servers:6:310001',sequenceBaseServerId:310001,unionIds:[union],bid:310001+32*i,eid:310032+32*i,
+      size:32 as const, bandLabel:'32合区' as const,displayName:union,
+      exportServerSequence:{sequenceKey:'server-order:31:1',prefix:'31',origin:1,start:1+32*i,end:32+32*i}}))
+    const input = { target:{regionId:101,unionId:'test-a',mergeMonth:'2027-01'}, asOfDay:'2026-11-03',
+      catalog:catalog(regions),catalogVersion:'fixture', mountains:regions.map((r,i)=>({sid:i+1,bid:r.bid,eid:r.eid})),
+      fullUnionPool:{results:regions.map((r,i)=>({...pool.results![0],union_id:r.unionIds[0],
+        source_region_id:r.id,server_id:r.bid,grade_list:i ? [] : pool.results![0].grade_list}))} }
+    const scope=buildPlannerScope(input)
+    expect(scope.issues).toEqual([])
+    expect(scope.merge).toEqual({size:64,offset:2,month:'2027-01',local:'test-a',peer:'peer'})
+    expect(scope.guilds.map(g=>g.unionId)).toEqual(['peer','test-a'])
+    expect(scope.referenceGuilds).toHaveLength(3)
+    expect(scope.guildLabels.get('peer')?.peer).toBe(true)
+    expect(scope.currentQuota).toEqual([5,4,3,2])
+    const current=buildPlannerScope({...input,target:{regionId:101,unionId:'test-a'}})
+    expect(current.guilds.map(g=>g.unionId)).toEqual(['test-a'])
+    expect(scope.scopeKey).not.toBe(current.scopeKey)
+    expect(buildPlannerScope({...input,catalog:catalog([regions[0],regions[2]])}).issues[0]?.code).toBe('scope_unresolved')
+  })
   it('labels only active guilds in the target’s current cross-server range, including merged sources', () => {
     const merged = { ...region, sourceRegionIds: [101, 103] }
     const other = { ...region, id: 102, sourceRegionIds: [102], unionIds: ['other'], bid: 310017, eid: 310032 }

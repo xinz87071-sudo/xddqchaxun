@@ -11,6 +11,11 @@ type History = {
 }
 type Stored = { job_id: string; payload: string; sources: string; check_json: string | null; as_of: string; through_day: string }
 
+// ':' is not a valid guild-ID character. Simulations cannot replace live plans.
+function guildKey(target: PlannerTarget) {
+  return target.mergeMonth ? 'future:' + target.mergeMonth + ':' + target.unionId : target.unionId
+}
+
 // Resolve the original public ID against the plan-day history. A later transfer
 // changes union-based public IDs, so subsequent checks use the same server/role
 // inside this read transaction only. No raw player IDs are persisted or returned.
@@ -101,9 +106,10 @@ export function createPlannerSavedStore(file: string, history?: History) {
           || result.status !== 'succeeded' || !job.completedAt
           || !['allTargetsPresent','powersNeverDecrease','monthlyTransitionsChecked','admissionsAndSlotsChecked','memberChoicesChecked']
             .every(k => result.verification?.[k] === true)
-          || job.target.regionId !== result.target.regionId || job.target.unionId !== result.target.unionId) return
+          || job.target.regionId !== result.target.regionId || job.target.unionId !== result.target.unionId
+          || job.target.mergeMonth !== result.merge?.month) return
       const tracked = new Set(result.timeline.flatMap(s => [...s.holds, ...s.events.flatMap(e => e.id ? [e.id] : [])]))
-      const refs = sources.filter(s => tracked.has(s.id))
+      const refs = job.target.mergeMonth ? [] : sources.filter(s => tracked.has(s.id))
       const end = result.timeline.at(-1)?.date ?? result.asOfDay
       const through = new Date(Date.parse(end) + 7 * 86400000).toISOString().slice(0,10)
       open().prepare(`INSERT INTO planner_last(owner,region,guild,job_id,completed,as_of,through_day,payload,sources)
@@ -111,13 +117,13 @@ export function createPlannerSavedStore(file: string, history?: History) {
         completed=excluded.completed,as_of=excluded.as_of,through_day=excluded.through_day,payload=excluded.payload,
         sources=excluded.sources,check_json=NULL,checked_day=NULL,attempted=0
         WHERE excluded.completed>=planner_last.completed`)
-        .run(owner,job.target.regionId,job.target.unionId,job.id,job.completedAt,result.asOfDay,through,JSON.stringify(job),JSON.stringify(refs))
+        .run(owner,job.target.regionId,guildKey(job.target),job.id,job.completedAt,result.asOfDay,through,JSON.stringify(job),JSON.stringify(refs))
     },
     read(owner: number, target?: PlannerTarget): PlannerJob | null {
       if (!Number.isSafeInteger(owner) || owner < 1 || (!database && !existsSync(file))) return null
       const db = open()
       const row = (target ? db.prepare('SELECT * FROM planner_last WHERE owner=? AND region=? AND guild=?')
-        .get(owner,target.regionId,target.unionId) : db.prepare('SELECT * FROM planner_last WHERE owner=? ORDER BY completed DESC LIMIT 1').get(owner)) as (Stored & {attempted:number;checked_day:string|null}) | undefined
+        .get(owner,target.regionId,guildKey(target)) : db.prepare("SELECT * FROM planner_last WHERE owner=? AND guild NOT LIKE 'future:%' ORDER BY completed DESC LIMIT 1").get(owner)) as (Stored & {attempted:number;checked_day:string|null}) | undefined
       if (!row) return null
       const job: PlannerJob = JSON.parse(row.payload)
       if (row.check_json) job.tracking = JSON.parse(row.check_json)

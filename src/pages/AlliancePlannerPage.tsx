@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Download } from 'lucide-react'
 import { useAuth } from '../auth/AuthContext'
 import { useSearchParams } from '../router'
 import type { PlannerJob, PlannerRosterMember, PlannerReadiness, PlannerTarget } from '../../shared/alliancePlanner'
-import { readPlannerMembers, readSavedPlannerJob, startPlannerJob, readPlannerJob, cancelPlannerJob, downloadPlannerJson } from '../localData/alliancePlanner'
+import { readPlannerMembers, readSavedPlannerJob, startPlannerJob, readPlannerJob, cancelPlannerJob } from '../localData/alliancePlanner'
 import { fetchLocalSearch } from '../localData/client'
 import type { LocalSearchAlliance } from '../localData/types'
-import { comparePower, rateTone } from '../utils/format'
+import { comparePower, formatPower, rateTone } from '../utils/format'
 import { maxRecruits, PlannerProtectionPicker, PlannerRecruitPicker } from './PlannerRecruitPicker'
 import { PlannerResultView } from './PlannerResultView'
 import './AlliancePlannerPage.css'
 
 const grades = ['至尊', '巅峰', '精锐', '逍遥', '云游']
+function mergeMonths(asOfDay?: string) {
+  const day = asOfDay ?? new Date(Date.now()+8*3600000).toISOString().slice(0,10)
+  const [year,month] = day.split('-').map(Number)
+  return Array.from({length:12}, (_,i) => new Date(Date.UTC(year,month+i,1)).toISOString().slice(0,7))
+}
 const emptyQuotas = ['', '', '', '']
 const jobLabels: Record<PlannerJob['status'], string> = { running: '计算中', succeeded: '合盟方案', blocked: '预检未通过',
   limited: '限时内未找到完整方案', incomplete: '尚无完整方案', cancelled: '已取消', failed: '任务失败' }
@@ -43,12 +47,17 @@ function PlannerWorkspace() {
   const pickedKey = picked ? `${picked.target.regionId}:${picked.target.unionId}` : ''
   const ownKey = ownTarget ? `${ownTarget.regionId}:${ownTarget.unionId}` : ''
   const targetKey = urlKey || pickedKey || ownKey
+  const [mergeMonth, setMergeMonth] = useState('')
+  const previousScope = useRef('')
+  const [asOfDay,setAsOfDay] = useState<string>()
+  const future = Boolean(mergeMonth)
+  const months = mergeMonths(asOfDay)
   const target = useMemo<PlannerTarget | undefined>(() => {
     if (!targetKey) return undefined
     const split = targetKey.indexOf(':')
-    return { regionId: Number(targetKey.slice(0, split)), unionId: targetKey.slice(split + 1) }
-  }, [targetKey])
-  const identityKey = `${user?.id}:${targetKey}`
+    return { regionId: Number(targetKey.slice(0, split)), unionId: targetKey.slice(split + 1), ...(mergeMonth ? {mergeMonth} : {}) }
+  }, [targetKey,mergeMonth])
+  const identityKey = `${user?.id}:${targetKey}` + (mergeMonth ? ':' + mergeMonth : '')
   const [guildQuery, setGuildQuery] = useState('')
   const [guildResults, setGuildResults] = useState<LocalSearchAlliance[]>([])
   const [guildSearching, setGuildSearching] = useState(false), [guildSearched, setGuildSearched] = useState('')
@@ -66,7 +75,7 @@ function PlannerWorkspace() {
   const [job, setJob] = useState<PlannerJob | null>(null)
   const [saved, setSaved] = useState<{ key: string; job: PlannerJob } | null>(null)
   const [restoreError, setRestoreError] = useState(false)
-  const explicitTarget = Boolean(urlKey || pickedKey)
+  const explicitTarget = Boolean(urlKey || pickedKey || mergeMonth)
   const [defaultReady, setDefaultReady] = useState(false)
   const canLoad = explicitTarget || defaultReady || !user?.id
   const autoPicked = useRef('')
@@ -83,6 +92,7 @@ function PlannerWorkspace() {
     try {
       const data = await readPlannerMembers(target, quota, c.signal)
       if (c.signal.aborted) return
+      setAsOfDay(data.readiness.asOfDay)
       setReadiness(data.readiness); setMembers(data.members); setQuotaDirty(false)
       // A manual preflight echoes the supplied values, not the site's original quotas.
       if (quota) {
@@ -98,11 +108,17 @@ function PlannerWorkspace() {
   }, [target])
   useEffect(() => {
     if (!canLoad) return
-    setActing(false); setJob(null); setNamed([]); setProtected([]); setManualQuotas(null); setQuotaDirty(false)
+    const scope = JSON.stringify([targetKey, future])
+    // A date change alone keeps selections; load() rechecks them against the fresh roster.
+    if (previousScope.current !== scope) {
+      setNamed([]); setProtected([])
+    }
+    previousScope.current = scope
+    setActing(false); setJob(null); setManualQuotas(null); setQuotaDirty(false)
     setMode('named'); setCounts(['0','0','0','0','0']); setSiteQuotas(emptyQuotas)
     void load()
     return () => { initial.current?.abort(); action.current?.abort() }
-  }, [identityKey, load, canLoad])
+  }, [identityKey, load, canLoad, targetKey, future])
   useEffect(() => {
     if (autoPicked.current === identityKey) {
       autoPicked.current = ''
@@ -115,6 +131,7 @@ function PlannerWorkspace() {
     restoring.current = c
     void readSavedPlannerJob(explicitTarget ? target : undefined, c.signal).then(last => {
       if (c.signal.aborted || !last?.result?.complete || last.status !== 'succeeded') return
+      if (last.target.mergeMonth !== target?.mergeMonth) return
       if (last.target.regionId !== target?.regionId || last.target.unionId !== target?.unionId) {
         if (!explicitTarget) {
           const key = `${user.id}:${last.target.regionId}:${last.target.unionId}`
@@ -131,7 +148,7 @@ function PlannerWorkspace() {
   }, [identityKey, target, explicitTarget, user?.id])
   useEffect(() => {
     if (job?.status === 'succeeded' && job.result?.complete && job.target.regionId === target?.regionId
-        && job.target.unionId === target.unionId) setSaved({key:identityKey, job})
+        && job.target.unionId === target.unionId && job.target.mergeMonth === target.mergeMonth) setSaved({key:identityKey, job})
   }, [job, identityKey, target])
   useEffect(() => {
     const q = guildQuery.trim()
@@ -180,8 +197,9 @@ function PlannerWorkspace() {
     if (manualQuota && !validQuota) return '请填写四档名额，每档为 0–200 的整数。'
     if (quotaDirty) return '名额已变更，请重新预检。'
     if (readiness?.status !== 'ready' || !readiness.snapshotVersion || !validQuota) return '成员数据暂不可用，请重新预检。'
+    if (future && readiness.merge?.month !== mergeMonth) return '所选月份的合区范围尚未确认。'
     if (mode === 'named' && !members.some(m => !m.own)) return '当前没有可点名的外盟成员。'
-    if (!validRecruits) return mode === 'named' ? '请选择同跨服的其他妖盟，并点名至少 1 位成员。' : '请输入各评级人数，合计 1–200 人。'
+    if (!validRecruits) return future ? '请从两个位面点名至少 1 位外盟成员。' : mode === 'named' ? '请选择同跨服的其他妖盟，并点名至少 1 位成员。' : '请输入各评级人数，合计 1–200 人。'
     if (!validCapacity) return '最终容量应为 1–200 的整数。'
     if (!hold.trim() || !Number.isFinite(Number(hold)) || Number(hold) < 0 || Number(hold) > 100) return '卡增长比例应在 0–100% 之间。'
     return ''
@@ -213,7 +231,7 @@ function PlannerWorkspace() {
   const lastPlan = saved?.key === identityKey ? saved.job : null
   const displayJob = job ?? lastPlan
   const result = displayJob?.result
-  const trackedId = displayJob?.status === 'succeeded' && !displayJob.saveFailed ? displayJob.id : undefined
+  const trackedId = !future && displayJob?.status === 'succeeded' && !displayJob.saveFailed ? displayJob.id : undefined
   useEffect(() => {
     if (!trackedId || !target) return
     const c = new AbortController()
@@ -259,16 +277,31 @@ function PlannerWorkspace() {
     <section className="ap-panel ap-workspace">
       <div className="ap-section-title">
         <h2>规划目标</h2>
-        <div className="ap-mode" role="group" aria-label="招募模式">
-          <button className={mode === 'named' ? 'is-active' : ''} aria-pressed={mode === 'named'} disabled={busy} onClick={() => setMode('named')}>按成员点名</button>
-          <button className={mode === 'counts' ? 'is-active' : ''} aria-pressed={mode === 'counts'} disabled={busy} onClick={() => setMode('counts')}>按评级人数</button>
+        <div className="ap-mode" role="group" aria-label="规划范围">
+          <button type="button" className={!future ? 'is-active' : ''} aria-pressed={!future}
+            disabled={busy || loading} onClick={()=>setMergeMonth('')}>当前跨服</button>
+          <button type="button" className={future ? 'is-active' : ''} aria-pressed={future}
+            disabled={busy || loading} onClick={()=>setMergeMonth(mergeMonth || months[0])}>未来合区</button>
         </div>
       </div>
+      {future ? <div className="ap-merge">
+        <label>合区月份 <select aria-label="合区月份" value={mergeMonth} disabled={busy || loading}
+          onChange={e=>setMergeMonth(e.target.value)}>
+          {months.map(m=><option key={m} value={m}>{m.slice(0,4)} 年 {Number(m.slice(5))} 月 1 日</option>)}
+        </select></label>
+        {readiness?.merge && <div><strong>{readiness.merge.size} 合区模拟</strong> · {readiness.merge.local} ↔ {readiness.merge.peer}</div>}
+        <small>合区前分开排名，合区当月先合榜评级，再接对面成员。入盟名额沿用本盟。</small>
+        {readiness?.estimate && <small>按今日战力试算：共享区域实采至尊 {readiness.estimate.observed} 人，预估保留 {readiness.estimate.low}–{readiness.estimate.high} 人，
+          参考线 {formatPower(readiness.estimate.power)}。合区月的预测见规划结果。</small>}
+      </div> : <div className="ap-mode ap-recruit-mode" role="group" aria-label="招募模式">
+          <button className={mode === 'named' ? 'is-active' : ''} aria-pressed={mode === 'named'} disabled={busy} onClick={() => setMode('named')}>按成员点名</button>
+          <button className={mode === 'counts' ? 'is-active' : ''} aria-pressed={mode === 'counts'} disabled={busy} onClick={() => setMode('counts')}>按评级人数</button>
+      </div>}
       <div className="ap-row">
         <fieldset disabled={busy}>
-          <legend>{mode === 'counts' ? '目标人数' : '同跨服招募 · 可多选妖盟'}</legend>
+          <legend>{mode === 'counts' ? '目标人数' : future ? '双位面招募 · 可多选妖盟' : '同跨服招募 · 可多选妖盟'}</legend>
           {mode === 'counts' ? <div className="ap-grades">{grades.map((g,i) => <label key={g} htmlFor={`ap-count-${i}`}>{g}<input id={`ap-count-${i}`} type="number" min="0" max="200" value={counts[i]} onChange={e => setCounts(x => x.map((v,j) => j === i ? e.target.value : v))} /></label>)}</div>
-            : loading ? <p className="ap-note">正在读取同跨服妖盟…</p>
+            : loading ? <p className="ap-note">{future ? '正在读取两个位面的妖盟及评级…' : '正在读取同跨服妖盟…'}</p>
               : <PlannerRecruitPicker key={identityKey} members={members} selectedIds={named} onChange={setNamed} disabled={busy} />}
           {mode === 'counts' && <p className="ap-note">按同评级平均战力模拟招募，不对应实际成员。</p>}
         </fieldset>
@@ -284,7 +317,7 @@ function PlannerWorkspace() {
             <label htmlFor="ap-capacity">最终容量<input id="ap-capacity" type="number" min="1" max="200" value={capacity} onChange={e => setCapacity(e.target.value)} /></label>
             <label htmlFor="ap-hold">卡增长 / 每30天（%）<input id="ap-hold" type="number" min="0" max="100" step="0.1" value={hold} onChange={e => setHold(e.target.value)} /></label>
           </div>
-          <p className="ap-note">卡增长仅用于测算，少涨的战力不计入储备。</p>
+          <p className="ap-note">少涨战力的 90% 计入储备。入盟后可继续卡增长，结束配合时再释放。</p>
         </fieldset>
         <fieldset disabled={busy || loading} aria-labelledby="ap-quota-title">
           <div className="ap-quota-heading">
@@ -322,11 +355,11 @@ function PlannerWorkspace() {
     </section>
     {displayJob && <section className="ap-panel ap-result" aria-live="polite"><div className="ap-section-title"><h2>{!job ? '上次合盟方案' : jobLabels[displayJob.status]}{result?.hypotheticalTargets && <small>模拟招募</small>}</h2>
       {displayJob.status === 'running' && <button className="btn btn-ghost" disabled={acting} onClick={() => void cancel()}>取消任务</button>}
-      {result && <button className="ap-text-action" onClick={() => downloadPlannerJson(result)}><Download size={15} aria-hidden="true" />导出 JSON</button>}</div>
+    </div>
       {displayJob.status === 'running' && <p>正在核对成员数据并计算合盟方案，最多需要 30 秒。</p>}
       {displayJob.issues?.map(i => <p key={i.code}>{i.message}</p>)}
       {displayJob.error && <p className="ap-error">{({planner_snapshot_changed:'数据或模型已更新，请重新预检',planner_timeout:'任务超时，请缩小目标后重试'} as Record<string,string>)[displayJob.error] ?? '任务未完成，请重新预检后重试'}</p>}
-      {displayJob.saveFailed && <p role="alert">此次方案未能保存，请先导出 JSON。</p>}
+      {displayJob.saveFailed && <p role="alert">此次方案未能保存，离开页面前请先截图留存。</p>}
       {!job && result && <p className="ap-note">基于 {result.asOfDay} 的数据，修改上方选项不会改变原方案。</p>}
       {result && <PlannerResultView key={displayJob.id} result={result} names={names} tracking={displayJob.tracking} />}
       {job && job.status !== 'running' && job.status !== 'succeeded' && lastPlan &&
@@ -334,6 +367,6 @@ function PlannerWorkspace() {
     </section>}
     </> : null}
     {restoreError && <p className="ap-note" role="status">暂时无法读取上次方案，请稍后刷新。</p>}
-    <p className="ap-note ap-footer">每个账号按妖盟保留最近一次成功方案。预测仅供参考，不会自动操作游戏。</p>
+    <p className="ap-note ap-footer">按账号和妖盟保留最近一次成功方案，未来合区按所选月份单独保存。预测仅供参考，不会自动操作游戏。</p>
   </div>
 }

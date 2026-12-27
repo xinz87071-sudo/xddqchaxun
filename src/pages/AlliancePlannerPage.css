@@ -13,6 +13,12 @@
 .ap-mode { display: flex; width: min(300px, 100%); padding: 4px; background: var(--bg-s2); border-radius: var(--radius-control); gap: 4px; }
 .ap-mode button { flex: 1; padding: 8px; border: 0; border-radius: 10px; color: var(--fg-secondary); background: transparent; cursor: pointer; font-size: 14px; }
 .ap-mode .is-active { color: var(--primary); background: var(--bg-s1); font-weight: 700; }
+.ap-recruit-mode { margin: 0 0 16px; }
+.ap-merge { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; font-size: 14px; margin-bottom: 18px; }
+.ap-merge select { font: inherit; padding: 7px; color: var(--fg); border: 1px solid var(--border); background: var(--bg); border-radius: 8px; }
+.ap-merge small { flex-basis: 100%; line-height: 1.6; color: var(--fg-secondary); }
+.ap-merge strong { color: var(--primary); font-weight: 500; }
+.ap-merge .ap-supreme { color: var(--rating-supreme, #ef565c); }
 .alliance-planner fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .alliance-planner legend { padding: 0; font-size: 13px; color: var(--fg-secondary); margin-bottom: 8px; }
 .alliance-planner label { font-size: 12px; color: var(--fg-secondary); }

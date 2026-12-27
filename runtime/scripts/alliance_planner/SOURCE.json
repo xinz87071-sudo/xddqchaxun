@@ -56,7 +56,7 @@
     },
     {
       "file": "xddq_planner/advice.py",
-      "sha256Lf": "71b9bacbac2d35b194c08518d4cf9e04386442c95fa4ad13ad3b66e41a75eaff"
+      "sha256Lf": "584b4ec3ed69b79ecb2e0d41c25cf0a88effd5f4f38c6ebe1436d0b4f7873e73"
     },
     {
       "file": "xddq_planner/cloud_only.py",
@@ -76,15 +76,19 @@
     },
     {
       "file": "xddq_planner/planner.py",
-      "sha256Lf": "28518a05415eef9d92147180ee911d07535d317de0894e8013d48dbd38ebefb2"
+      "sha256Lf": "dcc8b61d0f19fa3be025419d988406516bb766b8020bcc308e8cc5a24fecd1c9"
     },
     {
       "file": "xddq_planner/quota.py",
       "sha256Lf": "38fa45d3cb6cdae212d339b65ca7b55517c1407b0f522718b253056ecd3e4791"
     },
     {
+      "file": "xddq_planner/reserve.py",
+      "sha256Lf": "dd2336b9090107670e51d80dd91a47209e62189651b5dfe569658485d8817cd8"
+    },
+    {
       "file": "xddq_planner/search.py",
-      "sha256Lf": "63047af9e87ea0710400348c215ce492fb6d33f25381003cd08d4ddb1a9a97a0"
+      "sha256Lf": "41f09b0463a1c3327abfecf69ff120996b9dde7764cfca8a0efac15b36164d51"
     },
     {
       "file": "xddq_planner/special.py",

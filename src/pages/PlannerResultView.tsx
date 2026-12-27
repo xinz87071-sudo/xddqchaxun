@@ -44,17 +44,19 @@ function groupEvents(events: PlannerTimeline['events']) {
   return groups
 }
 
-function PlanStep({ step, previous, names, showDetails, intermediateTotal }: {
+function PlanStep({ step, previous, names, showDetails, intermediateTotal, nextHolds }: {
   step: PlannerTimeline
   previous: string
   names: Map<string, string>
   showDetails: boolean
   intermediateTotal?: number
+  nextHolds?: string[]
 }) {
+  const releases = Object.entries(step.reserveReleases ?? {})
   return <li className="ap-step">
     <div className="ap-step-date">{step.month === 0 ? '当前' : `第 ${step.month} 次月初`}<time>{step.date}</time></div>
     <div className="ap-step-body">
-      {!step.holds.length && !step.events.length && <span className="ap-note">本期无需调整</span>}
+      {!step.holds.length && !step.events.length && !releases.length && <span className="ap-note">本期无需调整</span>}
       {step.holds.length > 0 && <div className="ap-event ap-event-hold">
         <strong>卡增长</strong>
         <div><span>{step.holds.map(id => names.get(id) || '未命名成员').join('、')}</span>
@@ -72,10 +74,17 @@ function PlanStep({ step, previous, names, showDetails, intermediateTotal }: {
             </span>
             return <span key={i}>{event.label || names.get(event.id!) || '未命名成员'}
               {event.tier != null && <span className="ap-tier" style={{ color: tiers[event.tier].color }}>{tiers[event.tier].label}</span>}
+              {event.type === 'arrival' && nextHolds?.includes(event.id!) && step.holds.includes(event.id!) &&
+                <small>入盟后继续卡增长</small>}
             </span>
           })}</div>
         </div>
       })}
+      {releases.length > 0 && <div className="ap-event ap-event-release">
+        <strong>释放储备</strong>
+        <div className="ap-event-members">{releases.map(([id, amount]) =>
+          <span key={id}>{names.get(id) || '未命名成员'} <span>+{formatPower(amount)}</span></span>)}</div>
+      </div>}
       {showDetails && <>
         <div className="ap-step-quota"><span>名额</span>
           {step.quotaAfter.map((value, i) => <span key={i}>
@@ -95,22 +104,9 @@ function Advice({ result, names, tracking, expanded }: {
   const a = result.advice
   if (!a) return null
   const scenarios = { faster: '自然月增速提高 2 个百分点', personal: '按个人历史增速复算', slip: '卡增长月增速超出 1 个百分点' }
-  const changed = Object.entries(a.scenarios).filter(([,s]) => s === 'changed').map(([k]) => scenarios[k as keyof typeof scenarios])
-  const unsupported = Object.values(a.scenarios).includes('unsupported')
   const checks = a.limits.filter(l => tracking && l.date > tracking.day &&
     (result.timeline.find(s => s.month === l.month - 1)?.date ?? result.asOfDay) <= tracking.day)
-  const exceeded = checks.filter(l => tracking?.powers[l.id] && comparePower(tracking.powers[l.id], l.cap) > 0)
-  const arrivals = result.timeline.flatMap(step => step.events.filter(e => e.type === 'arrival').map(e => e.id!))
-  const joined = tracking && arrivals.filter(id => tracking.inGuild.includes(id)).length
   return <>
-    {result.month !== 0 && <p className="ap-note ap-risk">
-      {changed.length ? `需复核：${changed.join('、')}时，原安排可能改变。` : unsupported ? '部分情景超出模型支持范围。' :
-        a.nearCount ? `有 ${a.nearCount} 名成员接近评级分界，请留意月初排名。` : '已测试情景未发现冲突，实际以月初评级为准。'}
-    </p>}
-    {tracking && <p className="ap-note">跟踪至 {tracking.day} · 匹配 {Object.keys(tracking.powers).length}/{tracking.expected} 人
-      {!result.hypotheticalTargets && arrivals.length > 0 && ` · 已确认入盟 ${joined}/${arrivals.length} 人`}
-      {exceeded.length > 0 && <strong className="ap-alert"> · {exceeded.map(l => names.get(l.id)).join('、')}已超出建议上限，请重新规划</strong>}
-    </p>}
     {a.limits.length > 0 && <details className="ap-result-fold">
       <summary>卡增长建议上限<span>{result.holderCount} 人</span><ChevronDown size={16} /></summary>
       <p className="ap-note">沿用本方案的入退盟顺序，按同一批成员共同复算。不是游戏硬上限。</p>
@@ -120,7 +116,7 @@ function Advice({ result, names, tracking, expanded }: {
         return <div className="ap-cap-line" key={l.month+':'+l.id}>
           <span>{names.get(l.id) || '未命名成员'} · {l.date} 前
             {l.personalPower && <small> · 不卡预计 {formatPower(l.personalPower)}</small>}</span>
-          <span>上限 {formatPower(l.cap)} <small>（{l.cap}）</small></span>
+          <span>上限 {formatPower(l.cap)}</span>
           <span className={left < 0n ? 'ap-alert' : ''}>{observed ? '实测' : '期初预计'} {formatPower(observed ?? l.startPower)} · {left < 0n ? '超出' : '可提升'} {formatPower(String(left < 0n ? -left : left))}</span>
         </div>
       })}
@@ -129,10 +125,10 @@ function Advice({ result, names, tracking, expanded }: {
       <div>跨服参考 {a.referenceCount} 人{a.coverage && ` · 已核对 ${a.coverage.completeGuilds}/${a.coverage.expectedGuilds ?? '未知'} 个在采妖盟`}
         {Boolean(a.coverage?.excludedGuilds) && ` · 未纳入停用妖盟 ${a.coverage!.excludedGuilds} 个`}
         {!a.populationConfirmed && ' · 仅覆盖本站已知目录，未确认全服覆盖'}</div>
-      <div>按当月实采人数估算下月排名：{a.prefixes.map((v,i) => {
+      {!result.merge && <div>按当月实采人数估算下月排名：{a.prefixes.map((v,i) => {
         const from = (a.prefixes[i-1] ?? 0) + 1
         return tiers[i].label + (v < from ? '暂无' : from === v ? `第 ${v} 名` : `第 ${from}–${v} 名`)
-      }).join(' · ')}</div>
+      }).join(' · ')}</div>}
       {a.near.length > 0 && <div>首次接近分界：{a.near.map(n =>
         `${names.get(n.id) || '未命名成员'}（第 ${n.month} 次月初，第 ${n.low === n.high ? n.low : n.low + '–' + n.high} 名）`).join('、')}</div>}
       {result.month !== 0 && <div>{a.personalCount ? `个人增速样本 ${a.personalCount} 人，历史增速和模型各占一半；样本不足的沿用模型。` : '个人历史样本不足，未进行个人增速复算。'}</div>}
@@ -145,6 +141,8 @@ export function PlannerResultView({ result, names, tracking }: { result: Planner
   const [showDetails, setShowDetails] = useState(false)
   if (!result.complete) return <p className="ap-note">{result.reason || '请调整目标人数或卡增长比例后再试。'}</p>
   const { timeline, finalRoster } = result
+  const merge = result.merge
+  const estimate = merge?.estimate
   const finalStep = timeline.at(-1)
   const events = timeline.flatMap(step => step.events)
   const arrivals = events.filter(e => e.type === 'arrival').length
@@ -155,18 +153,35 @@ export function PlannerResultView({ result, names, tracking }: { result: Planner
   for (const member of finalRoster) if (member.name) labels.set(member.id, member.name)
   for (const e of events) if (e.id && e.label) labels.set(e.id, e.label)
   const sorted = [...finalRoster].sort((a, b) => comparePower(b.power, a.power))
+  // Sum the verified final members once, before abbreviating any power values.
+  const totalPower = finalRoster.reduce((sum, m) => sum + BigInt(m.power), 0n)
   let total = originalTotal
   const headcounts = timeline.map(step => {
     for (const e of step.events) total += e.type === 'arrival' ? 1 : e.type === 'retire' ? -1 : 0
     return total
   })
   return <>
+    {merge && <div className="ap-merge">
+      <strong>{merge.month}-01 · {merge.size} 合区模拟</strong>
+      <span>{merge.local} ↔ {merge.peer}</span>
+      {estimate && <small><strong className="ap-supreme">预计至尊线 {formatPower(estimate.power)}</strong>
+        {' · '}参考区间 {formatPower(estimate.lowerPower)}–{formatPower(estimate.upperPower)}
+        {' · '}共享区域 {estimate.observed} 名至尊按 {estimate.low}–{estimate.high} 名估算，取第 {estimate.middle} 名。首次 64 合区假设，非游戏规则。</small>}
+      <small>合区月双位面排名：{merge.prefixes.map((end,i)=>{
+        const start=(merge.prefixes[i-1] ?? 0)+1
+        return tiers[i].label + (end<start ? '暂无' : start===end ? '第'+end+'名' : '第'+start+'–'+end+'名')
+      }).join(' · ')} · 其余云游</small>
+    </div>}
     <div className="ap-metrics">
       <strong>{result.month === 0 ? '当前即可完成' : `预计 ${finalStep?.date ?? `第 ${result.month} 次月初`} 完成`}</strong>
+      <span className="ap-total-power">预计合盟后总战力 <b>{formatPower(totalPower.toString())}</b>
+        {timeline.some(step => Object.keys(step.reserveReleases ?? {}).length > 0) && '（含释放）'}</span>
       <span>入盟 <b>{arrivals}</b> 人</span>
       <span>退盟 <b>{retires}</b> 人</span>
       <span>卡增长 <b>{result.holderCount}</b> 人</span>
     </div>
+    {!result.assumptions.unusedGrowthIsAutomaticReserve && result.holderCount > 0 &&
+      <p className="ap-note">旧方案未计入储备，重新规划后可按 90% 估算。</p>}
     {finalStep && <div className="ap-grade-compare">
       <GradeDistribution title="合盟前评级" counts={timeline[0].countsBefore} total={originalTotal} />
       <GradeDistribution title="预计合盟后评级" counts={finalStep.countsAfter} total={finalRoster.length} />
@@ -179,6 +194,7 @@ export function PlannerResultView({ result, names, tracking }: { result: Planner
         </button>
       </div>
       <ol>{timeline.map((step, i) => <PlanStep key={step.month} step={step} previous={timeline[i - 1]?.date ?? result.asOfDay}
+        nextHolds={result.assumptions.unusedGrowthIsAutomaticReserve ? timeline[i+1]?.holds : undefined}
         names={labels} showDetails={showDetails} intermediateTotal={step === finalStep ? undefined : headcounts[i]} />)}</ol>
       {showDetails && <p className="ap-note ap-result-meta">卡增长 {result.assumptions.holdGrowthPercentPer30Days}% / 30 天 · 共 {result.holdPersonDays} 人天 · 耗时 {result.runtimeMs} ms</p>}
     </div>}
@@ -187,11 +203,9 @@ export function PlannerResultView({ result, names, tracking }: { result: Planner
       <summary>最终成员战力<span>{sorted.length} 人</span><ChevronDown size={16} /></summary>
       <div className="ap-table-wrap"><table>
         <thead><tr><th>排名</th><th>成员</th><th>预计战力</th></tr></thead>
-        <tbody>{sorted.map((member, i) => {
-          const value = formatPower(member.power)
-          return <tr key={member.id}><td>{i + 1}</td><td>{member.name || '未命名成员'}</td>
-            <td>{value}{value !== member.power && <small>{member.power}</small>}</td></tr>
-        })}</tbody>
+        <tbody>{sorted.map((member, i) => <tr key={member.id}>
+          <td>{i + 1}</td><td>{member.name || '未命名成员'}</td><td>{formatPower(member.power)}</td>
+        </tr>)}</tbody>
       </table></div>
     </details>}
     {result.alternatives.length > 0 && <details className="ap-result-fold">

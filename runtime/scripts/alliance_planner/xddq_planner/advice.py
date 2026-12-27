@@ -5,6 +5,7 @@ from datetime import date
 
 from .planner import prepare, verify_sequential
 from .growth import step_power
+from . import reserve
 
 
 def replay(p, plan, **changes):
@@ -15,12 +16,14 @@ def replay(p, plan, **changes):
     powers = {m['id']: m['minimumPower'] for m in env.actors}
     previous = date.fromisoformat(p['overview']['date'])
     steps = []
-    for step in plan['timeline']:
+    team, pending = set(env.ownIds), {}
+    for index, step in enumerate(plan['timeline']):
         day = date.fromisoformat(step['date'])
         days = (day - previous).days
         if step['month']:
             held = set(step['holds'])
-            for mid, power in powers.items():
+            opening = powers.copy()
+            for mid, power in opening.items():
                 if mid in held:
                     value = int(case['cohorts']['_localPolicy'].hold(power, days))
                     value = changes.get('trialCaps', {}).get((step['month'], mid), value)
@@ -28,7 +31,16 @@ def replay(p, plan, **changes):
                     powers[mid] = str(value)
                 else:
                     powers[mid] = step_power(power, days, cohorts=case['cohorts'], member_id=mid)
-        steps.append({**step, 'powers': powers.copy()})
+            pending = reserve.accrue(case['cohorts'], pending, opening, powers, held, days)
+        for event in step['events']:
+            if event['type'] == 'arrival':
+                team.add(event['id'])
+            elif event['type'] == 'retire':
+                team.discard(event['id'])
+        following = plan['timeline'][index+1] if index+1 < len(plan['timeline']) else None
+        pending, paid = reserve.settle(pending, team, set(following['holds']) if following else set())
+        steps.append({**step, 'powers': powers.copy(), 'reserveReleases': paid})
+        powers = reserve.after(powers, paid)
         previous = day
     verify_sequential(env, {**plan, 'timeline': steps})
 
@@ -57,12 +69,16 @@ def assess(p, plan, members, env):
         month = at['month']
         env.ensure_world(month)
         powers = at['powers']
-        population = sorted(int(powers.get(m['id'], m['power'])) for m in env.worlds[month]['members'])
-        boundaries = [v for v in policy.prefixes if 0 < v < len(population)]
+        pools = [(sorted(int(m['power']) for m in group), prefixes)
+                 for group, prefixes in env.rank_groups(month, powers)]
+        def ranking(mid):
+            return pools[1 if len(pools) > 1 and mid in env.peer_ids else 0]
         rates = env.rates(month, powers)
         for mid, value in powers.items():
             if mid in departed or mid in near:
                 continue
+            population, prefixes = ranking(mid)
+            boundaries = [v for v in prefixes if 0 < v < len(population)]
             start = len(population) - bisect_right(population, int(value)) + 1
             end = len(population) - bisect_left(population, int(value))
             if any(start <= n + 2 and end >= n - 1 for n in boundaries):
@@ -74,10 +90,16 @@ def assess(p, plan, members, env):
             tier = rates.get(mid)
             ceiling = planned
             if tier and len(rates.possibilities[mid]) == 1:
-                prefix = policy.prefixes[tier - 1]
-                if 0 < prefix < len(population):
+                population, prefixes = ranking(mid)
+                prefix = prefixes[tier - 1]
+                boundary = population[-prefix] if 0 < prefix < len(population) else None
+                if tier == 1 and p.get('estimate') and month >= env.merge_month:
+                    # Even when neither plane currently has a supreme member,
+                    # a peak member can cross the shared cutoff.
+                    boundary = int(env.projected_estimate(month)['power'])
+                if boundary is not None:
                     # Stop halfway to the higher tier, never target a tie.
-                    gap = population[-prefix] - 1 - planned
+                    gap = boundary - 1 - planned
                     if gap > 1:
                         try:
                             natural = int(policy.grow(previous[mid], (day - prior_day).days))
@@ -94,7 +116,7 @@ def assess(p, plan, members, env):
                 except ValueError:
                     pass  # Outside the approved bands: do not extrapolate.
             limits.append(row)
-        previous, prior_day = powers, day
+        previous, prior_day = reserve.after(powers, at.get('reserveReleases', {})), day
     scenarios = {}
     if plan['month']:
         scenarios['faster'] = trial(p, plan, extraGrowthBps=200)

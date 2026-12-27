@@ -24,8 +24,95 @@ def request():
             'holdGrowthPercent':1.5,'budgetMs':100}
 
 
+def staggered_admissions(last_competitor=969):
+    """Three protected members, two named recruits and two cross-server peers."""
+    s, r, b = snapshot(), request(), bundle()
+    powers = [2500, 2200, 2000, 1070, 1050, 1165, last_competitor]
+    s['members'] = [
+        dict(id='member_'+c*32, name=c, power=str(value), rate=rate, own=i < 3)
+        for i, (c, value, rate) in enumerate(zip('abcdefg', powers, [4,3,2,1,2,2,0]))
+    ]
+    r.update(mode='named', counts=[0]*5, capacity=6, budgetMs=600,
+             namedIds=[m['id'] for m in s['members'][4:6]],
+             protectedIds=[m['id'] for m in s['members'][:3]])
+    b['rating']['prefixes'] = [1,2,4,6]
+    return s, r, b
+
+
+def future_case():
+    from planner_local_data import shared_supreme_estimate
+    s, r, b = snapshot(), request(), bundle()
+    for member, power in zip(s['members'], ('1300','1150','1250')):
+        member.update(power=power)
+    s['members'][2]['peer'] = True
+    s['members'].append(dict(id='member_'+'d'*32, power='1400', own=False, name='peer', peer=True, rate=4))
+    s['merge'] = dict(offset=2, month='2027-01', local='A', peer='B', size=64)
+    s['estimate'] = shared_supreme_estimate(list(range(1465,1165,-1)), 300)
+    b['rating']['prefixes'] = [2,2,2,2]
+    r.update(mode='named', counts=[0]*5, namedIds=[s['members'][2]['id']], budgetMs=500)
+    return s, r, b
+
+
 class WorkerTests(unittest.TestCase):
     def module(self): return importlib.import_module('local_alliance_planner')
+
+    def test_future_peer_waits_for_calendar_merge_and_shared_line_is_not_a_pair_quota(self):
+        worker = self.module()
+        from xddq_planner.planner import prepare, verify_sequential
+        from xddq_planner.search import plan_sequential
+        s, r, b = future_case()
+        result = worker.run_plan(s, r, b)
+        self.assertEqual(result['month'], 2)
+        self.assertEqual(result['merge']['prefixes'], [1,2,2,2])
+        self.assertEqual(result['merge']['estimate']['power'], '1598')
+        self.assertEqual(result['merge']['estimate']['middle'], 145)
+        self.assertEqual(result['timeline'][2]['events'][0]['id'], r['namedIds'][0])
+        p = worker._planner_input(s, r, b)
+        env = prepare(copy.deepcopy(p))
+        first = s['members'][0]['id']
+        self.assertEqual(env.rates(1,{})[first], 0)  # Still supreme on the home plane.
+        self.assertEqual(env.rates(2,{})[first], 1)  # Falls to peak in the combined ranking.
+        plan = plan_sequential(p, budget_ms=500)
+        plan['timeline'][1]['events'].append(plan['timeline'][2]['events'].pop())
+        with self.assertRaisesRegex(ValueError, '合区前'):
+            verify_sequential(env, plan)
+        s['merge'].update(month='2026-12',offset=1)
+        self.assertEqual(worker.run_plan(s,r,b)['month'], 1)
+        del s['estimate']
+        with self.assertRaisesRegex(ValueError, 'rating_unavailable'):
+            worker.run_plan(s,r,b)
+
+    def test_future_local_target_can_finish_early_and_still_show_the_later_estimate(self):
+        s, r, b = future_case()
+        s['members'][2].pop('peer')
+        result = self.module().run_plan(s, r, b)
+        self.assertEqual(result['month'], 0)
+        self.assertEqual(result['merge']['month'], '2027-01')
+        self.assertEqual(result['merge']['estimate']['power'], '1598')
+        self.assertEqual(result['merge']['prefixes'], [1,2,2,2])
+
+    def test_last_selectable_month_keeps_the_foreign_member_out_until_settlement(self):
+        s, r, b = future_case()
+        s['merge'].update(month='2027-11', offset=12)
+        plan = self.module().run_plan(s, r, b)
+        self.assertEqual(plan['month'], 12)
+        self.assertEqual(plan['timeline'][-1]['date'], '2027-11-01')
+        self.assertTrue(all(not step['events'] for step in plan['timeline'][:-1]))
+
+    def test_merged_ranks_use_joint_cumulative_cutoffs_not_guild_slots(self):
+        worker = self.module()
+        from xddq_planner.planner import prepare
+        s, r, b = future_case()
+        del s['estimate']
+        s['merge']['size'] = 32
+        for i, rate in enumerate([3,2,1,3,2,1]):
+            s['members'].append(dict(id='member_'+chr(101+i)*32, power=str(1100-i*100), own=False,
+                                     name='ref', peer=i>=3, rate=rate))
+        b['rating']['prefixes'] = [2,4,6,8]
+        env = prepare(worker._planner_input(s, r, b))
+        self.assertEqual([ranks for _,ranks in env.rank_groups(1,{})], [[1,2,3,4],[1,2,3,4]])
+        ordered = sorted(s['members'], key=lambda m:int(m['power']), reverse=True)
+        self.assertEqual([env.rates(2,{})[m['id']] for m in ordered], [0,0,1,1,2,2,3,3,4,4])
 
     def test_immediate_count_plan_is_normalized_and_verified(self):
         result=self.module().run_plan(snapshot(),request(),bundle())
@@ -56,6 +143,13 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(all(plan['verification'].values()))
         self.assertEqual(plan['timeline'][0]['events'], [])
         self.assertEqual([e['type'] for e in plan['timeline'][1]['events']], ['retire', 'arrival'])
+        # Normal 1309, visible at settlement 1206. Only the missing 103
+        # contribute to the release, once the arrival has been validated.
+        self.assertEqual(plan['assumptions']['reserveRecoveryPercent'], 90)
+        self.assertTrue(plan['assumptions']['unusedGrowthIsAutomaticReserve'])
+        self.assertEqual(plan['timeline'][1]['powers'][entrant], '1206')
+        self.assertEqual(plan['timeline'][1]['reserveReleases'], {entrant: '92'})
+        self.assertEqual(next(m['power'] for m in plan['finalRoster'] if m['id']==entrant), '1298')
         advice = plan['advice']
         self.assertEqual(advice['limits'], [dict(id=entrant, month=1, date='2026-12-01',
             startPower='1190', plannedPower='1206', cap='1246', personalPower='1305')])
@@ -78,6 +172,75 @@ class WorkerTests(unittest.TestCase):
         early = self.module().run_plan(s, r, b)
         self.assertEqual(early['timeline'][0]['events'][0]['type'], 'retire')
         self.assertTrue(all(early['verification'].values()))
+
+    def test_solver_keeps_a_new_cloud_member_held_when_release_would_block_next_arrival(self):
+        worker = self.module()
+        from xddq_planner.planner import prepare, initial_state, replay_schedule
+        s, r, b = staggered_admissions()
+        first, second = ids = r['namedIds']
+        env = prepare(worker._planner_input(s, r, b))
+        # If the first arrival releases now, both need the same last slot next month.
+        early = {1: ids, 2: {'holds': ids, 'releaseJoined': True}}
+        self.assertIsNone(replay_schedule(env, initial_state(env), early, 2))
+        result = worker.run_plan(s, r, b)
+        self.assertEqual(result['month'], 2)
+        _, dec, jan = result['timeline']
+        self.assertEqual([(e['id'], e['tier']) for e in dec['events']], [(first, 4)])
+        self.assertEqual([(e['id'], e['tier']) for e in jan['events']], [(second, 3)])
+        self.assertEqual(set(dec['holds']), set(ids))
+        self.assertEqual(set(jan['holds']), set(ids))
+        self.assertFalse(dec.get('reserveReleases'))
+        # 1050 -> 1155 -> 1270 normally, 1064 -> 1080 held. Recover 90% of 190 once.
+        self.assertEqual(jan['powers'][first], '1080')
+        self.assertEqual(jan['reserveReleases'], {first: '171', second: '189'})
+        self.assertEqual({m['id']: m['power'] for m in result['finalRoster'] if m['id'] in ids},
+                         {first: '1251', second: '1388'})
+        self.assertTrue(all(result['verification'].values()))
+        self.assertEqual(result['advice']['scenarios'], {'faster':'passed', 'slip':'changed'})
+
+    def test_release_after_rating_and_admission_is_not_repeated_or_leaked_to_sibling_plan(self):
+        worker = self.module()
+        from xddq_planner import advice
+        from xddq_planner.planner import (prepare, initial_state, admit, action_sets, advance_state,
+                                          summarize, verify_sequential)
+        s, r, b = staggered_admissions(last_competitor=1000)
+        p = worker._planner_input(s, r, b)
+        env = prepare(copy.deepcopy(p))
+        first, second = ids = r['namedIds']
+        def advance(parent, month, held):
+            actions = action_sets(env, parent, env.rates(month-1, parent['powers']), month)
+            choice = next(action for action in actions['sets'] if action == set(held))
+            return advance_state(env, parent, choice, actions['advance'], month)
+        shared = advance(admit(env, initial_state(env), 0, env.currentRates), 1, ids)
+        early = summarize(env, advance(shared, 2, [second]))
+        later = summarize(env, advance(shared, 2, ids))
+        self.assertFalse(shared['timeline'][1].get('reserveReleases'))
+        self.assertFalse(later['timeline'][1].get('reserveReleases'))
+        self.assertEqual(early['timeline'][1]['powers'][first], '1064')
+        self.assertEqual(early['timeline'][1]['reserveReleases'], {first:'81'})
+        self.assertEqual(early['timeline'][2]['powers'][first], '1259')  # (1064 + 81) * 1.10
+        self.assertEqual(early['timeline'][2]['reserveReleases'], {second:'189'})
+        for plan in (early, later):
+            self.assertTrue(all(verify_sequential(env, plan).values()))
+            advice.replay(p, plan)
+        for month, payments in [(1, {first:'81'}), (1, {second:'81'}), (2, {}), (2, {first:'342', second:'189'})]:
+            bad = copy.deepcopy(later)
+            bad['timeline'][month]['reserveReleases'] = payments
+            with self.subTest(month=month, payments=payments), self.assertRaisesRegex(ValueError, '储备释放'):
+                verify_sequential(env, bad)
+
+    def test_reserve_is_nonnegative_exact_and_only_available_after_joining(self):
+        worker = self.module()
+        from xddq_planner import reserve
+        cohorts = worker._planner_input(*staggered_admissions())['cohorts']
+        power = 9007199254740993123
+        gap = power // 10
+        bank = reserve.accrue(cohorts, {}, {'a':str(power), 'b':'1000'},
+                              {'a':str(power), 'b':'1101'}, {'a','b'}, 30)
+        self.assertEqual(bank, {'a':gap})
+        self.assertEqual(reserve.settle(bank, set(), set()), (bank, {}))
+        self.assertEqual(reserve.settle(bank, {'a'}, {'a'}), (bank, {}))
+        self.assertEqual(reserve.settle(bank, {'a'}, set()), ({}, {'a':str(gap * 90 // 100)}))
 
     def test_untrusted_growth_inputs_do_not_reach_calculation(self):
         for field in (-1, '150', True, 10001):

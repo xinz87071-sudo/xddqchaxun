@@ -18,6 +18,7 @@ import { planCurrentRegionCatalog, queryCurrentRegionMemberEvidence } from './re
 import { queryLatestAlliancePowerRows } from './localRankings.ts'
 import { createCurrentRegionGuildResolver, currentRegionRows } from './regionMergeProjection.ts'
 import { buildCrossFallbackPlacements } from './crossFallbackProjection.ts'
+import { markFutureMerges } from './futureMerge.ts'
 import { annotateNumberedExportTopology } from './exportNumberedTopology.ts'
 import { annotateExportServerSequence } from './exportServerSequence.ts'
 import { completeCurrentRegionBoundaries } from './completeCurrentRegionBoundaries.ts'
@@ -159,7 +160,7 @@ export async function buildCrossProjection(paths: CrossProjectionPaths): Promise
   return {
     version, stateUpdate: plan.stateUpdate,
     snapshot: {
-      catalog, snapshots, members, rows: projected,
+      catalog, snapshots, members, rows: markFutureMerges(projected, catalog.regions),
       mountains: buildMountainCatalog(currentRegionRows(catalog), mountainReference),
       mergeRegions,
       builtAt: new Date().toISOString(),

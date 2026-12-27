@@ -1,4 +1,4 @@
-import type { PlannerIssue, PlannerIssueCode, PlannerReadiness } from '../shared/alliancePlanner.ts'
+import type { PlannerIssue, PlannerIssueCode, PlannerReadiness, PlannerSupremeEstimate } from '../shared/alliancePlanner.ts'
 import type { PlannerScopeEnvelope } from './alliancePlannerScope.ts'
 import { PlannerProcessError, runPlannerJsonProcess } from './plannerJsonProcess.ts'
 
@@ -12,12 +12,25 @@ export interface PlannerDataAudit {
 }
 export interface PlannerRawMember { playerId: string; regionId: number; serverId: number; unionId: string; name: string; power: string; rate: number; own: boolean; growthBps?: number }
 export interface PlannerRawSnapshot {
+  estimate?: PlannerSupremeEstimate
   asOfDay: string; ratingMonth: string; scopeKey: string; catalogVersion: string; target: PlannerScopeEnvelope['target']
   currentQuota: number[]; populationEvidence: PlannerReadiness['populationEvidence']; snapshotVersion: string; members: PlannerRawMember[]
 }
 export interface PlannerSnapshotRead { audit: PlannerDataAudit; snapshot: PlannerRawSnapshot | null }
 const issueCodes: PlannerIssueCode[] = ['stale_snapshot', 'scope_unresolved', 'pool_incomplete', 'roster_mismatch',
-  'rating_missing', 'rating_invalidated', 'quota_unknown', 'snapshot_changed']
+  'rating_missing', 'rating_invalidated', 'quota_unknown', 'snapshot_changed','rating_model_unavailable']
+
+export function parseSupremeEstimate(raw: unknown): PlannerSupremeEstimate {
+  const value = object(raw)
+  const [observed,low,middle,high] = [value.observed,value.low,value.middle,value.high].map(n =>
+    typeof n === 'number' && Number.isSafeInteger(n) && n > 0 && n <= 1_000_000 ? n : 0)
+  const [lowerPower,power,upperPower] = [value.lowerPower,value.power,value.upperPower].map(n =>
+    typeof n === 'string' && /^[1-9]\d{0,79}$/.test(n) ? n : '')
+  if (observed < 2 || low !== Math.round(observed*7/15) || middle !== Math.round(observed*29/60)
+      || high !== Math.round(observed/2) || !lowerPower || !power || !upperPower
+      || BigInt(lowerPower)>BigInt(power) || BigInt(power)>BigInt(upperPower)) throw new PlannerProcessError('planner_invalid_result')
+  return {observed,low,middle,high,lowerPower,power,upperPower}
+}
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new PlannerProcessError('planner_invalid_result')
   return value as Record<string, unknown>
@@ -108,7 +121,8 @@ export function createPlannerDataRunner(config: { python: string; scriptPath: st
       if (members.filter(m => m.own).length !== audit.counts.ownMembers) throw new PlannerProcessError('planner_invalid_result')
       return { audit, snapshot: { asOfDay: scope.asOfDay, ratingMonth: scope.ratingMonth, scopeKey: scope.scopeKey,
         catalogVersion: scope.catalogVersion, target: { ...scope.target }, currentQuota: [...scope.currentQuota!],
-        populationEvidence: scope.populationEvidence, snapshotVersion: audit.snapshotVersion, members } }
+        populationEvidence: scope.populationEvidence, snapshotVersion: audit.snapshotVersion, members,
+        ...(scope.referenceGuilds ? {estimate:parseSupremeEstimate(s.estimate)} : {}) } }
     },
   }
 }

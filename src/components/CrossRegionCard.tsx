@@ -1,19 +1,29 @@
 import { memo, type CSSProperties } from 'react'
+import { Link2 } from 'lucide-react'
+import type { MergePreview } from './CrossMergePreview'
 import { Link } from '../router'
 import type { OwnedCrossRegion } from '../localData/ownedCrossRegions'
 import { ownedAlliancePath } from '../pages/crossServersViewModel'
 import { PowerText } from './PowerText'
 import { formatNumber } from '../utils/format'
 
-export const CrossRegionCard = memo(function CrossRegionCard({ region }: { region: OwnedCrossRegion }) {
+export const CrossRegionCard = memo(function CrossRegionCard({ region, pair, onPreview }: {
+  region: OwnedCrossRegion; pair?: MergePreview; onPreview?: (id:number)=>void
+}) {
   return (
     <article className="distribution-region">
-      <header className="distribution-region-heading">
+      <header className={pair ? 'distribution-region-heading has-pair' : 'distribution-region-heading'}>
         <h2>{region.label}</h2>
         <span className="distribution-region-range">
           ({region.minSid}–{region.maxSid} 山头)
         </span>
-        <span className="distribution-band">{region.bandLabel}</span>
+        {pair && onPreview ? <span className="distribution-pair">
+          <button type="button" aria-haspopup="dialog" onClick={()=>onPreview(region.id)}
+            title={'预计与 ' + pair.sides.find(r=>r.id!==region.id)?.label + ' 合区'}>
+            <Link2 size={15} aria-hidden="true"/>{pair.label}
+          </button>
+          <span className="distribution-band">{region.bandLabel}</span>
+        </span> : <span className="distribution-band">{region.bandLabel}</span>}
       </header>
       <div className="distribution-table-wrap">
         <div className="distribution-table" role="list" aria-label={`${region.label} 妖盟列表`}>

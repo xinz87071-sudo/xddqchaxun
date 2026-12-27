@@ -1,10 +1,11 @@
-import type { PlannerJob, PlannerRosterMember, PlannerReadiness, PlannerRequest, PlannerResult, PlannerTarget } from '../../shared/alliancePlanner'
+import type { PlannerJob, PlannerRosterMember, PlannerReadiness, PlannerRequest, PlannerTarget } from '../../shared/alliancePlanner'
 
 export interface PlannerMembersResponse { readiness: PlannerReadiness; members: PlannerRosterMember[]; currentQuota: number[] | null }
 const root = '/local-data/alliance-planner'
 function query(target?: PlannerTarget, quota?: number[]) {
   const params = new URLSearchParams()
   if (target) { params.set('regionId', String(target.regionId)); params.set('unionId', target.unionId) }
+  if (target?.mergeMonth) params.set('mergeMonth', target.mergeMonth)
   if (quota) params.set('quota', quota.join(','))
   return params.size ? '?' + params.toString() : ''
 }
@@ -35,9 +36,3 @@ export const readPlannerJob = (id: string, target?: PlannerTarget, signal?: Abor
   request<PlannerJob>(root + '/jobs/' + encodeURIComponent(id) + query(target), { signal })
 export const cancelPlannerJob = (id: string, target?: PlannerTarget, signal?: AbortSignal) =>
   request<PlannerJob>(root + '/jobs/' + encodeURIComponent(id) + query(target), { method: 'DELETE', signal })
-export function downloadPlannerJson(result: PlannerResult) {
-  const blob = new Blob([JSON.stringify({ schemaVersion: 1, kind: 'wendingtai-alliance-plan', result }, null, 2)], { type: 'application/json;charset=utf-8' })
-  const url = URL.createObjectURL(blob), a = document.createElement('a')
-  a.href = url; a.download = `合盟规划-${result.asOfDay}.json`; a.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
-}

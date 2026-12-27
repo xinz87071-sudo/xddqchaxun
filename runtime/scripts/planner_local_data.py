@@ -27,6 +27,7 @@ MESSAGES = {
     'rating_invalidated': '部分评级已因合区失效',
     'quota_unknown': '当前四档名额尚未确认',
     'snapshot_changed': '读取期间数据版本发生变化',
+    'rating_model_unavailable': '共享区域没有足够的实采至尊样本',
 }
 
 
@@ -47,12 +48,18 @@ def timestamp(value):
 
 
 def validate_scope(scope):
-    if not isinstance(scope, dict) or set(scope) != {
+    if not isinstance(scope, dict) or set(scope) - {'referenceGuilds'} != {
         'target', 'asOfDay', 'ratingMonth', 'catalogVersion', 'scopeKey',
         'physicalBounds', 'sourceRegionIds', 'guilds', 'currentQuota', 'populationEvidence', 'issues',
     }:
         raise ValueError('planner_invalid_input')
     day = scope['asOfDay']
+    reference = scope.get('referenceGuilds', [])
+    if (not isinstance(reference, list) or len(reference) > 1000
+            or any(not isinstance(r, list) or len(r) != 3 or not valid_id(r[0])
+                   or not integer(r[1], 1) or not integer(r[2], r[1]) for r in reference)
+            or len({r[0] for r in reference}) != len(reference)):
+        raise ValueError('planner_invalid_input')
     if not isinstance(day, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', day):
         raise ValueError('planner_invalid_input')
     dt.date.fromisoformat(day)
@@ -310,6 +317,55 @@ def had_invalidated_game_rating(conn, aliases, union, player, month, server):
     return False
 
 
+def shared_supreme_estimate(powers, observed):
+    """First 64-merge scenario: retain 7/15 to 1/2 of the actual shared sample."""
+    if observed < 2 or observed > len(powers):
+        return None
+    ordered = sorted(powers, reverse=True)
+    low = max(1, (observed * 7 + 7) // 15)
+    middle = max(1, (observed * 29 + 30) // 60)
+    high = (observed + 1) // 2
+    return dict(observed=observed, low=low, middle=middle, high=high,
+                lowerPower=str(ordered[high-1]), power=str(ordered[middle-1]), upperPower=str(ordered[low-1]))
+
+
+def shared_reference(conn, scope, proofs):
+    # Extra guilds provide anonymous statistics only; they are not recruits.
+    day, month = scope['asOfDay'], scope['ratingMonth']
+    rows = {}
+    for union, bid, eid in scope['referenceGuilds']:
+        rates = query_monthly_rated_members(conn, month, union_id=union)
+        for record in conn.execute("""SELECT region_id,player_id FROM member_monthly_ratings
+                WHERE rating_month=? AND union_id=? AND (source IS NULL OR source NOT IN ('full-member','game'))""",
+                                   (month, union)):
+            rates.pop((record[0], union, str(record[1])), None)
+        for key, rate in rates.items():
+            if rate in (3, 4):
+                rows[key] = (rate, bid, eid)
+    players = sorted({key[2] for key in rows})
+    excluded = derived_keys(conn, 'member_daily_backfill_provenance', 'recorded_day', day, players)
+    excluded |= derived_keys(conn, 'member_daily_projection_audit', 'target_day', day, players)
+    sample, ambiguous = {}, set()
+    for i in range(0, len(players), 700):
+        batch = players[i:i+700]
+        marks = ','.join('?' for _ in batch)
+        for row in conn.execute(f'''SELECT player_id,recorded_at,fight_power,region_id,union_id,server_id
+                FROM member_daily_history WHERE recorded_day=? AND player_id IN ({marks})''', [day,*batch]):
+            player = str(row['player_id'])
+            matched = rows.get((row['region_id'], str(row['union_id']), player))
+            if (not matched or (player, day) in excluded or not integer(row['server_id'], 1)
+                    or not matched[1] <= row['server_id'] <= matched[2]
+                    or not re.fullmatch(r'[1-9][0-9]{0,79}', str(row['fight_power']))
+                    or point_key(row) not in proofs):
+                continue
+            value = matched[0], int(row['fight_power'])
+            if player in sample and sample[player] != value:
+                ambiguous.add(player)
+            sample[player] = value
+    values = [value for player, value in sample.items() if player not in ambiguous]
+    return shared_supreme_estimate([power for _, power in values], sum(rate == 4 for rate, _ in values))
+
+
 def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seconds: float = 28.0,
                 include_snapshot: bool = False) -> dict:
     validate_scope(scope)
@@ -330,9 +386,11 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
     if not any(g['unionId'] == scope['target']['unionId'] for g in guilds):
         block('pool_incomplete')
     days, version_rows, seen, snapshot_rows = [], [], set(), []
+    estimate = None
     try:
         proofs, proof_versions = observation_proofs(evidence_root, scope['asOfDay'],
-                                                   union_ids={g['unionId'] for g in guilds}) if guilds else (set(), [])
+                                                   union_ids={g['unionId'] for g in guilds} |
+                                                   {r[0] for r in scope.get('referenceGuilds', [])}) if guilds else (set(), [])
     except ValueError as error:
         if str(error) != 'planner_snapshot_changed':
             raise
@@ -426,6 +484,11 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
         if not issues and snapshot_rows:
             growth_hints(conn, scope['asOfDay'], snapshot_rows)
             version_rows.append(['growth-hints-v1', [m.get('growthBps') for m in snapshot_rows]])
+            if 'referenceGuilds' in scope:
+                estimate = shared_reference(conn, scope, proofs)
+                if not estimate:
+                    block('rating_model_unavailable')
+                version_rows.append(['shared-64-v1', estimate])
         conn.rollback()
     audit = {'schemaVersion': 1, 'dataDay': max(days, default=None), 'snapshotVersion': digest([scope, version_rows, proof_versions]),
              'dataState': 'blocked' if issues else 'ready', 'counts': counts, 'issues': list(issues.values())}
@@ -435,7 +498,8 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
         'asOfDay': scope['asOfDay'], 'ratingMonth': scope['ratingMonth'], 'scopeKey': scope['scopeKey'],
         'catalogVersion': scope['catalogVersion'], 'target': scope['target'],
         'currentQuota': scope['currentQuota'], 'populationEvidence': scope['populationEvidence'],
-        'snapshotVersion': audit['snapshotVersion'], 'members': snapshot_rows}}
+        'snapshotVersion': audit['snapshotVersion'], 'members': snapshot_rows,
+        **({'estimate': estimate} if estimate else {})}}
 
 
 def summary_inventory(db_path: Path) -> dict:

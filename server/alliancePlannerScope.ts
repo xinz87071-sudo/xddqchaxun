@@ -1,9 +1,14 @@
 import { createHash } from 'node:crypto'
-import type { PlannerIssue, PlannerReadiness, PlannerTarget } from '../shared/alliancePlanner.ts'
-import type { CurrentRegionCatalog, FullUnionPoolArtifact } from '../src/localData/types.ts'
+import { mergeMonthOffset, type PlannerIssue, type PlannerReadiness, type PlannerTarget, type PlannerMerge } from '../shared/alliancePlanner.ts'
+import type { CurrentRegionCatalog, CurrentRegionDefinition, FullUnionPoolArtifact, ReferenceMountain } from '../src/localData/types.ts'
 import { createCurrentRegionGuildResolver } from './regionMergeProjection.ts'
+import { futureMergePeer } from './futureMerge.ts'
+import { selectSupremeScope } from './supremeLinesService.ts'
+import { buildSupremeModelCatalog } from './supremeSegmentLinesService.ts'
 
 export interface PlannerScopeEnvelope {
+  /** Only in a 64 simulation. Extra guilds supply anonymous reference powers, not recruits. */
+  referenceGuilds?: Array<[string, number, number]>
   target: PlannerTarget
   asOfDay: string
   ratingMonth: string
@@ -18,7 +23,27 @@ export interface PlannerScopeEnvelope {
   issues: PlannerIssue[]
 }
 
-export type PlannerGuildLabels = Map<string, { unionName: string; regionLabel: string }>
+export type PlannerGuildLabels = Map<string, { unionName: string; regionLabel: string; peer?: boolean; bounds?: [number,number] }>
+
+// Keep the current shared 32-tier segment, not one separate threshold per pair.
+// Same origin, physical midpoint and 13*tier/4 windows as supreme_segment_model._key.
+export function sharedSupremeRegions(regions: CurrentRegionDefinition[], a: number, b: number, mountains: ReferenceMountain[]) {
+  const scopes = regions.flatMap(r => {
+    const scope = r.size === 32 ? selectSupremeScope(r) : null
+    return scope ? [{...scope, sequenceKey:r.sequenceKey!}] : []
+  })
+  const input = buildSupremeModelCatalog({regions:scopes, expandedKeys:new Set()}, mountains.map(m=>({
+    sid:Number(m.sid), bid:Number(m.bid), eid:Number(m.eid),
+  })))
+  const keys = new Map(input.regions.map(r => {
+    const midpoint = Math.floor((r.firstMountain + r.lastMountain) / 2)
+    const bucket = Math.floor((midpoint - r.originMountain) / 104)
+    return [r.id, JSON.stringify([r.sequenceKey, r.originMountain, bucket])]
+  }))
+  const segments = new Set([keys.get(a), keys.get(b)])
+  if (segments.has(undefined)) return new Set<number>()
+  return new Set([...keys].filter(([,key]) => segments.has(key)).map(([id]) => id))
+}
 
 function unsigned(value: unknown): number | null {
   if (typeof value !== 'number' && (typeof value !== 'string' || !/^[0-9]+$/.test(value))) return null
@@ -36,23 +61,34 @@ function sameDay(value: string | null, day: string) {
 }
 
 export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: string; catalog: CurrentRegionCatalog
-  catalogVersion: string; fullUnionPool: FullUnionPoolArtifact; excludedUnionIds?: ReadonlySet<string> }) {
+  catalogVersion: string; fullUnionPool: FullUnionPoolArtifact; excludedUnionIds?: ReadonlySet<string>; mountains?: ReferenceMountain[] }) {
   const guildLabels: PlannerGuildLabels = new Map()
   const resolver = createCurrentRegionGuildResolver(input.catalog)
   const region = resolver(input.target.regionId, input.target.unionId)
+  const offset = mergeMonthOffset(input.asOfDay, input.target.mergeMonth ?? '')
+  const peer = region && offset ? futureMergePeer(region, input.catalog.regions) : undefined
   const valid = region && !region.exportBoundarySource && region.bid != null && region.eid != null
     && region.sequenceKey && Number.isSafeInteger(region.bid) && Number.isSafeInteger(region.eid)
     && region.bid > 0 && region.eid >= region.bid
+    && (!input.target.mergeMonth || (peer && !peer.exportBoundarySource && peer.sequenceKey
+      && peer.bid != null && peer.eid != null && peer.bid > 0 && peer.eid >= peer.bid))
+  const merge: PlannerMerge | undefined = valid && peer ? {
+    month:input.target.mergeMonth!, offset, size:region.size*2, local:region.displayName || region.name,
+    peer:peer.displayName || peer.name,
+  } : undefined
+  const pair = region && peer ? [region,peer] : region ? [region] : []
+  const reference = merge?.size === 64 ? sharedSupremeRegions(input.catalog.regions, region!.id, peer!.id, input.mountains ?? []) : null
+  const references = new Map<string, [string,number,number]>()
   const scope: PlannerScopeEnvelope = {
-    target: input.target, asOfDay: input.asOfDay, ratingMonth: input.asOfDay.slice(0, 7),
+    target: {regionId:input.target.regionId,unionId:input.target.unionId}, asOfDay: input.asOfDay, ratingMonth: input.asOfDay.slice(0, 7),
     catalogVersion: input.catalogVersion,
     // A scope key identifies the physical range (sequence/bid/eid), not a
     // daily data version.  Model approvals bind to this stable identity; the
     // catalogVersion stays on the envelope for snapshot/version diagnostics.
     scopeKey: createHash('sha256').update(JSON.stringify(['planner-scope-v1',
-      valid ? [region.sequenceKey, region.bid, region.eid] : input.target])).digest('hex'),
-    physicalBounds: valid ? { sequenceKey: region.sequenceKey!, bid: region.bid!, eid: region.eid! } : null,
-    sourceRegionIds: region?.sourceRegionIds.slice().sort((a, b) => a - b) ?? [],
+      valid ? peer ? ['next', ...pair.map(r=>[r.sequenceKey,r.bid,r.eid]).sort()] : [region.sequenceKey, region.bid, region.eid] : input.target])).digest('hex'),
+    physicalBounds: valid ? { sequenceKey: region.sequenceKey!, bid: Math.min(...pair.map(r=>r.bid!)), eid: Math.max(...pair.map(r=>r.eid!)) } : null,
+    sourceRegionIds: [...new Set(pair.flatMap(r=>r.sourceRegionIds))].sort((a,b)=>a-b),
     guilds: [], currentQuota: null, populationEvidence: valid ? 'known-catalog-only' : 'unresolved', issues: [],
   }
   const block = (code: PlannerIssue['code'], message: string) => {
@@ -60,7 +96,7 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
   }
   if (!valid) {
     block('scope_unresolved', '实际服范围尚无法唯一确认')
-    return { ...scope, guildLabels, excludedGuilds: 0 }
+    return { ...scope, guildLabels, excludedGuilds: 0, merge }
   }
   // Site-managed exclusions are never collected into the full union pool, so
   // they cannot be part of the expected guild denominator. Keeping them would
@@ -69,9 +105,10 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
   const skipped = new Set<string>()
   if (excluded?.has(input.target.unionId)) block('pool_incomplete', '目标妖盟已停用，不在当前目录范围内')
   const guilds = new Map<string, PlannerScopeEnvelope['guilds'][number]>()
-  for (const unionId of region.unionIds ?? []) {
+  for (const side of pair) for (const unionId of side.unionIds ?? []) {
     if (excluded?.has(unionId)) { skipped.add(unionId); continue }
-    guilds.set(unionId, { unionId, sourceRegionIds: scope.sourceRegionIds.slice(), homeServerId: null,
+    if (guilds.has(unionId)) block('roster_mismatch', '两边妖盟归属冲突')
+    guilds.set(unionId, { unionId, sourceRegionIds: side.sourceRegionIds.slice().sort((a,b)=>a-b), homeServerId: null,
       expectedMembers: null, disposition: 'failed', queriedAt: null })
   }
   const seen = new Map<string, string>()
@@ -82,14 +119,15 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
     if (!source || !unionId) continue
     const owner = resolver(source, unionId, home)
     if (excluded?.has(unionId)) {
-      if (owner === region) skipped.add(unionId)
+      if (owner && pair.includes(owner)) skipped.add(unionId)
       continue
     }
     if (!owner) {
       if (scope.sourceRegionIds.includes(source)) block('pool_incomplete', '存在范围无法确认的目录目标')
       continue
     }
-    if (owner !== region) continue
+    if (reference?.has(owner.id) && owner.bid != null && owner.eid != null) references.set(unionId, [unionId,owner.bid,owner.eid])
+    if (!pair.includes(owner)) continue
     const queriedAt = stamp(row.queried_at)
     const item: PlannerScopeEnvelope['guilds'][number] = { unionId,
       sourceRegionIds: [...new Set([...(guilds.get(unionId)?.sourceRegionIds ?? []), source])].sort((a, b) => a - b),
@@ -105,9 +143,10 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
     guilds.set(unionId, item)
     if (item.disposition === 'active') {
       guildLabels.set(unionId, { unionName: row.alliance_name?.trim() || `妖盟 ${unionId}`,
-        regionLabel: region.displayName || region.name })
+        regionLabel: owner.displayName || owner.name,
+        ...(merge ? {peer:owner === peer, bounds:[owner.bid!, owner.eid!] as [number,number]} : {}) })
     }
-    if (unionId === input.target.unionId && item.disposition === 'active') {
+    if (owner === region && unionId === input.target.unionId && item.disposition === 'active') {
       const grades = row.grade_list ?? []
       const values = [4, 3, 2, 1].map(rate => {
         const matches = grades.filter(g => unsigned(g.rate) === rate)
@@ -122,5 +161,11 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
       || (input.fullUnionPool.total != null && (input.fullUnionPool.results?.length ?? 0) < input.fullUnionPool.total)) {
     block('pool_incomplete', '已知妖盟目录或成员列表尚不完整')
   }
-  return { ...scope, guildLabels, excludedGuilds: skipped.size }
+  if (merge && (![...guildLabels.values()].some(g=>g.peer) || guildLabels.get(input.target.unionId)?.peer !== false))
+    block('pool_incomplete', '缺少位面名册')
+  if (reference) {
+    scope.referenceGuilds = [...references.values()].sort(([a],[b]) => a.localeCompare(b))
+    if (!reference.size) block('scope_unresolved','无法确认共享至尊线区域')
+  }
+  return { ...scope, guildLabels, excludedGuilds: skipped.size, merge }
 }

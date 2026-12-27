@@ -24,6 +24,30 @@ class PlannerFixtureTests(unittest.TestCase):
 
 
 class PlannerReadonlyTests(unittest.TestCase):
+    def test_shared_64_anchor_uses_actual_population_and_integer_order_statistics(self):
+        from planner_local_data import shared_supreme_estimate
+        self.assertIsNone(shared_supreme_estimate([100], 1))
+        for observed, expected in [(300,(140,145,150)), (120,(56,58,60)), (61,(28,29,31))]:
+            values = [10**25+i for i in range(observed)]
+            estimate = shared_supreme_estimate(values, observed)
+            self.assertEqual(tuple(estimate[key] for key in ('low','middle','high')), expected)
+            self.assertEqual(estimate['power'], str(values[-expected[1]]))
+            self.assertEqual(estimate['lowerPower'], str(values[-expected[2]]))
+            self.assertEqual(estimate['upperPower'], str(values[-expected[0]]))
+
+    def test_shared_reference_is_read_only_and_does_not_expand_the_roster(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            self.change(f, 'UPDATE member_monthly_ratings SET rate=4')
+            f.scope['referenceGuilds'] = [['test-a',310001,310032],['test-b',310001,310032]]
+            before = hashlib.sha256(f.db_path.read_bytes()).hexdigest()
+            result = audit_scope(f.db_path,f.scope,f.evidence_root,include_snapshot=True)
+            self.assertEqual(result['snapshot']['estimate']['observed'], 3)
+            self.assertEqual(len(result['snapshot']['members']), 3)
+            self.assertEqual(hashlib.sha256(f.db_path.read_bytes()).hexdigest(), before)
+            f.scope['referenceGuilds'] = [['test-b',310001,310032]]
+            self.assertIn('rating_model_unavailable',{i['code'] for i in self.audit(f)['issues']})
+
     def audit(self, fixture):
         return audit_scope(fixture.db_path, fixture.scope, fixture.evidence_root)
 

@@ -4,9 +4,23 @@ export type PlannerIssueCode =
   | 'quota_unknown' | 'growth_unavailable' | 'rating_model_unavailable'
   | 'rule_profile_unverified' | 'snapshot_changed'
 
-export interface PlannerTarget { regionId: number; unionId: string }
+export interface PlannerTarget { regionId: number; unionId: string; mergeMonth?: string }
+export interface PlannerMerge {
+  month: string; offset: number; size: number; local: string; peer: string
+}
+export interface PlannerSupremeEstimate {
+  observed: number; low: number; middle: number; high: number
+  lowerPower: string; power: string; upperPower: string
+}
+export function mergeMonthOffset(day: string, month: string) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return 0
+  const offset = (Number(month.slice(0,4)) - Number(day.slice(0,4))) * 12 + Number(month.slice(5)) - Number(day.slice(5,7))
+  return offset >= 1 && offset <= 12 ? offset : 0
+}
 export interface PlannerIssue { code: PlannerIssueCode; message: string; count?: number }
 export interface PlannerReadiness {
+  merge?: PlannerMerge
+  estimate?: PlannerSupremeEstimate
   status: 'ready' | 'blocked'
   dataState: 'ready' | 'blocked'
   asOfDay: string
@@ -31,7 +45,7 @@ export interface PlannerReadiness {
   issues: PlannerIssue[]
 }
 
-export interface PlannerMember { id: string; name: string; power: string; rate: number; own: boolean }
+export interface PlannerMember { id: string; name: string; power: string; rate: number; own: boolean; peer?: boolean }
 /** Display metadata belongs to the verified roster, not the solver input. */
 export interface PlannerRosterMember extends PlannerMember {
   unionId: string
@@ -52,6 +66,8 @@ export interface PlannerRequest {
 }
 export interface PlannerTimeline {
   month: number; date: string; holds: string[]; powers: Record<string, string>
+  /** Paid after this settlement's events; powers above are the rating snapshot. */
+  reserveReleases?: Record<string, string>
   quotaBefore: number[]; quotaAfter: number[]; countsBefore: number[] | null; countsAfter: number[] | null
   events: Array<{ type: 'retire' | 'arrival' | 'quota'; id?: string; label?: string; tier?: number; from?: number; to?: number; count?: number }>
 }
@@ -73,6 +89,7 @@ export interface PlannerDayCheck {
   expected: number
 }
 export interface PlannerResult {
+  merge?: PlannerMerge & { estimate?: PlannerSupremeEstimate; prefixes: number[] }
   advice?: PlannerAdvice
   target: PlannerTarget; targetMode: 'counts' | 'named'; hypotheticalTargets: boolean; quotaSource: 'site' | 'user'
   status: 'succeeded' | 'limited' | 'incomplete'
@@ -83,7 +100,10 @@ export interface PlannerResult {
   alternatives: Array<{ month: number; holderCount: number; choiceLabel: string; verification: Record<string, boolean>; timeline: PlannerTimeline[] }>
   optimality: { bestFound: boolean; globalOptimalityProven: false }
   snapshotVersion: string; asOfDay: string; modelVersion: string; ruleVersion: string
-  assumptions: { holdGrowthPercentPer30Days: number; controlledGrowthIsUserScenario: true; unusedGrowthIsAutomaticReserve: false }
+  assumptions: { holdGrowthPercentPer30Days: number; controlledGrowthIsUserScenario: true } & (
+    { unusedGrowthIsAutomaticReserve: false; reserveRecoveryPercent?: never } |
+    { unusedGrowthIsAutomaticReserve: true; reserveRecoveryPercent: 90 }
+  )
   reason: string | null
 }
 export type PlannerJobStatus = 'running' | 'succeeded' | 'blocked' | 'limited' | 'incomplete' | 'cancelled' | 'failed'

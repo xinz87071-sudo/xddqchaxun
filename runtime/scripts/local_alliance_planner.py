@@ -13,9 +13,10 @@ from xddq_planner.planner import prepare, verify_sequential
 from xddq_planner.quota import quota_plan
 from xddq_planner.search import plan_sequential
 from xddq_planner.advice import assess
+from xddq_planner.reserve import RECOVERY_PERCENT, after
 
 
-def run_plan(snapshot, request, bundle):
+def _planner_input(snapshot, request, bundle):
     required = {'snapshotVersion','mode','counts','namedIds','protectedIds','capacity',
                 'currentQuota','holdGrowthPercent','budgetMs'}
     if not isinstance(request, dict) or set(request) != required:
@@ -63,6 +64,25 @@ def run_plan(snapshot, request, bundle):
         raise ValueError('planner_invalid_input')
     quota_plan([0]*5,[0]*5,base=policy.base,current=request['currentQuota'])
     rows=[{'id':m['id'],'name':m['name'],'power':m['power'],'rate':m['rate']} for m in members]
+    merge = snapshot.get('merge')
+    peers = {m['id'] for m in members if m.get('peer') is True}
+    if merge is not None:
+        if (not isinstance(merge, dict) or type(merge.get('offset')) is not int
+                or not 1 <= merge['offset'] <= 12 or merge.get('size') not in (8,16,32,64)
+                or not peers or peers & own_ids or request['mode'] != 'named'):
+            raise ValueError('planner_invalid_input')
+        from xddq_planner.growth import settlement_date
+        if settlement_date(day[:7]+'-01', merge['offset']) != merge.get('month','')+'-01':
+            raise ValueError('planner_invalid_input')
+        if merge['size'] != 64 and 'estimate' in snapshot:
+            raise ValueError('planner_invalid_input')
+        if merge['size'] == 64:
+            estimate = snapshot.get('estimate')
+            if not isinstance(estimate, dict) or not (0 < power_int(estimate['lowerPower'])
+                    <= power_int(estimate['power']) <= power_int(estimate['upperPower'])):
+                raise ValueError('planner_rating_unavailable')
+    elif peers or 'estimate' in snapshot:
+        raise ValueError('planner_invalid_input')
     p={'overview':{'date':day,'days':0,'guild':{'total':len(own)},
                    'members':[{'id':m['id'],'name':m['name'],'power':m['power'],'changes':{}} for m in own]},
        'context':{'day':day,'ratings':{'ready':True,'missing':False,
@@ -70,10 +90,21 @@ def run_plan(snapshot, request, bundle):
        'region':{'catalogDay':day,'ratingDate':day[:7]+'-01','defaultModel':policy.version,'members':rows,
                  'candidateModels':[{'id':policy.version,'_localPolicy':policy,'pool':{
                      'memberCount':len(rows),'topMembers':[{'id':m['id'],'power':m['power']} for m in rows]}}]},
-       'cohorts':{'day':day,'_localPolicy':policy},'_localPolicy':policy,'baseQuotas':policy.base,
+       'cohorts':{'day':day,'_localPolicy':policy,'reserveRecoveryPercent':RECOVERY_PERCENT},
+       '_localPolicy':policy,'baseQuotas':policy.base,
        'capacity':request['capacity'],'current':request['currentQuota'],
        'arrivals':counts,'named':[{'id':mid} for mid in request['namedIds']],
        'lockedIds':request['protectedIds'],'memberGrowth':{},'specialGrowth':[]}
+    if merge:
+        p['merge'] = merge
+        p['peerIds'] = peers
+        p['estimate'] = snapshot.get('estimate')
+    return p
+
+
+def run_plan(snapshot, request, bundle):
+    p = _planner_input(snapshot, request, bundle)
+    day, policy, members = p['overview']['date'], p['_localPolicy'], snapshot['members']
     result=plan_sequential(copy.deepcopy(p),budget_ms=request['budgetMs'])
     if result.get('complete'):
         # Fresh environment and full independent event replay, including month 0.
@@ -84,9 +115,27 @@ def run_plan(snapshot, request, bundle):
     env=prepare(copy.deepcopy(p))
     labels={m['id']:m['name'] for m in env.actors}
     powers={m['id']:m['power'] for m in env.actors}
-    if result.get('timeline'): powers.update(result['timeline'][-1]['powers'])
+    if result.get('timeline'):
+        last = result['timeline'][-1]
+        powers.update(after(last['powers'], last.get('reserveReleases', {})))
     final=[{'id':mid,'name':labels.get(mid,''),'power':powers[mid]} for mid in result.get('finalTeam',[])]
+    projection = {}
+    if p.get('merge') and result.get('complete'):
+        month = p['merge']['offset']
+        at = next((s for s in result['timeline'] if s['month'] == month), None)
+        if at:
+            projected = at['powers']
+        else:
+            # All named local members arrived before the assumed merge.
+            from xddq_planner.growth import projected as grow
+            projected = {mid:grow(power, day=last['date'], rating_date=last['date'][:7]+'-01',
+                              month=month-last['month'], cohorts=p['cohorts']) for mid,power in powers.items()}
+        _, prefixes = env.rank_groups(month, projected)[0]
+        projection = {'merge':{**p['merge'], 'prefixes':prefixes}}
+        if p.get('estimate'):
+            projection['merge']['estimate'] = env.projected_estimate(month)
     return {'status':status,'complete':bool(result.get('complete')),'month':result.get('month'),
+            **projection,
             'target':snapshot['target'],'targetMode':request['mode'],'hypotheticalTargets':request['mode']=='counts',
             'quotaSource':snapshot.get('quotaSource','site'),
             'timeline':result.get('timeline',[]),'finalRoster':final,
@@ -100,7 +149,8 @@ def run_plan(snapshot, request, bundle):
             'snapshotVersion':snapshot['snapshotVersion'],'asOfDay':day,'modelVersion':policy.version,
             'ruleVersion':bundle['rules']['version'],
             'assumptions':{'holdGrowthPercentPer30Days':request['holdGrowthPercent'],
-                           'controlledGrowthIsUserScenario':True,'unusedGrowthIsAutomaticReserve':False},
+                           'controlledGrowthIsUserScenario':True,'unusedGrowthIsAutomaticReserve':True,
+                           'reserveRecoveryPercent':RECOVERY_PERCENT},
             'reason':result.get('reason')}
 
 

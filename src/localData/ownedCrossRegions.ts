@@ -39,6 +39,8 @@ export interface OwnedAllianceTagSource {
 
 export interface OwnedCrossRegion {
   id: number
+  /** Reciprocal next-tier preview only; never current ownership. */
+  nextRegionId?: number
   sourceRegionIds: number[]
   label: string
   minSid: number | null

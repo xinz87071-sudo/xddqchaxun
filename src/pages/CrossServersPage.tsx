@@ -3,6 +3,7 @@ import { useSearchParams } from '../router'
 import { MountainRangeFilter } from '../components/MountainRangeFilter'
 import { CrossMergeStageShortcuts } from '../components/CrossMergeStageShortcuts'
 import { CrossRegionCard } from '../components/CrossRegionCard'
+import { CrossMergePreview, mergePreviews, type MergePreview } from '../components/CrossMergePreview'
 import type { MountainRangeValue } from '../components/mountainRange'
 import { fetchOwnedCrossRegions, type OwnedCrossRegionsResponse } from '../localData/client'
 import type { OwnedCrossRegion } from '../localData/ownedCrossRegions'
@@ -93,6 +94,9 @@ export function CrossServersPage() {
   ))
   const [mountains, setMountains] = useState(FALLBACK_MOUNTAINS)
   const [rows, setRows] = useState<OwnedCrossRegion[]>([])
+  const pairs = useMemo(() => mergePreviews(rows), [rows])
+  const [previewId, setPreviewId] = useState<number | null>(null)
+  const preview = previewId == null ? undefined : pairs.get(previewId)
   const [mergeRegions, setMergeRegions] = useState<NonNullable<OwnedCrossRegionsResponse['mergeRegions']>>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -371,6 +375,7 @@ export function CrossServersPage() {
           <RegionList
             key={`${query}\u001f${deferredRange.minSid}\u001f${deferredRange.maxSid}\u001f${allianceTag}\u001f${mergeTier}`}
             rows={visibleRows}
+            pairs={pairs} onPreview={setPreviewId}
           />
         ) : (
           <div className="distribution-empty">
@@ -382,11 +387,14 @@ export function CrossServersPage() {
         )}
       </div>
 
+      {preview && <CrossMergePreview pair={preview} close={() => setPreviewId(null)} />}
     </section>
   )
 }
 
-const RegionList = memo(function RegionList({ rows }: { rows: OwnedCrossRegion[] }) {
+const RegionList = memo(function RegionList({ rows, pairs, onPreview }: {
+  rows: OwnedCrossRegion[]; pairs:Map<number,MergePreview>; onPreview:(id:number)=>void
+}) {
   const [visibleCount, setVisibleCount] = useState(() => Math.min(INITIAL_REGION_BATCH, rows.length))
 
   useEffect(() => {
@@ -415,7 +423,7 @@ const RegionList = memo(function RegionList({ rows }: { rows: OwnedCrossRegion[]
   return (
     <div className="distribution-list" aria-busy={renderingMore}>
       {rows.slice(0, visibleCount).map((region) => (
-        <CrossRegionCard key={region.id} region={region} />
+        <CrossRegionCard key={region.id} region={region} pair={pairs.get(region.id)} onPreview={onPreview} />
       ))}
       {renderingMore && <div className="distribution-progress">加载中…</div>}
     </div>

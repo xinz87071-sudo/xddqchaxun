@@ -32,6 +32,22 @@ function plan(id: string, unionId = 'home', at = '2026-11-03T01:00:00Z'): Planne
       timeline:[{ month:1, date:'2026-12-01', holds:['a'], powers:{a:'124',b:'456'}, events:[{type:'arrival',id:'b'}],
         quotaBefore:[1,1,1,1],quotaAfter:[1,1,1,1], countsBefore:[0,1,0,0,0],countsAfter:[1,1,0,0,0] }] } }
 }
+it('isolates simulations by month without replacing the current plan or tracking hypothetical recruits', () => {
+  const store = createPlannerSavedStore(fixture().file)
+  cleanup.push(store.close)
+  const home=plan('current')
+  store.save(1,home)
+  for (const month of ['2026-12','2027-01']) {
+    const next=plan(month,'home','2026-11-05T01:00:00Z')
+    next.target.mergeMonth=month
+    next.result!.merge={month,offset:month==='2026-12'?1:2,size:32,local:'a',peer:'b',prefixes:[1,2,3,4]}
+    store.save(1,next)
+  }
+  expect(store.read(1)?.id).toBe('current')
+  expect(store.read(1,home.target)?.id).toBe('current')
+  expect(store.read(1,{...home.target,mergeMonth:'2026-12'})?.id).toBe('2026-12')
+  expect(store.read(1,{...home.target,mergeMonth:'2027-01'})?.id).toBe('2027-01')
+})
 it('persists only the latest verified result per owner and target across service restart', () => {
   const {file} = fixture()
   const store = createPlannerSavedStore(file)

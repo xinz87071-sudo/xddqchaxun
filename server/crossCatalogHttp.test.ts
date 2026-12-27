@@ -30,6 +30,7 @@ const guilds = [
   { regionId: 1558, unionId: '31201381234', name: 'fixture单服升级D', first: 3120138, last: 3120138 },
 ]
 interface Card {
+  nextRegionId?: number
   id: number; label: string; size: number; bandLabel: string
   minSid: number | null; maxSid: number | null
   alliances: Array<{ unionId: string; sourceRegionId: number; allianceTag: { name: string; color: string } | null }>
@@ -449,6 +450,9 @@ history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.ar
     expect(groupA).toMatchObject({ size: 4, bandLabel: '4合区', label: '归隐山17服-归隐山20服' })
     expect(groupB).toMatchObject({ size: 4, bandLabel: '4合区', label: '飞羽山1服-飞羽山4服' })
     expect(groupA.id).not.toBe(groupB.id)
+    // The same 8-server window as the next-tier export, in both directions.
+    expect(groupA.nextRegionId).toBe(groupB.id)
+    expect(groupB.nextRegionId).toBe(groupA.id)
     expect(groupA.alliances.map((guild) => guild.unionId).sort()).toEqual(guilds.filter((guild) => guild.first <= 3120140).map((guild) => guild.unionId).sort())
     expect(groupA.alliances.find((guild) => guild.unionId === guilds[3].unionId)?.sourceRegionId).toBe(1558)
     expect(cards.filter(card=>card.alliances.some(guild=>guild.unionId===guilds[3].unionId))).toHaveLength(1)
@@ -508,9 +512,10 @@ history_db.import_full_member_rows(rows, recorded_at=sys.argv[4], db_path=sys.ar
       const average = await json<{ attributeMode: string; rows: Array<Record<string, unknown>> }>(
         `/local-data/rankings?board=alliance_avg_bonus&attribute=${mode}&sort=sum`,
       )
-      expect(average.rows).toContainEqual(expect.objectContaining({
-        unionId: guilds[0].unionId, attributeMode: mode, memberCount: 1, ...expected,
-      }))
+      // This fixture has only four members. Individual rankings are available,
+      // but the alliance board requires at least 41 in the latest roster.
+      expect(average.attributeMode).toBe(mode)
+      expect(average.rows.some(row => row.unionId === guilds[0].unionId)).toBe(false)
     }
     const aliasDetail = await json<Detail>(`/local-data/cross/2252/union/${guilds[0].unionId}`)
     expect(aliasDetail.guild.region_name).toBe(groupA.label)

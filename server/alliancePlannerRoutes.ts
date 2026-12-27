@@ -55,7 +55,12 @@ export function createAlliancePlannerRouteHandler(options: {
     const methods = start ? ['POST'] : jobId ? ['GET','DELETE'] : ['GET']
     if (!methods.includes(req.method ?? '')) { res.setHeader('Allow', methods.join(', ')); return send(405, 'method_not_allowed') }
     const keys = [...url.searchParams.keys()]
-    if (keys.some(key => !['regionId', 'unionId', ...(members ? ['quota'] : [])].includes(key)) || keys.length !== new Set(keys).size) return send(400, 'planner_invalid_input')
+    if (keys.some(key => !['regionId', 'unionId', 'mergeMonth', ...(members ? ['quota'] : [])].includes(key)) || keys.length !== new Set(keys).size) return send(400, 'planner_invalid_input')
+    const mergeMonth = url.searchParams.get('mergeMonth')
+    if (mergeMonth !== null && (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mergeMonth) || !keys.includes('regionId') || !keys.includes('unionId'))) return send(400, 'planner_invalid_input')
+    const resolve = async (): Promise<PlannerTarget> => ({
+      ...await options.resolveTarget(user, url), ...(mergeMonth ? {mergeMonth} : {}),
+    })
     let quota: number[] | undefined
     if (members && url.searchParams.has('quota')) {
       const value = url.searchParams.get('quota')!
@@ -74,14 +79,14 @@ export function createAlliancePlannerRouteHandler(options: {
       if (req.aborted || res.destroyed) { abort(); return true }
       if (saved) {
         if (!Number.isSafeInteger(user.id) || user.id! < 1) return send(401, 'authentication_required')
-        const explicit = keys.length ? await options.resolveTarget(user, url) : undefined
+        const explicit = keys.length ? await resolve() : undefined
         const job = options.saved!(user.id!, explicit)
         if (job) {
           const targetUrl = new URL(url)
           targetUrl.searchParams.set('regionId', String(job.target.regionId))
           targetUrl.searchParams.set('unionId', job.target.unionId)
           const allowed = explicit ?? await options.resolveTarget(user, targetUrl)
-          if (allowed.regionId !== job.target.regionId || allowed.unionId !== job.target.unionId) return send(404, 'planner_job_not_found')
+          if (allowed.regionId !== job.target.regionId || allowed.unionId !== job.target.unionId || allowed.mergeMonth !== job.target.mergeMonth) return send(404, 'planner_job_not_found')
         }
         if (!disconnected && !res.destroyed) {
           res.setHeader('Cache-Control','private, no-store')
@@ -90,7 +95,7 @@ export function createAlliancePlannerRouteHandler(options: {
         }
         return true
       }
-      const target = await options.resolveTarget(user, url)
+      const target = await resolve()
       if (disconnected) return true
       let result: unknown, status = 200
       if (start || jobId) {
@@ -98,10 +103,12 @@ export function createAlliancePlannerRouteHandler(options: {
         if (start) {
           const body = await readBody(req)
           if (disconnected || res.destroyed) return true
-          result = options.jobs!.start(user.id!, target, parsePlannerRequest(body)); status = 202
+          const input = parsePlannerRequest(body)
+          if (mergeMonth && input.mode !== 'named') return send(400, 'planner_invalid_input')
+          result = options.jobs!.start(user.id!, target, input); status = 202
         } else {
           const job = options.jobs!.get(user.id!, jobId!, user.role === 'admin')
-          if (!job || job.target.regionId !== target.regionId || job.target.unionId !== target.unionId) return send(404, 'planner_job_not_found')
+          if (!job || job.target.regionId !== target.regionId || job.target.unionId !== target.unionId || job.target.mergeMonth !== target.mergeMonth) return send(404, 'planner_job_not_found')
           result = req.method === 'DELETE' ? options.jobs!.cancel(user.id!, jobId!) : job
         }
       } else result = members ? await options.members!(target, controller.signal, quota) : await options.inspect(target, controller.signal)

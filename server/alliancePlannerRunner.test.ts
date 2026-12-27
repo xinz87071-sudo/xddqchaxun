@@ -3,6 +3,24 @@ import path from 'node:path'
 import { expect,it } from 'vitest'
 import { createPlannerRunner, parsePlannerResult } from './alliancePlannerRunner.ts'
 
+it('enforces the scheduled month on both the real simulation and its returned events', async () => {
+  const scripts = path.resolve('runtime/scripts')
+  const input = JSON.parse(execFileSync('python', ['-B','-c',`import sys,json
+sys.path.insert(0,sys.argv[1])
+from test_local_alliance_planner import future_case
+s,r,b=future_case()
+print(json.dumps(dict(schemaVersion=1,snapshot=s,request=r,bundle=b)))`,scripts],{encoding:'utf8',windowsHide:true}))
+  const runner = createPlannerRunner({python:'python',scriptPath:path.join(scripts,'local_alliance_planner.py'),cwd:process.cwd()})
+  const result = await runner.run(input,new AbortController().signal)
+  expect(result.merge).toMatchObject({month:'2027-01',size:64,estimate:{observed:300,middle:145,power:'1598'},prefixes:[1,2,2,2]})
+  expect(result.timeline[2].events[0].id).toBe(input.request.namedIds[0])
+  const altered = structuredClone(result)
+  altered.merge!.prefixes = [1,2,3,4]
+  expect(() => parsePlannerResult({type:'result',value:altered},input)).toThrow()
+  const bad = structuredClone(result)
+  bad.timeline[1].events.push(bad.timeline[2].events.pop()!)
+  expect(() => parsePlannerResult({type:'result',value:bad},input)).toThrow()
+})
 it('executes the actual offline worker, verifies immediate plan and preserves large integers',async () => {
   const scripts=path.resolve('runtime/scripts')
   const input=JSON.parse(execFileSync('python',['-B','-c',
@@ -44,10 +62,40 @@ print(json.dumps(dict(schemaVersion=1,snapshot=s,request=r,bundle=b)))`,scripts]
   const result = await runner.run(input,new AbortController().signal)
   expect(result.advice?.limits[0]).toMatchObject({cap:'1246',personalPower:'1305',startPower:'1190'})
   expect(result.advice?.near).toHaveLength(3)
+  const entrant: string = input.request.namedIds[0]
+  expect(result.assumptions).toMatchObject({unusedGrowthIsAutomaticReserve:true,reserveRecoveryPercent:90})
+  expect(result.timeline[1].reserveReleases).toEqual({[entrant]:'92'})
+  expect(result.finalRoster.find(m=>m.id===entrant)?.power).toBe('1298')
+  const invalidReleases: Record<string, string>[] = [{[entrant]:'-1'},{[entrant]:'93'},{unknown:'1'},{}]
+  for (const invalid of invalidReleases) {
+    const corrupted = structuredClone(result)
+    corrupted.timeline[1].reserveReleases = invalid
+    expect(() => parsePlannerResult({type:'result',value:corrupted},input)).toThrow()
+  }
   const bad = structuredClone(result)
   bad.advice!.near[0].high = 500
   expect(() => parsePlannerResult({type:'result',value:bad},input)).toThrow()
   bad.advice!.near = result.advice!.near
   bad.advice!.limits[0].startPower = '11'
   expect(() => parsePlannerResult({type:'result',value:bad},input)).toThrow()
+})
+
+it('accepts a real two-month continuation but rejects a payout before joining or while still holding', async () => {
+  const scripts = path.resolve('runtime/scripts')
+  const input = JSON.parse(execFileSync('python', ['-B','-c',`import sys,json
+sys.path.insert(0,sys.argv[1])
+from test_local_alliance_planner import staggered_admissions
+s,r,b=staggered_admissions()
+print(json.dumps(dict(schemaVersion=1,snapshot=s,request=r,bundle=b)))`,scripts],{encoding:'utf8',windowsHide:true}))
+  const runner = createPlannerRunner({python:'python',scriptPath:path.join(scripts,'local_alliance_planner.py'),cwd:process.cwd()})
+  const result = await runner.run(input,new AbortController().signal)
+  const [first, second]: string[] = input.request.namedIds
+  expect(result.timeline[1].reserveReleases).toBeUndefined()
+  expect(result.timeline[2].reserveReleases).toEqual({[first]:'171',[second]:'189'})
+  expect(result.finalRoster.find(m=>m.id===first)?.power).toBe('1251')
+  for (const id of [first, second]) {
+    const bad = structuredClone(result)
+    bad.timeline[1].reserveReleases = {[id]:'1'}
+    expect(() => parsePlannerResult({type:'result',value:bad},input)).toThrow()
+  }
 })

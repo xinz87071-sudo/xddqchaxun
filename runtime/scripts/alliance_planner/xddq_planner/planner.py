@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Callable, Iterable
 
-from . import growth, model, quota, special
+from . import growth, model, quota, reserve, special
 from .growth import settlement_date, step_power, validate_cohorts
 from .quota import BASE_QUOTAS, count_grades, possible_grades, quota_plan
 from .validation import checked_ratings, valid_grade
@@ -149,6 +149,14 @@ class Env:
         self.rateCache: dict[Any, Rates] = {}
         self.quotaCache: dict[Any, dict | None] = {}
         self.ops: dict[str, Callable] = {"stepPower": step_power}
+        self.merge_month = p.get("merge", {}).get("offset", 0)
+        self.peer_ids = p.get("peerIds", set())
+        self.merge_estimates = {}
+        self.side_prefixes = {}
+        if self.merge_month:
+            for peer in (False, True):
+                side = [m for m in worlds[0]["members"] if (m["id"] in self.peer_ids) == peer]
+                self.side_prefixes[peer] = [sum(m["rate"] >= r for m in side) for r in (4,3,2,1)]
 
     # ---------- 世界与评级 ----------
 
@@ -175,6 +183,31 @@ class Env:
                 scale(m) for m in self.worlds[k - 1]["pool"]]
             self.worlds.append({"members": members, "pool": pool})
 
+    def projected_estimate(self, month: int) -> dict:
+        if month not in self.merge_estimates:
+            estimate = self.p["estimate"]
+            anchors = sorted((growth.projected(estimate[k], day=self.p["overview"]["date"],
+                              rating_date=self.rating_date, month=month, cohorts=self.p["cohorts"])
+                              for k in ("lowerPower", "power", "upperPower")), key=int)
+            self.merge_estimates[month] = {**estimate, "lowerPower":anchors[0], "power":anchors[1], "upperPower":anchors[2]}
+        return self.merge_estimates[month]
+
+    def rank_groups(self, month: int, powers: dict):
+        """One ranking pool per plane before the merge; a joint pool afterwards."""
+        self.ensure_world(month)
+        rows = [{**m, "power": powers.get(m["id"], m["power"])} for m in self.worlds[month]["members"]]
+        if month < self.merge_month:
+            return [([r for r in rows if (r["id"] in self.peer_ids) == peer], self.side_prefixes[peer])
+                    for peer in (False, True)]
+        prefixes = self.p["_localPolicy"].prefixes
+        if self.p.get("estimate"):
+            # The whole shared segment determines the power line. Only this
+            # pair's actual population above that line occupies rank slots.
+            line = int(self.projected_estimate(month)["power"])
+            supreme = sum(int(r["power"]) >= line for r in rows)
+            prefixes = [supreme, *(max(supreme, v) for v in prefixes[1:])]
+        return [(rows, prefixes)]
+
     def rates(self, month: int, powers: dict[str, Any]) -> Rates:
         if month == 0:
             return Rates(self.currentRates)
@@ -188,7 +221,7 @@ class Env:
         def replace(m: dict) -> dict:
             return {**m, "power": powers.get(m["id"], m.get("power"))}
 
-        rows = [replace(m) for m in world["members"]]
+        rows = [] if self.merge_month else [replace(m) for m in world["members"]]
         pool_model = self.model
         if self.model.get("_localPolicy") is None:
             top = {m["id"]: replace(m) for m in world["pool"]}
@@ -200,7 +233,13 @@ class Env:
                 **self.model,
                 "pool": {**self.model.get("pool", {}), "topMembers": top_members},
             }
-        result = model.forecast(rows, pool_model=pool_model)
+        if self.merge_month:
+            result = {"byMember": {}}
+            for group, prefixes in self.rank_groups(month, powers):
+                rated = self.p["_localPolicy"].forecast(group, prefixes=prefixes)
+                result["byMember"].update(rated["byMember"])
+        else:
+            result = model.forecast(rows, pool_model=pool_model)
         possibilities: dict[str, list[int]] = {}
         for mid, grades in (result.get("byMember") or {}).items():
             possibilities[mid] = sorted(4 - g for g in grades)
@@ -312,6 +351,8 @@ class HoldSet(set):
         self.releaseIds: list[str] = []
         self.boostIds: list[str] = []
         self.growthActions: list[dict] = []
+        self.pending: dict[str, int] = {}
+        self.released_before: dict[str, str] = {}
         self.usedReserves: list[str] = []
 
 
@@ -365,6 +406,8 @@ def admit(env: Env, state: dict, month: int, rates: Rates) -> dict:
 
     ordered = _ordered_remaining(remaining, rates, state.get("admissionOrder") or [])
     for mid in ordered:
+        if month < env.merge_month and mid in env.peer_ids:
+            continue
         if len(team) >= p["capacity"]:
             break
         tier = rates.get(mid)
@@ -402,18 +445,30 @@ def admit(env: Env, state: dict, month: int, rates: Rates) -> dict:
             "hypothetical": bool(target and target.get("hypothetical")),
         })
 
+    # A child action decides whether its parent settlement should pay out.
+    # Never mutate the common parent timeline shared by other search branches.
+    timeline = list(state["timeline"])
+    prior_release = state.get("releasedBefore")
+    if prior_release:
+        timeline[-1] = {**timeline[-1], "reserveReleases": prior_release}
+    pending = state.get("pendingGrowth", {})
+    final_release = {}
+    if not remaining and pending:
+        pending, final_release = reserve.settle(pending, team, set())
     return {
         **state,
+        "pendingGrowth": pending,
         "team": list(team),
         "remaining": remaining,
         "quota": q,
         "retired": retired_order,
-        "timeline": list(state["timeline"]) + [{
+        "timeline": timeline + [{
             "month": month,
             "date": settlement_date(p["region"]["ratingDate"], month) if month else p["overview"]["date"],
             "events": events,
             "holds": list(state.get("holds") or []),
             "powers": dict(state["powers"]),
+            **({"reserveReleases": final_release} if final_release else {}),
             "releaseIds": list(state.get("releaseIds") or []),
             "growthActions": list(state.get("growthActions") or []),
             "boostIds": list(state.get("boostIds") or []),
@@ -422,6 +477,12 @@ def admit(env: Env, state: dict, month: int, rates: Rates) -> dict:
 
 
 # ---------- 卡战力动作 ----------
+
+
+def eligible_hold(env, mid, team, rates, previous_holds):
+    # Reaching 云游 allows entry; it need not end a hold already in progress.
+    return rates.get(mid) != 4 or (bool(env.p["cohorts"].get("reserveRecoveryPercent"))
+                                   and mid in team and mid in previous_holds)
 
 
 def action_sets(env: Env, state: dict, start_rates: Rates, month: int,
@@ -438,7 +499,8 @@ def action_sets(env: Env, state: dict, start_rates: Rates, month: int,
             continue
         if c.get("mode") == "hold":
             fixed.add(m["id"])
-        elif c.get("mode") == "auto" and m["id"] not in env.locked and start_rates.get(m["id"]) != 4:
+        elif c.get("mode") == "auto" and m["id"] not in env.locked and eligible_hold(
+                env, m["id"], team, start_rates, state.get("holds", [])):
             auto.append(m)
         elif m["id"] in env.locked and m["id"] in env.baselineHolds:
             fixed.add(m["id"])
@@ -458,6 +520,8 @@ def action_sets(env: Env, state: dict, start_rates: Rates, month: int,
     if not only_advance:
         add([], "grow")
         add(state.get("holds") or [], "continue")
+        if state.get("pendingGrowth"):
+            add((mid for mid in state["holds"] if mid not in team), "releaseJoined")
         add(env.baselineHolds, "baseline")
         add((m["id"] for m in auto), "holdAll")
         for tier in range(4):
@@ -494,6 +558,8 @@ def action_sets(env: Env, state: dict, start_rates: Rates, month: int,
     days = (date.fromisoformat(current_date) - date.fromisoformat(prior)).days
 
     def advance(hold: HoldSet) -> dict[str, str]:
+        pending, hold.released_before = reserve.settle(state.get("pendingGrowth", {}), team, hold)
+        opening = reserve.after(state["powers"], hold.released_before)
         releases = set(hold.releaseIds or [])
         used = set(state.get("usedReserves") or [])
         growth_actions: list[dict] = []
@@ -509,7 +575,7 @@ def action_sets(env: Env, state: dict, start_rates: Rates, month: int,
                 percent = p.get("lineGrowth")
             x = special.personal_step(
                 rows=env.specials, member_id=m["id"], month=month,
-                power=state["powers"].get(m["id"], m["minimumPower"]), days=days,
+                power=opening.get(m["id"], m["minimumPower"]), days=days,
                 hold=(in_team or m["id"] in env.targetIds) and m["id"] in hold,
                 percent=percent, cohorts=p["cohorts"],
                 releases=releases, used=used, boosts=set(hold.boostIds or []),
@@ -517,6 +583,7 @@ def action_sets(env: Env, state: dict, start_rates: Rates, month: int,
             growth_actions.extend(x["actions"])
             powers[m["id"]] = x["power"]
         hold.growthActions = growth_actions
+        hold.pending = reserve.accrue(p["cohorts"], pending, opening, powers, hold, days)
         hold.usedReserves = list(dict.fromkeys([*used, *releases]))
         return powers
 
@@ -588,6 +655,8 @@ def advance_state(env: Env, state: dict, hold: HoldSet,
         "switches": state.get("switches", 0) + switches,
         "holdMonths": state.get("holdMonths", 0) + len(hold),
         "usedReserves": hold.usedReserves,
+        "pendingGrowth": hold.pending,
+        "releasedBefore": hold.released_before,
         "boostIds": hold.boostIds,
         "releaseIds": hold.releaseIds,
         "growthActions": hold.growthActions,
@@ -608,6 +677,8 @@ def replay_schedule(env: Env, initial: dict, schedule: dict, finish: int) -> dic
             sched_boost: list[str] = []
         else:
             requested = set(scheduled.get("holds") or [])
+            if scheduled.get("releaseJoined"):
+                requested -= team & env.targetIds
             sched_release = list(scheduled.get("releaseIds") or [])
             sched_boost = list(scheduled.get("boostIds") or [])
         hold = HoldSet()
@@ -621,7 +692,7 @@ def replay_schedule(env: Env, initial: dict, schedule: dict, finish: int) -> dic
             if c.get("mode") == "hold" or (m["id"] in env.locked and m["id"] in env.baselineHolds):
                 hold.add(m["id"])
             elif c.get("mode") == "auto" and m["id"] not in env.locked \
-                    and start_rates.get(m["id"]) != 4 and m["id"] in requested:
+                    and eligible_hold(env, m["id"], team, start_rates, state["holds"]) and m["id"] in requested:
                 hold.add(m["id"])
         required_reserves = [
             r["id"] for r in env.specials
@@ -633,32 +704,9 @@ def replay_schedule(env: Env, initial: dict, schedule: dict, finish: int) -> dic
         for mid in [*hold.releaseIds, *hold.boostIds]:
             hold.discard(mid)
         actions = action_sets(env, state, start_rates, month, False, True)
-        powers = actions["advance"](hold)
-        rates = env.rates(month, powers)
-        if count_grades(team, rates) is None:
+        state = advance_state(env, state, hold, actions["advance"], month)
+        if state is None:
             return None
-        changed = set(state.get("adjusted") or [])
-        for m in env.actors:
-            if (m["id"] in hold or (m["id"] in env.baselineHolds and m["id"] not in hold)) \
-                    and (m["id"] in team or m["id"] in env.targetIds):
-                changed.add(m["id"])
-        for x in hold.growthActions or []:
-            changed.add(x["id"])
-        switches = len(hold - set(state.get("holds") or [])) + \
-            len(set(state.get("holds") or []) - hold)
-        state = admit(env, {
-            **state,
-            "month": month,
-            "powers": powers,
-            "holds": list(hold),
-            "adjusted": list(changed),
-            "switches": state.get("switches", 0) + switches,
-            "holdMonths": state.get("holdMonths", 0) + len(hold),
-            "usedReserves": hold.usedReserves,
-            "boostIds": hold.boostIds,
-            "releaseIds": hold.releaseIds,
-            "growthActions": hold.growthActions,
-        }, month, rates)
         if not state["remaining"]:
             return state
     return None
@@ -826,11 +874,12 @@ def verify_sequential(env: Env, plan: dict) -> dict:
     quota = list(p.get("current") or BASE_QUOTAS)
     powers = {a["id"]: a["minimumPower"] for a in env.actors}
     arrived = {t["id"] for t in env.targets if t["id"] in team}
-    prior_month = 0
     used: set[str] = set()
 
-    for at in plan.get("timeline") or []:
-        if at["month"] != 0 and at["month"] != prior_month + 1:
+    pending = {}
+    steps = plan.get("timeline") or []
+    for index, at in enumerate(steps):
+        if at["month"] != index:
             raise ValueError("排程月份缺失")
         before = p["overview"]["date"] if at["month"] in (0, 1) \
             else settlement_date(p["region"]["ratingDate"], at["month"] - 1)
@@ -841,8 +890,12 @@ def verify_sequential(env: Env, plan: dict) -> dict:
         if at["month"]:
             days = (date.fromisoformat(at["date"]) - date.fromisoformat(before)).days
             held = set(at.get("holds") or [])
+            if len(held) != len(at.get("holds") or []):
+                raise ValueError("卡增长名单重复")
             releases = set(at.get("releaseIds") or [])
-            start_rates = env.rates(at["month"] - 1, powers)
+            previous = steps[index - 1]
+            start_rates = env.rates(at["month"] - 1, previous["powers"])
+            opening = powers.copy()
             if len(releases) != len(at.get("releaseIds") or []) or \
                     any(mid not in {a["id"] for a in env.actors} for mid in releases):
                 raise ValueError("资源名单重复或无效")
@@ -853,7 +906,8 @@ def verify_sequential(env: Env, plan: dict) -> dict:
                         or special.forced_growth(env.specials, mid, at["month"]) \
                         or mid in releases \
                         or (c.get("mode") != "hold" and
-                            (c.get("mode") != "auto" or mid in env.locked or start_rates.get(mid) == 4)):
+                            (c.get("mode") != "auto" or mid in env.locked or not eligible_hold(
+                                env, mid, team, start_rates, previous.get("holds", [])))):
                     raise ValueError("卡战力安排不符合成员保护或成长选择")
             expected_actions: list[dict] = []
             for m in env.actors:
@@ -883,6 +937,7 @@ def verify_sequential(env: Env, plan: dict) -> dict:
                 expected_actions.extend(x["actions"])
             if expected_actions != (at.get("growthActions") or []):
                 raise ValueError("特殊成长操作与妖力结果不一致")
+            pending = reserve.accrue(p["cohorts"], pending, opening, powers, held, days)
             for mid in releases:
                 used.add(mid)
         else:
@@ -918,6 +973,8 @@ def verify_sequential(env: Env, plan: dict) -> dict:
                     if a > b:
                         raise ValueError("名额超过原始预算")
             elif e["type"] == "arrival":
+                if at["month"] < env.merge_month and e["id"] in env.peer_ids:
+                    raise ValueError("对面成员不能在合区前入盟")
                 tier = rates.get(e["id"])
                 options = possible_grades(rates, e["id"])
                 counts = count_grades(team, rates)
@@ -929,7 +986,11 @@ def verify_sequential(env: Env, plan: dict) -> dict:
                 arrived.add(e["id"])
         if len(team) > p["capacity"]:
             raise ValueError("妖盟总人数超限")
-        prior_month = at["month"]
+        next_holds = set(steps[index+1].get("holds", [])) if index+1 < len(steps) else set()
+        pending, paid = reserve.settle(pending, team, next_holds)
+        if at.get("reserveReleases", {}) != paid:
+            raise ValueError("储备释放日期、人员或金额与卡增长记录不一致")
+        powers = reserve.after(powers, paid)
 
     if not special.special_use_meets_goals(
         env.specials, plan.get("timeline") or [],

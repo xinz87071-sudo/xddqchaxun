@@ -104,7 +104,8 @@ class LocalPolicies:
                 return str(p * factor.numerator // factor.denominator)
         raise ValueError('planner_growth_outside_validated_support')
 
-    def forecast(self, members):
+    def forecast(self, members, *, prefixes=None):
+        prefixes = self.prefixes if prefixes is None else prefixes
         values = [(m['id'], power_int(m['power'])) for m in members]
         if len({mid for mid, _ in values}) != len(values):
             raise ValueError('planner_duplicate_member')
@@ -113,9 +114,9 @@ class LocalPolicies:
         for mid, power in values:
             low = 1 + len(ordered) - bisect_right(ordered, power)
             high = len(ordered) - bisect_left(ordered, power)
-            possible = {4 - sum(rank > prefix for prefix in self.prefixes) for rank in (low, high)}
+            possible = {4 - sum(rank > prefix for prefix in prefixes) for rank in (low, high)}
             # A tie may span multiple boundaries, not just its two endpoints.
-            possible.update(4 - sum((prefix + 1) > p for p in self.prefixes)
-                            for prefix in self.prefixes if low <= prefix + 1 <= high)
+            possible.update(4 - sum((prefix + 1) > p for p in prefixes)
+                            for prefix in prefixes if low <= prefix + 1 <= high)
             grades[mid] = sorted(possible)
         return {'byMember': grades, 'line': {'kind': 'local-explicit-rank-prefixes', 'version': self.version}}

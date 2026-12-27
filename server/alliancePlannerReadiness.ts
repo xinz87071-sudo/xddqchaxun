@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { PlannerIssue, PlannerIssueCode, PlannerReadiness, PlannerTarget, PlannerMember, PlannerRosterMember } from '../shared/alliancePlanner.ts'
+import type { PlannerIssue, PlannerIssueCode, PlannerReadiness, PlannerTarget, PlannerMember, PlannerRosterMember, PlannerMerge } from '../shared/alliancePlanner.ts'
 import type { PlannerGuildLabels, PlannerScopeEnvelope } from './alliancePlannerScope.ts'
 import type { PlannerDataAudit, PlannerRawMember, PlannerRawSnapshot, PlannerSnapshotRead } from './alliancePlannerDataRunner.ts'
 import { PlannerProcessError } from './plannerJsonProcess.ts'
@@ -8,7 +8,7 @@ export interface PlannerLoaded {
   sources?: Array<{ id: string; regionId: number; unionId: string }>
   readiness: PlannerReadiness
   roster?: Array<Omit<PlannerRosterMember, 'serverLabel'> & { serverId: number }>
-  snapshot?: Omit<PlannerRawSnapshot, 'members'> & { members: PlannerMember[]; quotaSource: 'site' | 'user' }
+  snapshot?: Omit<PlannerRawSnapshot, 'members'> & { members: PlannerMember[]; quotaSource: 'site' | 'user'; merge?: PlannerMerge }
   bundle?: Record<string, unknown>
 }
 export interface PlannerReadinessService {
@@ -44,7 +44,7 @@ export function plannerShanghaiDay(date = new Date()): string {
 }
 
 export function createPlannerReadinessService(deps: {
-  resolveScope(target: PlannerTarget, asOfDay: string): Promise<PlannerScopeEnvelope & { guildLabels?: PlannerGuildLabels; excludedGuilds?: number }>
+  resolveScope(target: PlannerTarget, asOfDay: string): Promise<PlannerScopeEnvelope & { guildLabels?: PlannerGuildLabels; excludedGuilds?: number; merge?: PlannerMerge }>
   audit(scope: PlannerScopeEnvelope, signal?: AbortSignal): Promise<PlannerDataAudit>
   currentDay(): string
   readSourceVersion(asOfDay: string): Promise<string>
@@ -92,14 +92,14 @@ export function createPlannerReadinessService(deps: {
           const before = await read(deps.readSourceVersion(asOfDay))
           ensureActive()
           // Keep presentation labels out of the strict Python scope and snapshot hash.
-          const { guildLabels, excludedGuilds = 0, ...scope } = await read(deps.resolveScope(target, asOfDay))
+          const { guildLabels, excludedGuilds = 0, merge, ...scope } = await read(deps.resolveScope(target, asOfDay))
           ensureActive()
           if (scope.target.regionId !== target.regionId || scope.target.unionId !== target.unionId
               || scope.asOfDay !== asOfDay || scope.ratingMonth !== asOfDay.slice(0, 7)) {
             throw new PlannerProcessError('planner_unavailable')
           }
           if (currentQuota !== undefined) scope.currentQuota = [...currentQuota] as [number, number, number, number]
-          const rosterKey = purpose === 'roster' ? JSON.stringify([before, scope, currentQuota, excludedGuilds, [...(guildLabels ?? [])]]) : undefined
+          const rosterKey = purpose === 'roster' ? JSON.stringify([before, scope, target.mergeMonth, merge, currentQuota, excludedGuilds, [...(guildLabels ?? [])]]) : undefined
           if (recent && recent.expires <= Date.now()) recent = undefined
           if (recent && recent.key === rosterKey && deps.models) {
             const cached = recent
@@ -120,25 +120,43 @@ export function createPlannerReadinessService(deps: {
           const after = await read(deps.readSourceVersion(asOfDay))
           ensureActive()
           const dataCodes = new Set([...scope.issues, ...data.issues].map(i => i.code))
+          if (target.mergeMonth !== merge?.month) dataCodes.add('scope_unresolved')
+          if (merge && loaded?.snapshot) {
+            const both = new Set<boolean>()
+            for (const member of loaded.snapshot.members) {
+              const label = guildLabels?.get(member.unionId)
+              if (!label?.bounds || member.serverId < label.bounds[0] || member.serverId > label.bounds[1]
+                  || (label.peer && member.own)) dataCodes.add('roster_mismatch')
+              both.add(Boolean(label?.peer))
+            }
+            if (both.size !== 2) dataCodes.add('pool_incomplete')
+            if (merge.size === 64 && !loaded.snapshot.estimate) dataCodes.add('rating_model_unavailable')
+          }
           if (before !== after || deps.currentDay() !== asOfDay) dataCodes.add('snapshot_changed')
           if (data.dataState === 'ready' && data.dataDay !== asOfDay) dataCodes.add('stale_snapshot')
           const c = data.counts
           const readiness: PlannerReadiness = { status: model && dataCodes.size === 0 ? 'ready' : 'blocked', dataState: data.dataState === 'ready' && dataCodes.size === 0 ? 'ready' : 'blocked',
             asOfDay, dataDay: data.dataDay, ratingMonth: scope.ratingMonth,
-            target: { regionId: target.regionId, unionId: target.unionId },
-            snapshotVersion: before === after && !dataCodes.has('snapshot_changed') ? createHash('sha256').update(JSON.stringify([before, data.snapshotVersion, scope.scopeKey, model?.sha256 ?? null, 1])).digest('hex') : null,
+            target: { ...target }, ...(merge ? {merge} : {}),
+            snapshotVersion: before === after && !dataCodes.has('snapshot_changed') ? createHash('sha256').update(JSON.stringify([before, data.snapshotVersion, scope.scopeKey, model?.sha256 ?? null, merge ?? 1])).digest('hex') : null,
             counts: { expectedGuilds: c.expectedGuilds, completeGuilds: c.completeGuilds, excludedGuilds, activeMembers: c.activeMembers,
               ratedMembers: c.ratedMembers, ownMembers: c.ownMembers, backfillPoints: c.backfillPoints,
               projectedPoints: c.projectedPoints, unprovenPoints: c.unprovenPoints },
             populationEvidence: scope.populationEvidence,
             models: model ? { growth: 'validated', rating: 'validated', rules: 'validated' } : { growth: 'unavailable', rating: 'unavailable', rules: 'unverified' },
             ...(model ? { modelVersion: model.sha256 } : {}),
-            issues: [...new Set([...dataCodes, ...(model ? [] : modelCodes)])].map(publicIssue) }
+            issues: [...new Set([...dataCodes, ...(model ? [] : modelCodes)])].map(code => {
+              if (target.mergeMonth && code === 'scope_unresolved') return {code,message:'无法确认下一档的两个完整位面，请核对合区月份或切回当前跨服。'}
+              if (merge?.size === 64 && model && code === 'rating_model_unavailable') return {code,message:'共享区域实采样本不足，暂不能估算 64 合区至尊线。'}
+              return publicIssue(code)
+            }) }
           // Model readiness must never override a failed data/rating check,
           // including an inconsistent reader returning a partial snapshot.
           if (!includeSnapshot || !loaded?.snapshot || !readiness.snapshotVersion || readiness.dataState !== 'ready') return { readiness }
           if (!deps.publicId) throw new PlannerProcessError('planner_unavailable')
-          const members = loaded.snapshot.members.map(m => ({ id: deps.publicId!(m), name: m.name, power: m.power, rate: m.rate, own: m.own }))
+          if (merge && loaded.snapshot.estimate) readiness.estimate = loaded.snapshot.estimate
+          const members = loaded.snapshot.members.map(m => ({ id: deps.publicId!(m), name: m.name, power: m.power, rate: m.rate, own: m.own,
+            ...(merge && guildLabels?.get(m.unionId)?.peer ? {peer:true} : {}) }))
           if (members.some(m => !/^member_[A-Za-z0-9_-]{32}$/.test(m.id)) || new Set(members.map(m => m.id)).size !== members.length) throw new PlannerProcessError('planner_unavailable')
           const roster = loaded.snapshot.members.map(({ unionId, serverId }, index) => {
             const guild = guildLabels?.get(unionId)
@@ -157,7 +175,7 @@ export function createPlannerReadinessService(deps: {
             return growthBps == null ? m : { ...m, growthBps }
           })
           const value: PlannerLoaded = { readiness, roster, snapshot: { ...loaded.snapshot, snapshotVersion: readiness.snapshotVersion,
-            members: inputMembers, quotaSource: currentQuota === undefined ? 'site' : 'user' } }
+            members: inputMembers, ...(merge ? {merge} : {}), quotaSource: currentQuota === undefined ? 'site' : 'user' } }
           if (rosterKey && readiness.status === 'ready') {
             recent = { key: rosterKey, expires: Date.now() + 30_000, value }
           }

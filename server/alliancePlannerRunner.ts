@@ -1,5 +1,7 @@
 import type { PlannerAdvice, PlannerResult, PlannerTimeline } from '../shared/alliancePlanner.ts'
 import { PlannerProcessError,runPlannerJsonProcess } from './plannerJsonProcess.ts'
+import { parseSupremeEstimate } from './alliancePlannerDataRunner.ts'
+import { mergeMonthOffset } from '../shared/alliancePlanner.ts'
 
 function invalid(): never { throw new PlannerProcessError('planner_invalid_result') }
 function object(value: unknown): Record<string,unknown> {
@@ -8,7 +10,7 @@ function object(value: unknown): Record<string,unknown> {
 }
 const whole=(x:unknown,max=Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(x) && Number(x)>=0 && Number(x)<=max
 const text=(x:unknown,n=100) => typeof x==='string' && x.length<=n && ![...x].some(c => c.charCodeAt(0) < 32 && ![9,10,13].includes(c.charCodeAt(0)))
-const power=(x:unknown) => typeof x==='string' && /^(0|[1-9][0-9]{0,79})$/.test(x)
+const power=(x:unknown):x is string => typeof x==='string' && /^(0|[1-9][0-9]{0,79})$/.test(x)
 function numbers(x: unknown, n: number): number[] {
   if (!Array.isArray(x) || x.length !== n || !x.every(value => whole(value,200))) return invalid()
   return [...x]
@@ -19,17 +21,24 @@ export function parsePlannerResult(raw:unknown,input:unknown):PlannerResult {
   const envelope=object(raw), r=object(envelope.value), source=object(input), snapshot=object(source.snapshot), bundle=object(source.bundle), request=object(source.request)
   const members=snapshot.members
   if (!Array.isArray(members)) return invalid()
+  const simulation = snapshot.merge ? object(snapshot.merge) : null
+  const peers = new Set(members.filter(m=>object(m).peer === true).map(m=>String(object(m).id)))
+  if (simulation && (!peers.size || request.mode !== 'named' || !text(simulation.month,7)
+    || !text(simulation.local,240) || !text(simulation.peer,240) || ![8,16,32,64].includes(Number(simulation.size))
+    || !simulation.offset || simulation.offset !== mergeMonthOffset(String(snapshot.asOfDay),String(simulation.month)))) return invalid()
   const ids=new Set(members.map(m=>String(object(m).id)))
   const counts=request.counts as number[]
   for (let tier=0;tier<5;tier++) for (let n=0;n<(counts?.[tier]??0);n++) ids.add(`@plan_target_${tier}_${n}`)
   const validId=(x:unknown):x is string => typeof x==='string' && ids.has(x)
-  const idList=(x:unknown) => Array.isArray(x) && x.length<=400 && new Set(x).size===x.length && x.every(validId)
+  const idList=(x:unknown):x is string[] => Array.isArray(x) && x.length<=400 && new Set(x).size===x.length && x.every(validId)
   const checked=(x:unknown) => { const v=object(x); if (!verificationKeys.every(k=>v[k]===true)) return invalid(); return Object.fromEntries(verificationKeys.map(k=>[k,true])) }
   const timeline=(raw:unknown):PlannerTimeline[] => {
     if (!Array.isArray(raw) || raw.length>37) return invalid()
-    return raw.map(value=>{
+    const team = new Set(members.filter(m => object(m).own === true).map(m => String(object(m).id)))
+    const unreleased = new Set<string>()
+    return raw.map((value,index)=>{
       const at=object(value), powers=object(at.powers)
-      if (!whole(at.month,36) || !text(at.date,10) || !/^\d{4}-\d{2}-\d{2}$/.test(String(at.date))
+      if (at.month !== index || !text(at.date,10) || !/^\d{4}-\d{2}-\d{2}$/.test(String(at.date))
           || !idList(at.holds) || Object.keys(powers).length>400
           || !Object.entries(powers).every(([id,p])=>validId(id)&&power(p)) || !Array.isArray(at.events) || at.events.length>2000) return invalid()
       const events:PlannerTimeline['events']=at.events.map(value=>{
@@ -42,7 +51,28 @@ export function parsePlannerResult(raw:unknown,input:unknown):PlannerResult {
         if (!validId(e.id)||!text(e.label)|| (e.type==='arrival'&&!whole(e.tier,4))) return invalid()
         return {type:e.type as 'arrival'|'retire',id:e.id,label:String(e.label),...(e.type==='arrival'?{tier:Number(e.tier)}:{})}
       })
-      return {month:Number(at.month),date:String(at.date),holds:[...at.holds as string[]],powers:powers as Record<string,string>,events,
+      for (const mid of at.holds) unreleased.add(mid)
+      for (const e of events) {
+        if (simulation && e.type==='arrival' && peers.has(e.id!) && index < Number(simulation.offset)) return invalid()
+        if (e.type==='arrival') team.add(e.id!)
+        if (e.type==='retire') team.delete(e.id!)
+      }
+      const paid = object(at.reserveReleases ?? {})
+      const next = index+1 < raw.length ? object(raw[index+1]) : undefined
+      const followingHolds = next ? next.holds : []
+      if (!idList(followingHolds)) return invalid()
+      const nextHolds = new Set(followingHolds)
+      for (const [id,amount] of Object.entries(paid)) {
+        if (!at.month || !validId(id) || !team.has(id) || !unreleased.has(id) || nextHolds.has(id)
+          || !power(powers[id]) || !power(amount) || amount==='0') return invalid()
+        if (next) {
+          const following = object(next.powers)[id]
+          if (!power(following) || BigInt(following) < BigInt(powers[id]) + BigInt(amount)) return invalid()
+        }
+      }
+      for (const id of unreleased) if (team.has(id) && !nextHolds.has(id)) unreleased.delete(id)
+      return {month:Number(at.month),date:String(at.date),holds:[...at.holds],powers:powers as Record<string,string>,events,
+        ...(Object.keys(paid).length ? {reserveReleases:paid as Record<string,string>} : {}),
         quotaBefore:numbers(at.quotaBefore,4),quotaAfter:numbers(at.quotaAfter,4),
         countsBefore:at.countsBefore === null ? null : numbers(at.countsBefore,5),countsAfter:at.countsAfter === null ? null : numbers(at.countsAfter,5)}
     })
@@ -64,8 +94,30 @@ export function parsePlannerResult(raw:unknown,input:unknown):PlannerResult {
   if (target.regionId !== expectedTarget.regionId || target.unionId !== expectedTarget.unionId || r.targetMode !== request.mode
       || r.hypotheticalTargets !== (request.mode === 'counts') || r.quotaSource !== (snapshot.quotaSource ?? 'site')) return invalid()
   if (assumptions.holdGrowthPercentPer30Days!==request.holdGrowthPercent || assumptions.controlledGrowthIsUserScenario!==true
-      || assumptions.unusedGrowthIsAutomaticReserve!==false || optimality.globalOptimalityProven!==false || typeof optimality.bestFound!=='boolean') return invalid()
+      || assumptions.unusedGrowthIsAutomaticReserve!==true || assumptions.reserveRecoveryPercent!==90
+      || optimality.globalOptimalityProven!==false || typeof optimality.bestFound!=='boolean') return invalid()
   const steps = timeline(r.timeline)
+  let merge: PlannerResult['merge']
+  if (simulation && r.complete) {
+    const report = object(r.merge)
+    const baseline = object(bundle.rating).prefixes
+    if (['month','offset','size','local','peer'].some(k=>report[k]!==simulation[k])
+      || !Array.isArray(baseline) || baseline.length!==4
+      || !Array.isArray(report.prefixes) || report.prefixes.length!==4
+      || !report.prefixes.every((n,i,a)=>whole(n,members.length) && (!i || n>=a[i-1])
+        && (simulation.size===64 ? (!i || n===Math.max(a[0],baseline[i])) : n===baseline[i]))) return invalid()
+    merge = {month:String(simulation.month),offset:Number(simulation.offset),size:Number(simulation.size),
+      local:String(simulation.local),peer:String(simulation.peer),prefixes:[...report.prefixes]}
+    if (merge.size===64) {
+      merge.estimate = parseSupremeEstimate(report.estimate)
+      if (merge.estimate.observed!==object(snapshot.estimate).observed) return invalid()
+    }
+  } else if (r.merge !== undefined) return invalid()
+  if (r.complete) {
+    const last = steps.at(-1)
+    if (!last || last.month !== r.month || finalRoster.some(m => !power(last.powers[m.id]) ||
+        BigInt(last.powers[m.id]) + BigInt(last.reserveReleases?.[m.id] ?? '0') !== BigInt(m.power))) return invalid()
+  }
   let advice: PlannerAdvice | undefined
   if (r.complete && r.advice != null) {
     const a = object(r.advice)
@@ -106,14 +158,16 @@ export function parsePlannerResult(raw:unknown,input:unknown):PlannerResult {
       prefixes:[...a.prefixes], populationConfirmed:snapshot.populationEvidence === 'game-total-confirmed', scenarios, limits }
   }
   return { status:r.status as PlannerResult['status'],complete:Boolean(r.complete),month:r.month as number|null,
-    target:{regionId:Number(target.regionId),unionId:String(target.unionId)},targetMode:r.targetMode as PlannerResult['targetMode'],hypotheticalTargets:Boolean(r.hypotheticalTargets),quotaSource:r.quotaSource as PlannerResult['quotaSource'],
+    ...(merge ? {merge} : {}),
+    target:{regionId:Number(target.regionId),unionId:String(target.unionId),...(merge ? {mergeMonth:merge.month} : {})},targetMode:r.targetMode as PlannerResult['targetMode'],hypotheticalTargets:Boolean(r.hypotheticalTargets),quotaSource:r.quotaSource as PlannerResult['quotaSource'],
     timeline:steps,finalRoster,verification:r.complete?checked(r.verification):null, ...(advice ? {advice} : {}),
     holderCount:Number(r.holderCount),holdPersonDays:Number(r.holdPersonDays),runtimeMs:Number(r.runtimeMs),checked:Number(r.checked),
     alternatives:r.alternatives.map(value=>{const a=object(value);if(!whole(a.month,36)||!whole(a.holderCount)||!text(a.choiceLabel,100))return invalid()
       return {month:Number(a.month),holderCount:Number(a.holderCount),choiceLabel:String(a.choiceLabel),verification:checked(a.verification),timeline:timeline(a.timeline)}}),
     optimality:{bestFound:optimality.bestFound,globalOptimalityProven:false},snapshotVersion:String(r.snapshotVersion),asOfDay:String(r.asOfDay),
     modelVersion:String(r.modelVersion),ruleVersion:String(r.ruleVersion),
-    assumptions:{holdGrowthPercentPer30Days:Number(assumptions.holdGrowthPercentPer30Days),controlledGrowthIsUserScenario:true,unusedGrowthIsAutomaticReserve:false},
+    assumptions:{holdGrowthPercentPer30Days:Number(assumptions.holdGrowthPercentPer30Days),controlledGrowthIsUserScenario:true,
+      unusedGrowthIsAutomaticReserve:true,reserveRecoveryPercent:90},
     reason:r.reason as string|null }
 }
 

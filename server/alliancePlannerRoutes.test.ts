@@ -78,6 +78,16 @@ it('passes an administrator-selected explicit target but never trusts readiness 
   expect((await f.request('GET', admin, base + '?regionId=102')).status).toBe(400)
   expect((await f.request('GET', admin, base + '?regionId=101&unionId=bad%20id')).status).toBe(400)
 })
+it('forwards one explicit merge month, never a client-supplied peer, threshold or duplicate month', async () => {
+  const f = fixture()
+  const url = base + '?regionId=101&unionId=test-a&mergeMonth='
+  await f.request('GET', admin, url+'2027-01')
+  expect(f.inspect.mock.calls[0][0]).toEqual({regionId:101,unionId:'test-a',mergeMonth:'2027-01'})
+  for (const value of ['2027-13','2027-01&mergeMonth=2027-02','2027-01&peer=102','2027-01&estimate=100']) {
+    expect((await f.request('GET', admin, url+value)).status).toBe(400)
+  }
+  expect(f.inspect).toHaveBeenCalledTimes(1)
+})
 it('keeps mini tokens outside this website-only endpoint', () => {
   expect(isMiniAllowedLocalDataPath(base, 'GET')).toBe(false)
 })

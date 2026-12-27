@@ -18,7 +18,7 @@ function groupCandidates(members: PlannerRosterMember[]) {
   const guilds = new Map<string, { key: string; name: string; region: string; count: number; power: bigint }>()
   for (const member of members) {
     const guild = guilds.get(member.unionId) ?? {
-      key: member.unionId, name: member.unionName, region: member.regionLabel, count: 0, power: 0n,
+      key: member.unionId, name: member.unionName, region: (member.peer ? '对面 · ' : '') + member.regionLabel, count: 0, power: 0n,
     }
     guild.count++
     guild.power += BigInt(member.power)
@@ -59,7 +59,7 @@ function PlannerMemberDialog({ members, selectedIds, onChange, action, title, de
       return <button key={m.id} type="button" className="pc-member-card" aria-pressed={chosen}
         disabled={!chosen && selectedIds.length >= maximum}
         onClick={() => onChange(chosen ? selectedIds.filter(id => id !== m.id) : [...selectedIds, m.id])}>
-        <span><PlannerMemberName member={m} /><small>{m.serverLabel} · {m.unionName}</small></span>
+        <span><PlannerMemberName member={m} /><small>{m.peer && '对面 · '}{m.serverLabel} · {m.unionName}</small></span>
         <span>{formatPower(m.power)}<small>{chosen ? `已${action} ✓` : `${action} ＋`}</small></span>
       </button>
     })}
@@ -77,7 +77,7 @@ function SelectedMembers({ members, protectedList = false, onRemove }: {
   if (!members.length) return null
   return <div className="ap-recruits" aria-label={protectedList ? '已保护成员' : '已点名成员'}>
     {members.map(m => {
-      const source = protectedList ? m.serverLabel : m.unionName
+      const source = protectedList ? m.serverLabel : (m.peer ? '对面 · ' : '') + m.unionName
       return <button key={m.id} type="button" aria-label={`${protectedList ? '取消保护' : '移除'} ${m.name} · ${source}`} onClick={() => onRemove(m.id)}>
         <span><PlannerMemberName member={m} /><small>{source} · {formatPower(m.power)}</small></span><X size={14} />
       </button>

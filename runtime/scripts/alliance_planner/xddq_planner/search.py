@@ -342,6 +342,9 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
         if o not in orders:
             orders.append(o)
 
+    # A merge in the last selectable month must still leave time to stagger
+    # admissions. Keep the ordinary search window and the same time budget.
+    search_end = min(env.horizon, max(12, env.merge_month + 3))
     portfolio_end = start + budget_ms * 0.32 / 1000.0
     for boost in (False, True):
         if boost and not env.specials:
@@ -349,7 +352,7 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
         for ids in patterns.values():
             if now() > portfolio_end:
                 break
-            horizon = best["month"] if best else min(12, env.horizon)
+            horizon = best["month"] if best else search_end
             schedule = {
                 m: {
                     "holds": list(ids),
@@ -358,10 +361,15 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
                 }
                 for m in range(1, horizon + 1)
             }
+            # Compare both policies before spending the budget on order variants.
+            variants = [schedule]
+            if env.p["cohorts"].get("reserveRecoveryPercent") and env.targetIds.intersection(ids):
+                variants.append({m: {**s, "releaseJoined": True} for m, s in schedule.items()})
             for order in orders:
                 if now() > portfolio_end:
                     break
-                accept(replay(schedule, horizon, order))
+                for variant in variants:
+                    accept(replay(variant, horizon, order))
         if now() > portfolio_end:
             break
 
@@ -406,6 +414,7 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
             k = (
                 tuple(sorted(s["remaining"])), tuple(s["quota"]), tuple(sorted(s["holds"])),
                 tuple(s.get("usedReserves") or []), tuple(str(v) for v in s["powers"].values()),
+                tuple(sorted(s.get("pendingGrowth", {}).items())),
             )
             if k not in seen:
                 seen.add(k)
@@ -418,7 +427,7 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
 
     beam = [admit(env, {**initial, "admissionOrder": order}, 0, env.currentRates) for order in orders]
     beam_end = start + budget_ms * 0.70 / 1000.0
-    max_month = min(best["month"] if best else 12, env.horizon)
+    max_month = best["month"] if best else search_end
     for month in range(1, max_month + 1):
         if now() >= beam_end:
             break
