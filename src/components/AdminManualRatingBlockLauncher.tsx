@@ -351,7 +351,7 @@ export function AdminManualRatingBlockLauncher() {
                   <td className="num">{formatNumber(block.targetUnionCount)}</td>
                   <td>
                     {block.account
-                      ? `${block.account.label}（${block.account.id}）`
+                      ? `${block.account.label}（${block.account.id}）${block.account.loginHealth === 'failed' ? ' · 最近登录失败' : ''}`
                       : missingAccount ? '无可用有效登录账号' : '—'}
                   </td>
                   <td>{statusText}</td>

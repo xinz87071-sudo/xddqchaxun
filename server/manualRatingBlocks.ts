@@ -228,6 +228,43 @@ function clampBlockConcurrency(value: number, blockCount: number): number {
   )
 }
 
+export type ManualRatingLoginHealth = 'passed' | 'unknown' | 'failed'
+
+const LOGIN_FAILURE_STATUSES = new Set([
+  'failed', 'risk_control', 'captcha_required', 'rejected', 'expired',
+  'no_response', 'network_error', 'invalid_response', 'storage_error',
+])
+
+/**
+ * Rank an account's latest persisted login evidence. A recent game WSS login
+ * failure is ranked below both a confirmed pass and accounts without WSS stage
+ * evidence, so the launcher does not keep picking a stale account first.
+ */
+export function manualRatingLoginHealth(account: { loginDiagnostics?: unknown }): ManualRatingLoginHealth {
+  const diagnostics = account.loginDiagnostics
+  if (!diagnostics || typeof diagnostics !== 'object' || Array.isArray(diagnostics)) return 'unknown'
+  const row = diagnostics as Record<string, unknown>
+  const stages = row.stages && typeof row.stages === 'object' && !Array.isArray(row.stages)
+    ? row.stages as Record<string, unknown>
+    : {}
+  const wss = stages.wss_login && typeof stages.wss_login === 'object' && !Array.isArray(stages.wss_login)
+    ? stages.wss_login as Record<string, unknown>
+    : null
+  const failure = row.lastFailure && typeof row.lastFailure === 'object' && !Array.isArray(row.lastFailure)
+    ? row.lastFailure as Record<string, unknown>
+    : null
+  const wssStatus = cleanText(wss?.status)
+  const failureStatus = cleanText(failure?.status)
+  if (LOGIN_FAILURE_STATUSES.has(wssStatus) || LOGIN_FAILURE_STATUSES.has(failureStatus)) return 'failed'
+  return wssStatus === 'passed' ? 'passed' : 'unknown'
+}
+
+function loginHealthRank(value: unknown): number {
+  if (value === 'passed') return 0
+  if (value === 'failed') return 2
+  return 1
+}
+
 export interface ManualRatingBlockAccountCandidate {
   id?: unknown
   label?: unknown
@@ -235,6 +272,7 @@ export interface ManualRatingBlockAccountCandidate {
   tokenStatus?: unknown
   hasLoginMaterial?: unknown
   homeMountainSid?: unknown
+  loginHealth?: unknown
 }
 
 export interface ManualRatingBlockSelectionAccount {
@@ -243,6 +281,7 @@ export interface ManualRatingBlockSelectionAccount {
   label: string
   serverId: number
   homeMountainSid: number | null
+  loginHealth: ManualRatingLoginHealth
 }
 
 export interface ManualRatingBlockSelection {
@@ -269,7 +308,7 @@ export function selectManualRatingBlockAccounts(input: {
     input.catalog.blockCount,
   )
   const requestedSet = new Set(requested)
-  const candidates = new Map<number, Array<ManualRatingBlockAccountCandidate & { accountId: string; label: string; serverId: number; homeMountainSid: number | null }>>()
+  const candidates = new Map<number, Array<ManualRatingBlockAccountCandidate & { accountId: string; label: string; serverId: number; homeMountainSid: number | null; loginHealth: ManualRatingLoginHealth }>>()
   const seenIds = new Set<string>()
   let eligibleAccountCount = 0
   for (const account of input.accounts) {
@@ -293,6 +332,9 @@ export function selectManualRatingBlockAccounts(input: {
       label: cleanText(account.label) || accountId,
       serverId,
       homeMountainSid,
+      loginHealth: account.loginHealth === 'passed' || account.loginHealth === 'failed'
+        ? account.loginHealth
+        : 'unknown',
     })
     candidates.set(block, list)
     eligibleAccountCount += 1
@@ -308,7 +350,10 @@ export function selectManualRatingBlockAccounts(input: {
   const candidateCounts = new Map<number, number>()
   const missingBlocks: number[] = []
   for (const block of requested) {
-    const rows = [...(candidates.get(block) || [])].sort((left, right) => left.accountId.localeCompare(right.accountId))
+    const rows = [...(candidates.get(block) || [])].sort((left, right) => (
+      loginHealthRank(left.loginHealth) - loginHealthRank(right.loginHealth)
+      || left.accountId.localeCompare(right.accountId)
+    ))
     candidates.set(block, rows)
     candidateCounts.set(block, rows.length)
     if (!rows.length) missingBlocks.push(block)
@@ -337,6 +382,7 @@ export function selectManualRatingBlockAccounts(input: {
       label: preferred.label,
       serverId: preferred.serverId,
       homeMountainSid: preferred.homeMountainSid,
+      loginHealth: preferred.loginHealth,
     })
   }
   return {

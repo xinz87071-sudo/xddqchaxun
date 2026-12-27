@@ -982,6 +982,7 @@ export interface ManualRatingBlockAccountPreview {
   id: string
   label: string
   homeMountainSid: number | null
+  loginHealth?: 'passed' | 'unknown' | 'failed'
 }
 
 export interface ManualRatingBlockPreview extends ManualRatingBlockDefinition {

@@ -6,6 +6,7 @@ import {
   buildManualRatingAccountAliases,
   buildRatingBlockCatalog,
   deriveManualRatingBlockBatchStatus,
+  manualRatingLoginHealth,
   normalizeManualRatingBlockNumbers,
   parseManualRatingBlockBatchInput,
   ratingBlockByNumber,
@@ -177,6 +178,39 @@ describe('rating block account selection', () => {
       catalog, accounts, blockNumbers: [1, 2], accountAliases: aliases,
     })
     expect(result.accounts.map((row) => [row.block, row.accountId])).toEqual([[1, 'only-1'], [2, 'only-2']])
+  })
+
+  it('deprioritizes accounts whose latest login evidence shows a game WSS login failure', () => {
+    expect(manualRatingLoginHealth({})).toBe('unknown')
+    expect(manualRatingLoginHealth({
+      loginDiagnostics: { version: 1, stages: { wss_login: { status: 'passed', at: '2026-12-26T16:44:51Z' } } },
+    })).toBe('passed')
+    expect(manualRatingLoginHealth({
+      loginDiagnostics: {
+        version: 1,
+        stages: { wss_login: { status: 'no_response', at: '2026-12-27T07:56:46Z' } },
+        lastFailure: { phase: 'wss_login', status: 'no_response', at: '2026-12-27T07:56:46Z' },
+      },
+    })).toBe('failed')
+    expect(manualRatingLoginHealth({
+      loginDiagnostics: { version: 1, stages: { wss_login: { status: 'passed' } }, lastFailure: { phase: 'wss_login', status: 'no_response' } },
+    })).toBe('failed')
+
+    const accounts = [
+      // Alphabetically first account has a failed latest login and must not win.
+      accountFor('a-failed', blockByNumber(1).serverStart, { loginHealth: 'failed' }),
+      accountFor('b-unknown', blockByNumber(1).serverStart, { loginHealth: 'unknown' }),
+      accountFor('c-passed', blockByNumber(1).serverStart, { loginHealth: 'passed' }),
+    ]
+    const result = selectManualRatingBlockAccounts({ catalog, accounts, blockNumbers: [1] })
+    expect(result.accounts.map((row) => [row.accountId, row.loginHealth])).toEqual([['c-passed', 'passed']])
+
+    const fallback = selectManualRatingBlockAccounts({
+      catalog,
+      accounts: [accountFor('only-failed', blockByNumber(1).serverStart, { loginHealth: 'failed' })],
+      blockNumbers: [1],
+    })
+    expect(fallback.accounts.map((row) => [row.accountId, row.loginHealth])).toEqual([['only-failed', 'failed']])
   })
 
   it('builds lower-cased login and player aliases from private account rows', () => {

@@ -262,6 +262,7 @@ import {
   buildRatingBlockCatalog,
   deriveManualRatingBlockBatchStatus,
   isManualRatingBlockBatchTerminal,
+  manualRatingLoginHealth,
   parseManualRatingBlockBatchInput,
   ratingBlockByNumber,
   ratingBlockOfServer,
@@ -1756,6 +1757,7 @@ async function loadManualRatingBackfillPlanningContext(singleAccountId?: string)
     ratingAccount: account.ratingAccount === true,
     tokenStatus: account.tokenStatus || 'pending',
     hasLoginMaterial: await hasUsableManualRatingLoginMaterial(storedAccounts[index]),
+    loginHealth: manualRatingLoginHealth(storedAccounts[index]),
     manualRatingScope: account.manualRatingScope,
     homeMountainSid: account.homeMountainSid,
     homeMountainName: account.homeMountainName,
@@ -4493,6 +4495,10 @@ function projectManualRatingBlockBatchBlock(
   entry: ManualRatingBlockBatchBlock,
   job: Awaited<ReturnType<typeof loadManualRatingBlockJobProgress>>,
 ) {
+  const loginFailure = job?.loginDiagnosticsByAccount?.[0]?.loginDiagnostics?.lastFailure
+  const loginMessage = loginFailure
+    ? `游戏登录未成功（${loginFailure.phase}：${loginFailure.status}），未取得评级`
+    : null
   return {
     block: entry.block,
     rankStart: entry.rankStart,
@@ -4507,7 +4513,7 @@ function projectManualRatingBlockBatchBlock(
     accountLabel: entry.accountLabel,
     jobId: entry.jobId,
     status: entry.status,
-    message: entry.message || job?.message || null,
+    message: entry.message || job?.message || (entry.status !== 'completed' ? loginMessage : null) || null,
     startedAt: entry.startedAt,
     finishedAt: entry.finishedAt,
     phase: job?.phase ?? null,
@@ -4660,6 +4666,7 @@ async function loadManualRatingBlocksPreview() {
         id: account.accountId,
         label: account.label,
         homeMountainSid: account.homeMountainSid,
+        loginHealth: account.loginHealth,
       } : null,
     }
   })
