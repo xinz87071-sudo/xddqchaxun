@@ -615,11 +615,15 @@ async def query_union_members(
         for raw in raw_members
         if (member := normalize_member(source, raw)) is not None
     ]
+    observed_at = now_iso()
+    for member in members:
+        # Evidence timestamp for this roster/power observation.  The planner
+        # treats rows without it as unproven even when the daily table matches.
+        member["recorded_at"] = observed_at
     if exact_evidence is not None:
         if (len(members) != len(raw_members) or len({member["player_id"] for member in members}) != len(members)
                 or any(pool.to_int(member["player_id"]) <= 0 or member["server_id"] <= 0 for member in members)):
             return [], "union detail roster incomplete or duplicate"
-        observed_at = now_iso()
         region_id = pool.to_int(source.get("region_id"))
         exact_evidence.update(
             observedAt=observed_at,

@@ -38,6 +38,17 @@ describe('planner scope', () => {
     const changed = { ...region, ...(source ? { exportBoundarySource: source } : { bid: null }) }
     expect(build(pool, catalog([changed])).physicalBounds).toBeNull()
   })
+  it('binds scopeKey to physical range, not the daily catalog version', () => {
+    const first = buildPlannerScope({ target: { regionId: 101, unionId: 'test-a' }, asOfDay: '2026-11-03',
+      catalog: catalog(), catalogVersion: 'day-one', fullUnionPool: pool })
+    const nextDay = buildPlannerScope({ target: { regionId: 101, unionId: 'test-a' }, asOfDay: '2026-11-04',
+      catalog: catalog(), catalogVersion: 'day-two', fullUnionPool: pool })
+    expect(first.scopeKey).toBe(nextDay.scopeKey)
+    expect(first.catalogVersion).not.toBe(nextDay.catalogVersion)
+    const moved = buildPlannerScope({ target: { regionId: 101, unionId: 'test-a' }, asOfDay: '2026-11-03',
+      catalog: catalog([{ ...region, sequenceKey: 'another-range' }]), catalogVersion: 'day-one', fullUnionPool: pool })
+    expect(moved.scopeKey).not.toBe(first.scopeKey)
+  })
   it('does not treat old unavailable as an absent target', () => {
     const scope = build({ results: [{ ...pool.results![0], status: 'unavailable', queried_at: '2026-10-01 10:00:00' }] })
     expect(scope.guilds.find(g => g.unionId === 'test-a')?.disposition).toBe('failed')

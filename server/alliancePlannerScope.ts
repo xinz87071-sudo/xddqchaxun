@@ -43,7 +43,10 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
   const scope: PlannerScopeEnvelope = {
     target: input.target, asOfDay: input.asOfDay, ratingMonth: input.asOfDay.slice(0, 7),
     catalogVersion: input.catalogVersion,
-    scopeKey: createHash('sha256').update(JSON.stringify([input.catalogVersion,
+    // A scope key identifies the physical range (sequence/bid/eid), not a
+    // daily data version.  Model approvals bind to this stable identity; the
+    // catalogVersion stays on the envelope for snapshot/version diagnostics.
+    scopeKey: createHash('sha256').update(JSON.stringify(['planner-scope-v1',
       valid ? [region.sequenceKey, region.bid, region.eid] : input.target])).digest('hex'),
     physicalBounds: valid ? { sequenceKey: region.sequenceKey!, bid: region.bid!, eid: region.eid! } : null,
     sourceRegionIds: region?.sourceRegionIds.slice().sort((a, b) => a - b) ?? [],
