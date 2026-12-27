@@ -183,6 +183,52 @@ class HistoryWriter:
         self.connection.close()
 
 
+PROOF_MEMBER_KEYS = ("recorded_at", "player_id", "fight_power", "region_id", "union_id", "server_id")
+
+
+def proof_member_row(member: dict[str, Any]) -> dict[str, Any] | None:
+    if not member.get("recorded_at"):
+        return None
+    return {key: member.get(key) for key in PROOF_MEMBER_KEYS}
+
+
+def write_proof_artifact(
+    output_path: pathlib.Path,
+    metadata: dict[str, Any],
+    members: Any,
+) -> None:
+    """Write a compact daily proof artifact readable under planner size limits."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    summary = {
+        key: metadata.get(key)
+        for key in ("status", "mode", "startedAt", "completedAt")
+        if metadata.get(key) is not None
+    }
+    with gzip.open(output_path, "wt", encoding="utf-8", compresslevel=6) as stream:
+        stream.write("{")
+        first = True
+        for key, value in summary.items():
+            if not first:
+                stream.write(",")
+            json.dump(key, stream, ensure_ascii=False)
+            stream.write(":")
+            json.dump(value, stream, ensure_ascii=False, separators=(",", ":"))
+            first = False
+        if not first:
+            stream.write(",")
+        stream.write('"members":[')
+        first_member = True
+        for member in members:
+            row = proof_member_row(member)
+            if row is None:
+                continue
+            if not first_member:
+                stream.write(",")
+            json.dump(row, stream, ensure_ascii=False, separators=(",", ":"))
+            first_member = False
+        stream.write("]}")
+
+
 class MemberArtifactSpool:
     """Append deduplicated members to disk so normal runs stay memory-bounded."""
 
@@ -215,7 +261,8 @@ class MemberArtifactSpool:
                 if line.strip():
                     yield json.loads(line)
 
-    def finalize(self, metadata: dict[str, Any], output_path: pathlib.Path) -> None:
+    def finalize(self, metadata: dict[str, Any], output_path: pathlib.Path,
+                 proof_output_path: pathlib.Path | None = None) -> None:
         self.handle.flush()
         self.handle.close()
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -239,6 +286,8 @@ class MemberArtifactSpool:
                 json.dump(member, stream, ensure_ascii=False, separators=(",", ":"))
                 first_member = False
             stream.write("]}")
+        if proof_output_path is not None:
+            write_proof_artifact(proof_output_path, metadata, self)
         self.path.unlink(missing_ok=True)
 
 
@@ -1724,13 +1773,16 @@ async def run(args: argparse.Namespace) -> int:
         "database": db_result,
     }
     artifact_path = output_dir / f"full_member_data_{stamp}.json.gz"
+    proof_artifact_path = output_dir / f"full_member_proof_{stamp}.json.gz"
     if member_spool is not None:
-        member_spool.finalize(artifact, artifact_path)
+        member_spool.finalize(artifact, artifact_path, proof_artifact_path)
     else:
         artifact["members"] = members
         write_gzip_json(artifact_path, artifact)
+        write_proof_artifact(proof_artifact_path, artifact, members)
     if not args.only_pending_today and not args.only_pending_levels:
         shutil.copyfile(artifact_path, output_dir / "full_member_data_latest.json.gz")
+        shutil.copyfile(proof_artifact_path, output_dir / "full_member_proof_latest.json.gz")
     summary = {key: value for key, value in artifact.items() if key != "members"}
     summary_path = output_dir / f"full_member_summary_{stamp}.json"
     write_json(summary_path, summary)

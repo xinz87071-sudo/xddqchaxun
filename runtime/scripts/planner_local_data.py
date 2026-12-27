@@ -176,9 +176,16 @@ def observation_proofs(evidence_root, as_of_day):
     if not root.is_dir():
         return set(), []
     proofs, versions, total = set(), [], 0
-    prefix = 'full_member_data_' + as_of_day.replace('-', '')
-    files = sorted(set([*root.glob(prefix + '*.json'), *root.glob(prefix + '*.json.gz'),
-                        *root.glob('full_member_data_latest.json'), *root.glob('full_member_data_latest.json.gz')]))
+    stamp = as_of_day.replace('-', '')
+    patterns = []
+    for prefix in (f'full_member_data_{stamp}', f'full_member_proof_{stamp}'):
+        patterns.extend([prefix + '*.json', prefix + '*.json.gz'])
+    patterns.extend(['full_member_data_latest.json', 'full_member_data_latest.json.gz',
+                     'full_member_proof_latest.json', 'full_member_proof_latest.json.gz'])
+    files = sorted(
+        set(file for pattern in patterns for file in root.glob(pattern)),
+        key=lambda file: (0 if 'full_member_proof_' in file.name else 1, file.name),
+    )
     # No recursive scan. Excess inventory cannot produce an implicit clean bill.
     if len(files) > 64:
         return set(), ['evidence-inventory-over-limit']
@@ -191,9 +198,16 @@ def observation_proofs(evidence_root, as_of_day):
             continue
         with (gzip.open(file, 'rb') if file.suffix == '.gz' else file.open('rb')) as stream:
             raw = stream.read(32 * 1024 * 1024 + 1)
+        if len(raw) > 32 * 1024 * 1024:
+            # Historical full payloads can exceed the per-file budget. They are
+            # ignored individually (compact proof sidecars carry the same
+            # observations) instead of vetoing every other proof file.
+            versions.append([file.name, 'oversize'])
+            continue
+        if total + len(raw) > 64 * 1024 * 1024:
+            versions.append([file.name, 'total-over-limit'])
+            break
         total += len(raw)
-        if len(raw) > 32 * 1024 * 1024 or total > 64 * 1024 * 1024:
-            return set(), ['evidence-content-over-limit']
         after = file.stat()
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise ValueError('planner_snapshot_changed')
