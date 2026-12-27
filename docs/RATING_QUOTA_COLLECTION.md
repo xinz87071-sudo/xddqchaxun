@@ -91,7 +91,8 @@ node artifacts/rating-quota-20261113/capture.cjs
 - 按山头对照目录生成区块目录与每块目标（只含源服属于该块的非排除妖盟）。
 - 账号只取 `tokenStatus=valid` 且登录 JSON 实际可用的跨服账号，按其 `serverId` 归属区块选择；每个区块一账号，缺账号区块在启动前明确列出并拒绝启动。
 - 账号登录名与玩家 ID 别名来自私密账号表；选中账号若与其它区块共用登录身份，调度器串行执行这些区块（即使并发数足够），避免同一账号并发触发账号租约冲突。
-- 每个区块生成独立的 `manual_rating_backfill` 目标快照与任务，唤起 `collect_manual_rating_backfill.py --account-id <块内账号> --ignore-account-scope`：该显式账号以本次区块山头范围作为责任范围，不修改账号保存的 `manualRatingScope`。
+- 每个区块生成独立的 `manual_rating_backfill` 目标快照与任务，唤起 `collect_manual_rating_account.py --account-id <块内账号> --ignore-account-scope`：先按私密账号表凭据刷新该账号的登录 JSON，再以 `--ignore-account-scope` 调用 `collect_manual_rating_backfill.py`，以本次区块山头范围作为该显式账号的责任范围，不修改账号保存的 `manualRatingScope`。
+- 账号选择优先最近一次游戏 WSS 登录已通过的账号，其次是无 WSS 登录阶段证据的账号，最近登录失败的账号排在最后；预览会标注「最近登录失败」。登录刷新失败时，批次区块显示具体失败原因（如 HTTP 403）而不是只显示空结果。
 - 批次状态与每块进度（尝试数、入库评级数、无评级数、名额/评级补全分类）在批次文件中持久化，并在读取时叠加对应区块任务的最终投影；服务重启遗留的非终态批次读取为中断失败，不会一直显示采集中。
 - 启动入口沿用浏览器管理员鉴权与新增的 `manualRatingBlockStart` 限流；批次文件仅保留区块、公开账号标签与统计，不写入登录名、令牌、密码或登录材料路径。
 

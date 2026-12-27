@@ -51,7 +51,7 @@ import argparse, json, os, time
 from pathlib import Path
 parser = argparse.ArgumentParser()
 for flag in ['job-id', 'target-snapshot', 'accounts-file', 'db', 'output-root',
-             'state-file', 'max-account-concurrency', 'request-timeout',
+             'state-file', 'jobs-dir', 'max-account-concurrency', 'request-timeout',
              'request-sleep', 'account-id']:
     parser.add_argument('--' + flag, required=True)
 parser.add_argument('--ignore-account-scope', action='store_true')
@@ -123,7 +123,7 @@ it('previews rating blocks, starts scoped block jobs and serializes shared login
   try {
     await mkdir(scripts, { recursive: true })
     await mkdir(markers, { recursive: true })
-    await writeFile(path.join(scripts, 'collect_manual_rating_backfill.py'), fakeCollector, 'utf8')
+    await writeFile(path.join(scripts, 'collect_manual_rating_account.py'), fakeCollector, 'utf8')
     const maintained = JSON.parse(await readFile(path.join(repositoryRoot, 'samples', 'mountains.json'), 'utf8'))
     await putJson(path.join(directory, 'mountains.json'), maintained)
     const regions = [{ id: 901, name: '测试大区', display_name: '测试大区', bid: 310001, eid: 3199999 }]

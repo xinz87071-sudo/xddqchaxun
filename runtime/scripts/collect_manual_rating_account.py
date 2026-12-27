@@ -156,6 +156,7 @@ def collect_manual_rating_account(
     max_account_concurrency: int = 1,
     request_timeout: float = 15.0,
     request_sleep: float = 8.0,
+    ignore_account_scope: bool = False,
 ) -> dict[str, Any]:
     snapshot = read_json(pathlib.Path(target_snapshot), {})
     min_sid = positive_int(snapshot.get('requestedMinSid')) if isinstance(snapshot, Mapping) else None
@@ -228,7 +229,7 @@ def collect_manual_rating_account(
             current=1,
             message=f'登录 JSON 已刷新，正在采集山头 {min_sid}–{max_sid} 的评级',
         )
-        collected = run_child([
+        collect_command = [
             sys.executable,
             str(MANUAL_COLLECT_SCRIPT),
             '--job-id', job_id,
@@ -241,7 +242,10 @@ def collect_manual_rating_account(
             '--request-timeout', str(request_timeout),
             '--request-sleep', str(request_sleep),
             '--account-id', account_id,
-        ])
+        ]
+        if ignore_account_scope:
+            collect_command.append('--ignore-account-scope')
+        collected = run_child(collect_command)
         manual_job_path = pathlib.Path(output_root) / job_id / 'job.json'
         manual_job = read_json(manual_job_path, {})
         if collected.returncode != 0 or not isinstance(manual_job, Mapping):
@@ -290,6 +294,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument('--max-account-concurrency', type=int, default=1)
     parser.add_argument('--request-timeout', type=float, default=15.0)
     parser.add_argument('--request-sleep', type=float, default=0.0)
+    parser.add_argument(
+        '--ignore-account-scope',
+        action='store_true',
+        help='以 --target-snapshot 的范围作为显式账号责任范围（区块启动器使用，不改写账号保存范围）',
+    )
     return parser
 
 
@@ -308,6 +317,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_account_concurrency=args.max_account_concurrency,
             request_timeout=args.request_timeout,
             request_sleep=args.request_sleep,
+            ignore_account_scope=args.ignore_account_scope,
         )
     except (KeyboardInterrupt, SystemExit):
         raise

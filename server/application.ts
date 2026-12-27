@@ -4698,13 +4698,14 @@ function spawnManualRatingBlockRunnable(
   let child: ReturnType<typeof spawn>
   try {
     child = spawn(PYTHON_COMMAND, [
-      LOCAL_MANUAL_RATING_SCRIPT,
+      LOCAL_MANUAL_RATING_ACCOUNT_SCRIPT,
       '--job-id', runnable.jobId,
       '--target-snapshot', runnable.snapshotFile,
       '--accounts-file', LOCAL_ACCOUNTS_FILE,
       '--db', LOCAL_HISTORY_DB,
       '--output-root', LOCAL_MANUAL_RATING_ROOT,
       '--state-file', LOCAL_MANUAL_RATING_STATE_FILE,
+      '--jobs-dir', LOCAL_COLLECTION_JOBS_ROOT,
       '--max-account-concurrency', '1',
       '--request-timeout', String(MANUAL_RATING_REQUEST_TIMEOUT),
       '--request-sleep', String(MANUAL_RATING_REQUEST_SLEEP),
@@ -4718,6 +4719,7 @@ function spawnManualRatingBlockRunnable(
       env: {
         ...process.env,
         PYTHONIOENCODING: 'utf-8',
+        XDDQ_PRIVATE_WORKBOOK_FILE: LOCAL_PRIVATE_WORKBOOK_FILE,
       },
     })
   } catch {
@@ -4775,6 +4777,21 @@ function pumpManualRatingBlockBatch(active: ActiveManualRatingBlockBatch) {
   }
 }
 
+async function readManualRatingAccountUpdateMessage(jobId: string): Promise<string> {
+  try {
+    const parsed = JSON.parse(await fs.readFile(
+      path.join(LOCAL_COLLECTION_JOBS_ROOT, `${jobId}.json`),
+      'utf8',
+    )) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return ''
+    const row = parsed as Record<string, unknown>
+    if (row.id !== jobId || row.type !== 'manual-rating-account-update' || row.status !== 'failed') return ''
+    return cleanText(row.message).slice(0, 300)
+  } catch {
+    return ''
+  }
+}
+
 async function settleManualRatingBlock(
   active: ActiveManualRatingBlockBatch,
   blockNumber: number,
@@ -4800,15 +4817,17 @@ async function settleManualRatingBlock(
         requestedMinSid: entry.minSid,
         requestedMaxSid: entry.maxSid,
       }
+      const accountUpdateMessage = await readManualRatingAccountUpdateMessage(runnable.jobId)
+      const failureMessage = accountUpdateMessage || (outcome === 'exit_ok'
+        ? '区块补评级采集器未生成最终任务结果'
+        : outcome === 'spawn_error'
+          ? '无法启动区块补评级采集器'
+          : `区块补评级采集器异常退出（${outcome}）`)
       const failedJob = buildFailedManualRatingBackfillJob(
         base,
         runnable.jobId,
         finishedAt,
-        outcome === 'exit_ok'
-          ? '区块补评级采集器未生成最终任务结果'
-          : outcome === 'spawn_error'
-            ? '无法启动区块补评级采集器'
-            : `区块补评级采集器异常退出（${outcome}）`,
+        failureMessage,
       )
       await writeJsonAtomic(runnable.jobFile, failedJob)
       artifact = await readManualRatingBackfillJob(runnable.jobId, false)

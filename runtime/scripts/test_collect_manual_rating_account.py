@@ -72,10 +72,57 @@ class CollectManualRatingAccountTests(unittest.TestCase):
         self.assertIn('collect_manual_rating_backfill.py', calls[1][1])
         self.assertEqual(calls[1][calls[1].index('--account-id') + 1], 'account-one')
         self.assertEqual(calls[1][calls[1].index('--request-sleep') + 1], '8')
+        self.assertNotIn('--ignore-account-scope', calls[1])
         self.assertEqual(result['requestedMinSid'], 300)
         self.assertEqual(result['requestedMaxSid'], 400)
         self.assertEqual(result['targetUnionSuccess'], 7)
         self.assertEqual(result['completeMissingMountainRanges'], [{'minSid': 350, 'maxSid': 351}])
+
+    def test_ignore_account_scope_reaches_the_manual_collector_only_when_requested(self):
+        calls: list[list[str]] = []
+
+        def fake_run(command: list[str]) -> subprocess.CompletedProcess[bytes]:
+            calls.append(command)
+            if 'collect_manual_rating_backfill.py' in command[1]:
+                job_dir = output_root / 'job-block'
+                job_dir.mkdir(parents=True, exist_ok=True)
+                (job_dir / 'job.json').write_text(json.dumps({
+                    'jobId': 'job-block', 'status': 'completed',
+                    'requestedMinSid': 1, 'requestedMaxSid': 103,
+                    'targetUnionTotal': 2, 'targetUnionCompleted': 2,
+                    'targetUnionSuccess': 2, 'targetUnionFailed': 0,
+                    'persistedMemberRatingCount': 20,
+                }), encoding='utf-8')
+            return subprocess.CompletedProcess(command, 0, stdout=b'', stderr=b'')
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            output_root = root / 'manual'
+            snapshot = root / 'target_snapshot.json'
+            snapshot.write_text(json.dumps({
+                'jobId': 'job-block', 'requestedMinSid': 1, 'requestedMaxSid': 103,
+            }), encoding='utf-8')
+            with patch.object(collector, 'run_child', side_effect=fake_run):
+                result = collector.collect_manual_rating_account(
+                    account_id='account-block',
+                    job_id='job-block',
+                    target_snapshot=snapshot,
+                    accounts_file=root / 'accounts.json',
+                    db_path=root / 'history.sqlite3',
+                    output_root=output_root,
+                    state_file=root / 'state.json',
+                    jobs_dir=root / 'jobs',
+                    ignore_account_scope=True,
+                )
+            parser = collector.build_arg_parser()
+            parsed = parser.parse_args([
+                '--account-id', 'account-block', '--job-id', 'job-block',
+                '--target-snapshot', str(snapshot), '--ignore-account-scope',
+            ])
+        self.assertEqual(result['status'], 'success')
+        self.assertTrue(parsed.ignore_account_scope)
+        self.assertIn('--ignore-account-scope', calls[1])
+        self.assertEqual(calls[1][calls[1].index('--account-id') + 1], 'account-block')
 
     def test_refresh_failure_stops_before_manual_collection(self):
         with tempfile.TemporaryDirectory() as temp:
