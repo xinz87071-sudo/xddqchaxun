@@ -18,7 +18,7 @@
 .ap-models { display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 13px; }
 .ap-issues { padding: 12px 12px 12px 30px; background: var(--bg-s2); border-radius: var(--radius-control); color: var(--fg-secondary); font-size: 13px; line-height: 1.9; }
 .ap-note { color: var(--fg-secondary); font-size: 12px; line-height: 1.8; margin: 12px 0; overflow-wrap: anywhere; }
-.ap-workspace { display: grid; grid-template-columns: 1.1fr 1fr; gap: 20px; align-items: start; }
+.ap-workspace { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
 .ap-mode { display: flex; padding: 4px; background: var(--bg-s2); border-radius: var(--radius-control); margin-bottom: 20px; gap: 4px; }
 .ap-mode button { flex: 1; padding: 10px; border: 0; border-radius: 10px; color: var(--fg-secondary); background: transparent; cursor: pointer; }
 .ap-mode .is-active { color: var(--primary); background: var(--bg-s1); font-weight: 700; }
@@ -35,14 +35,36 @@
 .ap-check { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer; min-height: 28px; }
 .ap-check input { accent-color: var(--primary); width: 16px; height: 16px; }
 .ap-actions { justify-content: flex-end; }
+.ap-start-reason { margin-bottom: 0; text-align: right; }
+.ap-recruit .pc-filter-popover { width: 100%; }
+.ap-recruit .pc-filter-option:has(input:checked),
+.ap-recruit .pc-member-card[aria-pressed=true] { background: color-mix(in srgb, var(--primary) 8%, var(--bg-s1)); border-color: var(--primary); }
+.ap-recruit .pc-member-card[aria-pressed=true] > span:last-child small { color: var(--primary); }
+.ap-recruit .pc-member-dialog input[type=search] { width: min(230px, 100%); min-height: 36px; background: var(--bg-s1); font-size: 13px; border-radius: 7px; }
+.ap-recruit-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; font-size: 12px; color: var(--fg-secondary); }
+.ap-recruit-more { grid-column: 1 / -1; }
+.ap-member-name { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.ap-member-name strong { min-width: 0; overflow-wrap: anywhere; }
+.ap-member-name .badge { flex-shrink: 0; font-size: 11px; font-weight: 500; line-height: 1.4; padding: 1px 6px; }
+.ap-recruits { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); max-height: 220px; overflow-y: auto; gap: 6px; margin-top: 8px; }
+.ap-recruits button { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-s2); color: var(--fg); font: inherit; font-size: 13px; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.ap-recruits small { display: block; font-size: 11px; color: var(--fg-tertiary); margin-top: 3px; }
+.ap-recruits svg { flex-shrink: 0; color: var(--fg-secondary); }
+.ap-recruits button:hover { border-color: var(--border-strong); }
+.ap-recruits button:hover svg { color: var(--danger); }
+@media (max-width: 520px) {
+  .ap-recruits { grid-template-columns: 1fr; }
+  .ap-recruit .pc-filter-popover { width: calc(100% + 24px); left: -12px; }
+  .ap-recruit .pc-filter-option { gap: 5px; padding: 6px; }
+  .ap-recruit .pc-member-dialog input[type=search] { width: 100%; font-size: 16px; }
+}
 .ap-filter { display: block; }
 .ap-member-list { max-height: 500px; overflow: auto; margin-top: 12px; }
 .ap-member { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 4px; border-bottom: 1px solid var(--border); }
 .ap-member > div { min-width: 0; }
-.ap-member strong, .ap-member small, .ap-member code { display: block; overflow-wrap: anywhere; }
+.ap-member strong, .ap-member small { display: block; overflow-wrap: anywhere; }
 .ap-member strong { font-size: 14px; }
 .ap-member small { color: var(--fg-secondary); font-size: 12px; margin: 3px 0; }
-.ap-member code { font-size: 12px; color: var(--fg-secondary); }
 .ap-empty { padding: 36px 8px; text-align: center; font-size: 13px; color: var(--fg-tertiary); }
 .ap-error { border: 1px solid var(--danger); color: var(--danger); padding: 12px 16px; border-radius: var(--radius-control); margin: 0 0 16px; }
 .ap-timeline { padding-left: 24px; }

@@ -9157,7 +9157,11 @@ export function createWendingtaiApplication(): WendingtaiApplication {
     inspect: plannerReadinessService.inspect, sendJson, jobs: plannerJobs,
     members: async (target, signal, quota) => {
       const loaded = await plannerReadinessService.load(target, signal, quota)
-      return { readiness: loaded.readiness, members: loaded.snapshot?.members ?? [], currentQuota: loaded.snapshot?.currentQuota ?? null }
+      const catalog = loaded.roster?.length ? await loadPlayerServerCatalog() : []
+      const serverLabels = new Map(catalog.map(server => [server.id, server.label]))
+      const members = (loaded.roster ?? []).map(({ serverId, ...member }) =>
+        ({ ...member, serverLabel: serverLabels.get(serverId) || `区服 ${serverId}` }))
+      return { readiness: loaded.readiness, members, currentQuota: loaded.snapshot?.currentQuota ?? null }
     },
     allowStart: (req, res) => enforceRateLimit(req, res, REQUEST_RATE_LIMITS.alliancePlannerStart),
     allowRead: (req, res) => enforceRateLimit(req, res, REQUEST_RATE_LIMITS.alliancePlannerReadiness),

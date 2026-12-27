@@ -23,6 +23,19 @@ function build(fullUnionPool = pool, current = catalog()) {
     catalog: current, catalogVersion: 'synthetic', fullUnionPool })
 }
 describe('planner scope', () => {
+  it('labels only active guilds in the target’s current cross-server range, including merged sources', () => {
+    const merged = { ...region, sourceRegionIds: [101, 103] }
+    const other = { ...region, id: 102, sourceRegionIds: [102], unionIds: ['other'], bid: 310017, eid: 310032 }
+    const directory = catalog([merged, other])
+    directory.currentBySourceId.set(103, merged)
+    const scope = build({ results: [pool.results![0],
+      { ...pool.results![0], source_region_id: 103, union_id: 'test-b', alliance_name: '同跨服外盟', server_id: 310008 },
+      { ...pool.results![0], source_region_id: 102, union_id: 'other', alliance_name: '另一个跨服', server_id: 310017 },
+    ] }, directory)
+    expect(scope.guildLabels.get('test-b')).toEqual({ unionName: '同跨服外盟', regionLabel: region.displayName })
+    expect(scope.guildLabels.has('other')).toBe(false)
+    expect(scope.guilds.map(g => g.unionId)).toEqual(['test-a', 'test-b'])
+  })
   it('keeps failed and missing known guilds in denominator', () => {
     const scope = build()
     expect(scope.guilds.map(g => g.unionId)).toEqual(['test-a', 'test-b'])
@@ -68,6 +81,7 @@ describe('planner scope', () => {
       catalog: catalog([retired]), catalogVersion: 'synthetic', fullUnionPool: pool,
       excludedUnionIds: new Set(['test-b', 'retired-c']) })
     expect(scope.guilds.map(g => g.unionId)).toEqual(['test-a'])
+    expect(scope.guildLabels.has('test-b')).toBe(false)
     expect(scope.guilds.every(g => g.disposition === 'active')).toBe(true)
     expect(scope.issues.map(i => i.code)).not.toContain('pool_incomplete')
   })

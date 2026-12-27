@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { PlannerMember, PlannerReadiness, PlannerTarget } from '../shared/alliancePlanner.ts'
+import type { PlannerRosterMember, PlannerReadiness, PlannerTarget } from '../shared/alliancePlanner.ts'
 import type { GuildAccessUser } from './guildAccess.ts'
 import { createPlannerJobs, parsePlannerRequest } from './alliancePlannerJobs.ts'
 import { PlannerProcessError } from './plannerJsonProcess.ts'
@@ -30,7 +30,7 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 
 export function createAlliancePlannerRouteHandler(options: {
   inspect(target: PlannerTarget, signal?: AbortSignal): Promise<PlannerReadiness>
-  members?(target: PlannerTarget, signal?: AbortSignal, quota?: number[]): Promise<{ readiness: PlannerReadiness; members: PlannerMember[]; currentQuota: number[] | null }>
+  members?(target: PlannerTarget, signal?: AbortSignal, quota?: number[]): Promise<{ readiness: PlannerReadiness; members: PlannerRosterMember[]; currentQuota: number[] | null }>
   jobs?: ReturnType<typeof createPlannerJobs>
   resolveTarget(user: GuildAccessUser, url: URL): Promise<PlannerTarget>
   sendJson(res: ServerResponse, status: number, value: unknown): void

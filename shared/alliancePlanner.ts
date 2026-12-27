@@ -31,6 +31,13 @@ export interface PlannerReadiness {
 }
 
 export interface PlannerMember { id: string; name: string; power: string; rate: number; own: boolean }
+/** Display metadata belongs to the verified roster, not the solver input. */
+export interface PlannerRosterMember extends PlannerMember {
+  unionId: string
+  unionName: string
+  regionLabel: string
+  serverLabel: string
+}
 export interface PlannerRequest {
   snapshotVersion: string
   mode: 'counts' | 'named'

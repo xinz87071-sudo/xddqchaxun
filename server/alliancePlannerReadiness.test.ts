@@ -93,7 +93,7 @@ it('loads a fresh private snapshot, maps IDs, and applies only an explicit quota
       received = s
       return { audit: data, snapshot: { asOfDay: s.asOfDay, ratingMonth: s.ratingMonth, scopeKey: s.scopeKey,
         catalogVersion: s.catalogVersion, target: s.target, currentQuota: s.currentQuota!, populationEvidence: s.populationEvidence,
-        snapshotVersion: data.snapshotVersion, members: [{ playerId: 'PRIVATE', regionId: 101, unionId: 'test-a', name: '合成', power: '100', rate: 0, own: true }] } }
+        snapshotVersion: data.snapshotVersion, members: [{ playerId: 'PRIVATE', regionId: 101, serverId: 310002, unionId: 'test-a', name: '合成', power: '100', rate: 0, own: true }] } }
     },
     publicId: () => 'member_' + 'a'.repeat(32),
   })
@@ -101,7 +101,9 @@ it('loads a fresh private snapshot, maps IDs, and applies only an explicit quota
   expect(received?.currentQuota).toEqual([1,2,3,4])
   expect(loaded.readiness.status).toBe('ready')
   expect(loaded.snapshot?.members[0].id).toBe('member_' + 'a'.repeat(32))
-  expect(JSON.stringify(loaded.snapshot)).not.toContain('PRIVATE')
+  expect(loaded.roster?.[0]).toMatchObject({ id: loaded.snapshot?.members[0].id, unionId: 'test-a', serverId: 310002, rate: 0 })
+  expect(loaded.snapshot?.members[0]).not.toHaveProperty('unionId')
+  expect(JSON.stringify(loaded)).not.toContain('PRIVATE')
   expect(loaded.snapshot?.snapshotVersion).toBe(loaded.readiness.snapshotVersion)
   await service.close()
 })
@@ -113,17 +115,17 @@ it('derives the effective rating prefixes from the verified scope ratings', asyn
     snapshot: async s => ({ audit: data, snapshot: { asOfDay: s.asOfDay, ratingMonth: s.ratingMonth, scopeKey: s.scopeKey,
       catalogVersion: s.catalogVersion, target: s.target, currentQuota: s.currentQuota!, populationEvidence: s.populationEvidence,
       snapshotVersion: data.snapshotVersion, members: [
-        { playerId: '1', regionId: 101, unionId: 'test-a', name: 'a', power: '400', rate: 4, own: true },
-        { playerId: '2', regionId: 101, unionId: 'test-a', name: 'b', power: '300', rate: 3, own: true },
-        { playerId: '3', regionId: 101, unionId: 'test-a', name: 'c', power: '200', rate: 2, own: true },
-        { playerId: '4', regionId: 101, unionId: 'test-a', name: 'd', power: '100', rate: 1, own: true },
-        { playerId: '5', regionId: 101, unionId: 'test-a', name: 'e', power: '50', rate: 0, own: true },
+        { playerId: '1', regionId: 101, serverId: 310002, unionId: 'test-a', name: 'a', power: '400', rate: 4, own: true },
+        { playerId: '2', regionId: 101, serverId: 310002, unionId: 'test-a', name: 'b', power: '300', rate: 3, own: true },
+        { playerId: '3', regionId: 101, serverId: 310002, unionId: 'test-a', name: 'c', power: '200', rate: 2, own: true },
+        { playerId: '4', regionId: 101, serverId: 310002, unionId: 'test-a', name: 'd', power: '100', rate: 1, own: true },
+        { playerId: '5', regionId: 101, serverId: 310002, unionId: 'test-a', name: 'e', power: '50', rate: 0, own: true },
       ] } }),
     publicId: m => 'member_' + String(m.playerId).padStart(32, 'a'),
   })
   const loaded = await service.load(scope.target)
   expect(loaded.readiness.status).toBe('ready')
-  expect((loaded.bundle?.rating as { prefixes: number[] }).prefixes).toEqual([1, 2, 3, 4])
+  expect(loaded.bundle?.rating).toMatchObject({ prefixes: [1, 2, 3, 4] })
   await service.close()
 })
 
@@ -136,13 +138,14 @@ it('never releases executable input for missing ratings even with an approved mo
       snapshot: { asOfDay: s.asOfDay, ratingMonth: s.ratingMonth, scopeKey: s.scopeKey,
         catalogVersion: s.catalogVersion, target: s.target, currentQuota: s.currentQuota!,
         populationEvidence: s.populationEvidence, snapshotVersion: data.snapshotVersion,
-        members: [{ playerId: 'PRIVATE', regionId: 101, unionId: 'test-a', name: '合成', power: '100', rate: 0, own: true }] } }),
+        members: [{ playerId: 'PRIVATE', regionId: 101, serverId: 310002, unionId: 'test-a', name: '合成', power: '100', rate: 0, own: true }] } }),
     publicId: () => 'member_' + 'a'.repeat(32),
   })
   const loaded = await service.load(scope.target, undefined, [1,2,3,4])
   expect(loaded.readiness.status).toBe('blocked')
   expect(loaded.readiness.models.growth).toBe('validated')
   expect(loaded.readiness.issues.map(i => i.code)).toContain('rating_missing')
+  expect(loaded.roster).toBeUndefined()
   expect(loaded.snapshot).toBeUndefined()
   expect(loaded.bundle).toBeUndefined()
   await service.close()

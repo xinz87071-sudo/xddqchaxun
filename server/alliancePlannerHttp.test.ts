@@ -125,6 +125,9 @@ with closing(sqlite3.connect(db)) as c,c:
     const roster = await membersResponse.json() as { members: Array<{id:string}> }
     expect(roster.members).toHaveLength(1)
     expect(roster.members[0].id).toMatch(/^member_[A-Za-z0-9_-]{32}$/)
+    expect(roster.members[0]).toMatchObject({ unionId: union, unionName: '合成测试盟', own: true,
+      regionLabel: expect.stringMatching(/\S/), serverLabel: expect.stringMatching(/\S/) })
+    expect(roster.members[0]).not.toHaveProperty('playerId')
     expect(JSON.stringify(roster)).not.toContain('synthetic-http-1')
     // Capture only the synthetic fixture's resolved scope. No production data,
     // candidate or configuration is opened, copied, promoted or written here.

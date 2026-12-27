@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
-import type { PlannerIssue, PlannerIssueCode, PlannerReadiness, PlannerTarget, PlannerMember } from '../shared/alliancePlanner.ts'
-import type { PlannerScopeEnvelope } from './alliancePlannerScope.ts'
+import type { PlannerIssue, PlannerIssueCode, PlannerReadiness, PlannerTarget, PlannerMember, PlannerRosterMember } from '../shared/alliancePlanner.ts'
+import type { PlannerGuildLabels, PlannerScopeEnvelope } from './alliancePlannerScope.ts'
 import type { PlannerDataAudit, PlannerRawMember, PlannerRawSnapshot, PlannerSnapshotRead } from './alliancePlannerDataRunner.ts'
 import { PlannerProcessError } from './plannerJsonProcess.ts'
 
 export interface PlannerLoaded {
   readiness: PlannerReadiness
+  roster?: Array<Omit<PlannerRosterMember, 'serverLabel'> & { serverId: number }>
   snapshot?: Omit<PlannerRawSnapshot, 'members'> & { members: PlannerMember[]; quotaSource: 'site' | 'user' }
   bundle?: Record<string, unknown>
 }
@@ -41,7 +42,7 @@ export function plannerShanghaiDay(date = new Date()): string {
 }
 
 export function createPlannerReadinessService(deps: {
-  resolveScope(target: PlannerTarget, asOfDay: string): Promise<PlannerScopeEnvelope>
+  resolveScope(target: PlannerTarget, asOfDay: string): Promise<PlannerScopeEnvelope & { guildLabels?: PlannerGuildLabels }>
   audit(scope: PlannerScopeEnvelope, signal?: AbortSignal): Promise<PlannerDataAudit>
   currentDay(): string
   readSourceVersion(): Promise<string>
@@ -86,7 +87,8 @@ export function createPlannerReadinessService(deps: {
           const asOfDay = deps.currentDay()
           const before = await read(deps.readSourceVersion())
           ensureActive()
-          const scope = await read(deps.resolveScope(target, asOfDay))
+          // Keep presentation labels out of the strict Python scope and snapshot hash.
+          const { guildLabels, ...scope } = await read(deps.resolveScope(target, asOfDay))
           ensureActive()
           if (scope.target.regionId !== target.regionId || scope.target.unionId !== target.unionId
               || scope.asOfDay !== asOfDay || scope.ratingMonth !== asOfDay.slice(0, 7)) {
@@ -121,6 +123,11 @@ export function createPlannerReadinessService(deps: {
           if (!deps.publicId) throw new PlannerProcessError('planner_unavailable')
           const members = loaded.snapshot.members.map(m => ({ id: deps.publicId!(m), name: m.name, power: m.power, rate: m.rate, own: m.own }))
           if (members.some(m => !/^member_[A-Za-z0-9_-]{32}$/.test(m.id)) || new Set(members.map(m => m.id)).size !== members.length) throw new PlannerProcessError('planner_unavailable')
+          const roster = loaded.snapshot.members.map(({ unionId, serverId }, index) => {
+            const guild = guildLabels?.get(unionId)
+            return { ...members[index], unionId, serverId, unionName: guild?.unionName ?? `妖盟 ${unionId}`,
+              regionLabel: guild?.regionLabel ?? `${target.regionId} 区` }
+          })
           let bundle = model?.bundle
           if (bundle && bundle.rating && typeof bundle.rating === 'object' && !Array.isArray(bundle.rating)) {
             // A global model carries the growth curve; the grade-rank prefixes
@@ -128,7 +135,7 @@ export function createPlannerReadinessService(deps: {
             bundle = { ...bundle, rating: { ...(bundle.rating as Record<string, unknown>),
               prefixes: plannerRatingPrefixes(loaded.snapshot.members) } }
           }
-          return { readiness, snapshot: { ...loaded.snapshot, snapshotVersion: readiness.snapshotVersion, members, quotaSource: currentQuota === undefined ? 'site' : 'user' }, ...(bundle ? { bundle } : {}) }
+          return { readiness, roster, snapshot: { ...loaded.snapshot, snapshotVersion: readiness.snapshotVersion, members, quotaSource: currentQuota === undefined ? 'site' : 'user' }, ...(bundle ? { bundle } : {}) }
         } catch (error) {
           if (active.signal.aborted) ensureActive()
           if (error instanceof PlannerProcessError && ['planner_cancelled', 'planner_timeout'].includes(error.code)) throw error

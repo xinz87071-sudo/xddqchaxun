@@ -47,6 +47,13 @@ class WorkerTests(unittest.TestCase):
             else: r.update(mode='named', counts=[0,0,0,0,0],namedIds=['member_'+'z'*32])
             with self.subTest(change=change),self.assertRaises(ValueError): self.module().run_plan(snapshot(),r,bundle())
 
+    def test_cannot_recruit_a_member_of_the_target_guild(self):
+        s = snapshot()
+        r = request()
+        r.update(mode='named', counts=[0]*5, namedIds=[s['members'][1]['id']])
+        with self.assertRaisesRegex(ValueError, 'planner_invalid_input'):
+            self.module().run_plan(s, r, bundle())
+
     def test_protected_cloud_member_is_not_retired(self):
         r=request(); r.update(capacity=2,protectedIds=['member_'+'b'*32])
         result=self.module().run_plan(snapshot(),r,bundle())

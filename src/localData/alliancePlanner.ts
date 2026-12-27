@@ -1,6 +1,6 @@
-import type { PlannerJob, PlannerMember, PlannerReadiness, PlannerRequest, PlannerResult, PlannerTarget } from '../../shared/alliancePlanner'
+import type { PlannerJob, PlannerRosterMember, PlannerReadiness, PlannerRequest, PlannerResult, PlannerTarget } from '../../shared/alliancePlanner'
 
-export interface PlannerMembersResponse { readiness: PlannerReadiness; members: PlannerMember[]; currentQuota: number[] | null }
+export interface PlannerMembersResponse { readiness: PlannerReadiness; members: PlannerRosterMember[]; currentQuota: number[] | null }
 const root = '/local-data/alliance-planner'
 function query(target?: PlannerTarget, quota?: number[]) {
   const params = new URLSearchParams()

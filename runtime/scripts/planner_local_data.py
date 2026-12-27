@@ -362,7 +362,7 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
                 if effective_rate is not None:
                     counts['ratedMembers'] += 1
                     snapshot_rows.append({'playerId': player, 'regionId': member['region_id'],
-                        'unionId': union, 'name': str(member.get('player_name') or '')[:100],
+                        'unionId': union, 'serverId': member['server_id'], 'name': str(member.get('player_name') or '')[:100],
                         'power': power, 'rate': effective_rate,
                         'own': union == scope['target']['unionId']})
                 else:

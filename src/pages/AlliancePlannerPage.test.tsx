@@ -19,8 +19,10 @@ const ready = (yes = true) => ({ status: yes ? 'ready' : 'blocked', dataState: '
   populationEvidence: 'known-catalog-only', models: { growth: yes ? 'validated' : 'unavailable', rating: 'validated', rules: 'validated' },
   issues: yes ? [] : [{ code: 'growth_unavailable', message: '暂无已校验的本站成长模型' }] } as PlannerReadiness)
 const response = (yes = true) => ({ readiness: ready(yes), currentQuota: [1,1,1,1], members: [
-  { id: memberId, name: '合成成员', power: '9007199254740993123', rate: 4, own: true },
-  { id: candidateId, name: '合成候选', power: '100', rate: 0, own: false }] })
+  { id: memberId, name: '合成成员', power: '9007199254740993123', rate: 4, own: true,
+    unionId: 'test-a', unionName: '测试本盟', regionLabel: '合成山1-16', serverLabel: '合成山1服' },
+  { id: candidateId, name: '合成候选', power: '100', rate: 0, own: false,
+    unionId: 'test-b', unionName: '外盟乙', regionLabel: '合成山1-16', serverLabel: '合成山2服' }] })
 const result: PlannerResult = { target, targetMode:'counts',hypotheticalTargets:true,quotaSource:'site',status: 'succeeded', complete: true, month: 0,
   timeline: [{ month: 0, date: '2026-11-04', holds: [], powers: {}, events: [],quotaBefore:[1,1,1,1],quotaAfter:[1,1,1,1],countsBefore:[1,0,0,0,0],countsAfter:[1,0,0,0,0] }],
   finalRoster: [{ id: memberId, name: '合成成员', power: '9007199254740993123' }], verification: { allTargetsPresent: true },
@@ -37,6 +39,12 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.useRealTimers(); vi.unstubAllGlobals() })
 const button = (text: string) => [...container.querySelectorAll('button')].find(b => b.textContent === text)!
 const click = async (text: string) => act(async () => { button(text).click() })
+const press = async (selector: string) => act(async () => container.querySelector<HTMLElement>(selector)!.click())
+const chooseGuilds = async (...keys: string[]) => {
+  await press('.pc-filter-trigger')
+  for (const key of keys) await press(`[data-filter-option-key="${key}"] input`)
+  await click('确定')
+}
 const input = async (id: string, value: string) => act(async () => {
   const el = container.querySelector<HTMLInputElement>(id)!
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value)
@@ -58,6 +66,7 @@ it('explains collected-rating eligibility and never submits missing-rating data 
   await act(async () => root.render(<AlliancePlannerPage />))
   expect(container.textContent).toContain('仅已采集当月有效游戏评级的妖盟可计算')
   expect(container.textContent).toContain('人工评级不能代替采集评级')
+  await click('按评级人数')
   await input('#ap-count-0', '1')
   expect(button('开始规划').disabled).toBe(true)
   await click('开始规划')
@@ -69,6 +78,7 @@ it('submits public selections, polls a real job contract and exports the verifie
   h.start.mockResolvedValue({ id: 'test-job', target, status: 'running' })
   h.read.mockResolvedValue({ id: 'test-job', target, status: 'succeeded', result })
   await act(async () => root.render(<AlliancePlannerPage />))
+  await click('按评级人数')
   await input('#ap-count-0', '1')
   await act(async () => container.querySelector<HTMLInputElement>(`input[aria-label="保护 合成成员"]`)!.click())
   await click('开始规划')
@@ -82,10 +92,25 @@ it('submits public selections, polls a real job contract and exports the verifie
 })
 it('uses named candidates against the explicitly selected target', async () => {
   h.params = new URLSearchParams('regionId=999&unionId=foreign')
+  const data = response()
+  data.members[0] = { ...data.members[0], unionId: 'foreign', unionName: '当前目标' }
+  data.members[1] = { ...data.members[1], unionId: 'test-a', unionName: '测试本盟' }
+  h.members.mockResolvedValue(data)
   h.start.mockResolvedValue({ id: 'job', target: { regionId: 999, unionId: 'foreign' }, status: 'blocked', issues: [] })
   await act(async () => root.render(<AlliancePlannerPage />))
-  await click('按成员点名')
-  await act(async () => container.querySelector<HTMLInputElement>('input[aria-label="招募 合成候选"]')!.click())
+  expect(button('按成员点名').getAttribute('aria-pressed')).toBe('true')
+  expect(container.textContent).toContain('点名至少 1 位成员')
+  expect(container.querySelector('.ap-roster')?.textContent).not.toContain('合成候选')
+  await press('.pc-filter-trigger')
+  expect(container.querySelector('.pc-filter-options')?.textContent).not.toContain('当前目标')
+  expect(container.querySelector('.pc-filter-options')?.textContent).toContain('测试本盟合成山1-16 · 1 个成员')
+  await press('.pc-filter-option input')
+  await click('确定')
+  expect(container.querySelector('.pc-member-card .badge-d')?.textContent).toBe('云游')
+  expect(container.querySelector('.pc-member-card')?.textContent).toContain('合成山2服 · 测试本盟')
+  await press('.pc-member-card')
+  await click('完成')
+  expect(button('开始规划').disabled).toBe(false)
   await click('开始规划')
   expect(h.start.mock.calls[0][0]).toMatchObject({ mode: 'named', counts: [0,0,0,0,0], namedIds: [candidateId] })
   expect(h.start.mock.calls[0][1]).toEqual({ regionId: 999, unionId: 'foreign' })
@@ -133,16 +158,97 @@ it('cancels an active task and displays cancellation without a fake completion',
   h.start.mockResolvedValue({ id: 'job', target, status: 'running' })
   h.cancel.mockResolvedValue({ id: 'job', target, status: 'cancelled' })
   await act(async () => root.render(<AlliancePlannerPage />))
+  await click('按评级人数')
   await input('#ap-count-0', '1'); await click('开始规划'); await click('取消任务')
   expect(h.cancel.mock.calls[0][0]).toBe('job')
   expect(container.textContent).toContain('已取消')
   expect(container.textContent).not.toContain('独立回放通过')
 })
 it('renders a bounded roster batch and can reveal more without losing selections', async () => {
-  const data=response();data.members=Array.from({length:205},(_,i)=>({id:'member_'+String(i).padStart(32,'0'),name:`合成${i}`,power:'100',rate:0,own:false}))
+  const data = response()
+  data.members = Array.from({ length: 205 }, (_, i) => ({ ...data.members[1], id: 'member_' + String(i).padStart(32, '0'), name: `合成${i}` }))
   h.members.mockResolvedValue(data)
   await act(async () => root.render(<AlliancePlannerPage />))
-  expect(container.querySelectorAll('.ap-member')).toHaveLength(100)
+  await chooseGuilds('test-b')
+  expect(container.querySelectorAll('.pc-member-card')).toHaveLength(100)
+  await press('.pc-member-card')
   await click('显示更多成员')
-  expect(container.querySelectorAll('.ap-member')).toHaveLength(200)
+  expect(container.querySelectorAll('.pc-member-card')).toHaveLength(200)
+  expect(container.querySelector('.pc-member-card')?.getAttribute('aria-pressed')).toBe('true')
+})
+it('keeps same-name players distinct, sorts exact powers, and applies guild changes only on confirmation', async () => {
+  const data = response()
+  data.members[1].power = '9007199254740993123'
+  data.members.push({ ...data.members[1], id: 'member_' + 'c'.repeat(32), rate: 2, power: '9007199254740993124',
+    unionId: 'test-c', unionName: '外盟丙', serverLabel: '合成山8服' })
+  h.members.mockResolvedValue(data)
+  await act(async () => root.render(<AlliancePlannerPage />))
+  await chooseGuilds('test-b', 'test-c')
+  expect(container.querySelector('.pc-member-dialog h2')?.textContent).toBe('已选 2 个妖盟')
+  expect(container.querySelector('.pc-member-card')?.textContent).toContain('外盟丙')
+  expect(container.querySelector('.pc-member-card .badge-b')?.textContent).toBe('精锐')
+  await press('.pc-member-card')
+  await input('[aria-label="筛选妖盟成员"]', '外盟乙')
+  expect(container.querySelectorAll('.pc-member-card')).toHaveLength(1)
+  await press('.pc-member-card')
+  await click('完成')
+  expect(container.querySelectorAll('.ap-recruits button')).toHaveLength(2)
+  await press('.pc-filter-trigger'); await click('清空'); await click('取消')
+  expect(container.querySelectorAll('.ap-recruits button')).toHaveLength(2)
+  await chooseGuilds('test-c')
+  expect(container.querySelectorAll('.pc-member-card')).toHaveLength(1)
+  expect(container.querySelector('.pc-member-card')?.getAttribute('aria-pressed')).toBe('true')
+  await click('完成')
+  expect(container.querySelector('.ap-recruits')?.textContent).not.toContain('外盟丙')
+  await press('.ap-recruits button')
+  expect(button('开始规划').disabled).toBe(true)
+  await press('.pc-filter-trigger'); await click('清空'); await click('确定')
+  expect(container.querySelector('.pc-member-dialog')).toBeNull()
+  expect(container.querySelector('.pc-filter-trigger')?.textContent).toContain('请选择')
+})
+it('resets selection, protection and open dialog when switching planning targets', async () => {
+  await act(async () => root.render(<AlliancePlannerPage />))
+  await press('[aria-label="保护 合成成员"]')
+  await chooseGuilds('test-b')
+  await press('.pc-member-card')
+  h.params = new URLSearchParams('regionId=102&unionId=other')
+  await act(async () => root.render(<AlliancePlannerPage />))
+  expect(container.querySelector('.pc-member-dialog')).toBeNull()
+  expect(container.querySelector('.ap-recruits')).toBeNull()
+  expect(container.querySelector<HTMLInputElement>('[aria-label="保护 合成成员"]')?.checked).toBe(false)
+  expect(button('开始规划').disabled).toBe(true)
+})
+it('allows a full target to plan and accounts for protected cloud members separately', async () => {
+  const data = response()
+  data.currentQuota = [2,3,5,5]
+  data.members = Array.from({ length: 130 }, (_, i) => ({
+    ...data.members[i < 65 ? 0 : 1], id: 'member_' + String(i).padStart(32, '0'),
+    name: `道友${i}`, rate: i < 23 || i >= 65 ? 0 : 2,
+  }))
+  h.members.mockResolvedValue(data)
+  await act(async () => root.render(<AlliancePlannerPage />))
+  await chooseGuilds('test-b')
+  expect(container.querySelectorAll('.pc-member-card')).toHaveLength(65)
+  await press('.pc-member-card')
+  await click('完成')
+  expect(container.textContent).toContain('本盟 65 人 · 招募 1 人 · 需腾位 1 人 · 当前未保护云游 23 人')
+  await press('[aria-label="保护 道友0"]')
+  expect(container.textContent).toContain('当前未保护云游 22 人')
+  expect(button('开始规划').disabled).toBe(false)
+})
+it('drops invalidated recruits on recheck and never limits recruitment to the comparison page’s four slots', async () => {
+  const data = response()
+  data.members.push(...Array.from({ length: 4 }, (_, i) => ({ ...data.members[1], id: 'member_' + String(i).repeat(32) })))
+  h.members.mockResolvedValueOnce(data)
+  await act(async () => root.render(<AlliancePlannerPage />))
+  await chooseGuilds('test-b')
+  for (const card of container.querySelectorAll<HTMLButtonElement>('.pc-member-card')) await act(async () => card.click())
+  await click('完成')
+  expect(container.querySelectorAll('.ap-recruits button')).toHaveLength(5)
+  await click('重新预检')
+  expect(container.querySelectorAll('.ap-recruits button')).toHaveLength(1)
+  await click('继续选人')
+  expect(container.querySelector('.pc-member-card')?.getAttribute('aria-pressed')).toBe('true')
+  await press('.pc-member-card'); await click('完成')
+  expect(button('开始规划').disabled).toBe(true)
 })

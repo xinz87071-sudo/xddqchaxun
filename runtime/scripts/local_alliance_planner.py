@@ -44,7 +44,8 @@ def run_plan(snapshot, request, bundle):
         if (not isinstance(ids,list) or len(ids)>200 or any(not isinstance(x,str) for x in ids)
                 or len(ids)!=len(set(ids)) or not set(ids)<=seen):
             raise ValueError('planner_invalid_input')
-    if not set(request['protectedIds']) <= {m['id'] for m in own}:
+    own_ids = {m['id'] for m in own}
+    if not set(request['protectedIds']) <= own_ids or own_ids.intersection(request['namedIds']):
         raise ValueError('planner_invalid_input')
     counts=request['counts']
     if (not isinstance(counts,list) or len(counts)!=5

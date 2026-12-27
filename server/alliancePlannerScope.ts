@@ -18,6 +18,8 @@ export interface PlannerScopeEnvelope {
   issues: PlannerIssue[]
 }
 
+export type PlannerGuildLabels = Map<string, { unionName: string; regionLabel: string }>
+
 function unsigned(value: unknown): number | null {
   if (typeof value !== 'number' && (typeof value !== 'string' || !/^[0-9]+$/.test(value))) return null
   const number = Number(value)
@@ -34,7 +36,8 @@ function sameDay(value: string | null, day: string) {
 }
 
 export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: string; catalog: CurrentRegionCatalog
-  catalogVersion: string; fullUnionPool: FullUnionPoolArtifact; excludedUnionIds?: ReadonlySet<string> }): PlannerScopeEnvelope {
+  catalogVersion: string; fullUnionPool: FullUnionPoolArtifact; excludedUnionIds?: ReadonlySet<string> }) {
+  const guildLabels: PlannerGuildLabels = new Map()
   const resolver = createCurrentRegionGuildResolver(input.catalog)
   const region = resolver(input.target.regionId, input.target.unionId)
   const valid = region && !region.exportBoundarySource && region.bid != null && region.eid != null
@@ -57,7 +60,7 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
   }
   if (!valid) {
     block('scope_unresolved', '实际服范围尚无法唯一确认')
-    return scope
+    return { ...scope, guildLabels }
   }
   // Site-managed exclusions are never collected into the full union pool, so
   // they cannot be part of the expected guild denominator. Keeping them would
@@ -95,6 +98,10 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
     }
     seen.set(unionId, signature)
     guilds.set(unionId, item)
+    if (item.disposition === 'active') {
+      guildLabels.set(unionId, { unionName: row.alliance_name?.trim() || `妖盟 ${unionId}`,
+        regionLabel: region.displayName || region.name })
+    }
     if (unionId === input.target.unionId && item.disposition === 'active') {
       const grades = row.grade_list ?? []
       const values = [4, 3, 2, 1].map(rate => {
@@ -110,5 +117,5 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
       || (input.fullUnionPool.total != null && (input.fullUnionPool.results?.length ?? 0) < input.fullUnionPool.total)) {
     block('pool_incomplete', '已知妖盟目录或成员列表尚不完整')
   }
-  return scope
+  return { ...scope, guildLabels }
 }

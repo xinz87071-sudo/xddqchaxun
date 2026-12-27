@@ -22,6 +22,7 @@ import {
   type ComparePlayer, type CompareSnapshot, type GroupKey,
 } from '../features/playerCompare/model'
 import { emptyStore, readLineup, readStore, writeLineup, writeStore, type CompareStore } from '../features/playerCompare/storage'
+import { FilterPopover, GuildMemberDialog, type FilterOption } from '../components/GuildMemberPicker'
 import '../styles/playerCompare.css'
 
 type SearchMode = 'player' | 'guild' | 'region' | 'mine'
@@ -33,70 +34,6 @@ const MODES: { key: SearchMode; label: string; placeholder: string }[] = [
 ]
 
 type SelectedGuild = OwnedCrossAlliance & { regionLabel: string; displayName?: string; displayMeta?: string }
-
-type FilterOption = {
-  key: string
-  name: string
-  detail?: string
-  count?: number
-  color?: string
-}
-
-function toggleFilterKey(selected: string[], key: string) {
-  if (key === ALL_ALLIANCE_TAGS) return selected.includes(key) ? [] : [key]
-  const next = selected.filter((item) => item !== ALL_ALLIANCE_TAGS)
-  return next.includes(key) ? next.filter((item) => item !== key) : [...next, key]
-}
-
-function FilterPopover({
-  label,
-  disabled,
-  options,
-  selectedKeys,
-  onApply,
-}: {
-  label: string
-  disabled?: boolean
-  options: FilterOption[]
-  selectedKeys: string[]
-  onApply: (keys: string[]) => void
-}) {
-  const [open, setOpen] = useState(false)
-  const [draft, setDraft] = useState(selectedKeys)
-  const panelRef = useRef<HTMLDivElement>(null)
-  const selectedNames = options.filter((option) => selectedKeys.includes(option.key)).map((option) => option.name)
-  const summary = selectedNames.length === 0 ? '请选择' : selectedNames.length === 1 ? selectedNames[0] : `已选 ${selectedNames.length} 项`
-
-  useEffect(() => {
-    if (!open) setDraft(selectedKeys)
-  }, [open, selectedKeys])
-
-  useEffect(() => {
-    if (!open) return
-    function closeOnOutside(event: MouseEvent) {
-      if (panelRef.current && !panelRef.current.contains(event.target as Node)) setOpen(false)
-    }
-    document.addEventListener('mousedown', closeOnOutside)
-    return () => document.removeEventListener('mousedown', closeOnOutside)
-  }, [open])
-
-  return <div className="pc-filter-control" ref={panelRef}>
-    <button type="button" className="pc-filter-trigger" aria-label={label} aria-expanded={open} disabled={disabled} onClick={() => setOpen(true)}>
-      <span>{label}</span><strong>{summary}</strong>
-    </button>
-    {open && <div className="pc-filter-popover" role="dialog" aria-label={`${label}面板`}>
-      <div className="pc-filter-popover-heading"><strong>{label}</strong><span>{selectedKeys.length ? `已选 ${selectedKeys.length} 项` : '全部'}</span></div>
-      <div className="pc-filter-options" role="group" aria-label={`${label}选项`}>
-        {options.map((option) => <label className="pc-filter-option" data-filter-option-key={option.key} key={option.key}>
-          <input type="checkbox" checked={draft.includes(option.key)} onChange={() => setDraft((current) => toggleFilterKey(current, option.key))} />
-          <span className="pc-filter-option-copy"><strong>{option.name}</strong>{option.detail && <small>{option.detail}</small>}</span>
-        </label>)}
-        {!options.length && <div className="pc-empty-mini">暂无可选项</div>}
-      </div>
-      <div className="pc-filter-actions"><button type="button" className="pc-filter-clear" onClick={() => setDraft([])}>清空</button><span /><button type="button" className="btn btn-ghost btn-sm" onClick={() => setOpen(false)}>取消</button><button type="button" className="btn btn-sm" onClick={() => { onApply(draft); setOpen(false) }}>确定</button></div>
-    </div>}
-  </div>
-}
 
 function selectedGuildFromSearch(guild: LocalSearchAlliance): SelectedGuild {
   return {
@@ -151,17 +88,13 @@ function MemberDialog({
 }) {
   const needle = memberFilter.trim().toLowerCase()
   const filtered = candidates.filter((player) => !needle || `${player.name} ${player.server} ${player.guild}`.toLowerCase().includes(needle))
-  return <div className="pc-member-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-    <section className="pc-member-dialog" role="dialog" aria-modal="true" aria-labelledby="pc-member-dialog-title">
-      <header className="pc-member-dialog-heading"><div><span className="pc-muted">妖盟成员</span><h2 id="pc-member-dialog-title">{guild.displayName || guild.name}</h2><p>{guild.displayMeta || `${guild.regionLabel} · #${guild.unionId}`}</p></div><button type="button" className="pc-member-dialog-close" aria-label="关闭妖盟成员名单" onClick={onClose}><X size={18} /></button></header>
-      {busy && <p className="pc-muted" role="status">读取中…</p>}
-      {!busy && <input aria-label="筛选妖盟成员" placeholder="筛选成员昵称" value={memberFilter} onChange={(event) => onFilterChange(event.target.value)} maxLength={100} />}
-      {!busy && <div className="pc-member-grid" aria-label="妖盟内成员名单">{filtered.map((player) => {
-        const selected = players.some((item) => item.id === player.id)
-        return <button className="pc-member-card" type="button" key={player.id} disabled={selected || players.length >= 4} onClick={() => onAdd(player)}><span><strong>{player.name}</strong><small>{player.server} · {player.guild}</small></span><span>{player.power}<small>{selected ? '已加入' : '加入对比 ＋'}</small></span></button>
-      })}{!filtered.length && <div className="pc-empty-mini">没有匹配成员</div>}</div>}
-    </section>
-  </div>
+  return <GuildMemberDialog title={guild.displayName || guild.name} detail={guild.displayMeta || `${guild.regionLabel} · #${guild.unionId}`}
+    busy={busy} filter={memberFilter} onFilterChange={onFilterChange} onClose={onClose}>
+    {filtered.map((player) => {
+      const selected = players.some((item) => item.id === player.id)
+      return <button className="pc-member-card" type="button" key={player.id} disabled={selected || players.length >= 4} onClick={() => onAdd(player)}><span><strong>{player.name}</strong><small>{player.server} · {player.guild}</small></span><span>{player.power}<small>{selected ? '已加入' : '加入对比 ＋'}</small></span></button>
+    })}{!filtered.length && <div className="pc-empty-mini">没有匹配成员</div>}
+  </GuildMemberDialog>
 }
 
 function initialStore(userId: number) {
@@ -523,7 +456,7 @@ function PlayerCompareWorkspace({ user }: { user: MeUser }) {
         <button className="btn btn-sm" disabled={busy} type="submit"><Search size={16} />搜索</button></form>
         : !user.region_id || !user.union_id ? <p className="pc-muted">请先到<Link to="/me">个人中心</Link>绑定妖盟。</p> : <button type="button" className="btn btn-ghost btn-sm pc-reload-guild" disabled={busy} onClick={() => void loadGuild(user.region_id, user.union_id)}>重新读取我的妖盟</button>}
       {mode === 'region' && regions.length > 0 && <div className="pc-region-fields">
-        <FilterPopover label="按联盟筛选" options={allianceOptions.map((option) => ({
+        <FilterPopover label="按联盟筛选" exclusiveKey={ALL_ALLIANCE_TAGS} options={allianceOptions.map((option) => ({
           key: option.key,
           name: option.name,
           detail: `${option.minSid}–${option.maxSid} 山头 · ${option.count} 个妖盟`,

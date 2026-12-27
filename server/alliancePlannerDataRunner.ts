@@ -10,7 +10,7 @@ export interface PlannerDataAudit {
   counts: PlannerReadiness['counts']
   issues: PlannerIssue[]
 }
-export interface PlannerRawMember { playerId: string; regionId: number; unionId: string; name: string; power: string; rate: number; own: boolean }
+export interface PlannerRawMember { playerId: string; regionId: number; serverId: number; unionId: string; name: string; power: string; rate: number; own: boolean }
 export interface PlannerRawSnapshot {
   asOfDay: string; ratingMonth: string; scopeKey: string; catalogVersion: string; target: PlannerScopeEnvelope['target']
   currentQuota: number[]; populationEvidence: PlannerReadiness['populationEvidence']; snapshotVersion: string; members: PlannerRawMember[]
@@ -90,16 +90,18 @@ export function createPlannerDataRunner(config: { python: string; scriptPath: st
         throw new PlannerProcessError('planner_invalid_result')
       }
       const ids = new Set<string>()
+      const activeGuilds = new Set(scope.guilds.filter(g => g.disposition === 'active').map(g => g.unionId))
       const members = s.members.map((raw): PlannerRawMember => {
         const m = object(raw)
         if (typeof m.playerId !== 'string' || !m.playerId || m.playerId.length > 128 || [...m.playerId].some(c => c.charCodeAt(0)<32)
             || !Number.isSafeInteger(m.regionId) || Number(m.regionId) <= 0 || typeof m.unionId !== 'string' || !m.unionId || m.unionId.length > 128
+            || !activeGuilds.has(m.unionId) || !Number.isSafeInteger(m.serverId) || Number(m.serverId) <= 0
             || typeof m.name !== 'string' || m.name.length > 100 || [...m.name].some(c => c.charCodeAt(0)<32)
             || typeof m.power !== 'string' || !/^(0|[1-9][0-9]{0,79})$/.test(m.power)
             || !Number.isSafeInteger(m.rate) || Number(m.rate) < 0 || Number(m.rate) > 4 || typeof m.own !== 'boolean'
             || m.own !== (m.unionId === scope.target.unionId) || ids.has(m.playerId)) throw new PlannerProcessError('planner_invalid_result')
         ids.add(m.playerId)
-        return { playerId: m.playerId, regionId: Number(m.regionId), unionId: m.unionId, name: m.name, power: m.power, rate: Number(m.rate), own: m.own }
+        return { playerId: m.playerId, regionId: Number(m.regionId), serverId: Number(m.serverId), unionId: m.unionId, name: m.name, power: m.power, rate: Number(m.rate), own: m.own }
       })
       if (members.filter(m => m.own).length !== audit.counts.ownMembers) throw new PlannerProcessError('planner_invalid_result')
       return { audit, snapshot: { asOfDay: scope.asOfDay, ratingMonth: scope.ratingMonth, scopeKey: scope.scopeKey,
