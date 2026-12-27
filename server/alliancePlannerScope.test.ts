@@ -62,4 +62,26 @@ describe('planner scope', () => {
     const other = { ...region, id: 102, bid: 310017, eid: 310032 }
     expect(build(pool, catalog([region, other])).issues.map(i => i.code)).toContain('scope_unresolved')
   })
+  it('omits site-excluded guilds from the expected denominator', () => {
+    const retired = { ...region, unionIds: ['test-a', 'test-b', 'retired-c'] }
+    const scope = buildPlannerScope({ target: { regionId: 101, unionId: 'test-a' }, asOfDay: '2026-11-03',
+      catalog: catalog([retired]), catalogVersion: 'synthetic', fullUnionPool: pool,
+      excludedUnionIds: new Set(['test-b', 'retired-c']) })
+    expect(scope.guilds.map(g => g.unionId)).toEqual(['test-a'])
+    expect(scope.guilds.every(g => g.disposition === 'active')).toBe(true)
+    expect(scope.issues.map(i => i.code)).not.toContain('pool_incomplete')
+  })
+  it('ignores stale pool rows of excluded guilds and rejects an excluded target', () => {
+    const retired = { ...region, unionIds: ['test-a', 'test-b'] }
+    const scope = buildPlannerScope({ target: { regionId: 101, unionId: 'test-a' }, asOfDay: '2026-11-03',
+      catalog: catalog([retired]), catalogVersion: 'synthetic', fullUnionPool: { ...pool, total: 2, results: [
+        pool.results![0], { status: 'failed', union_id: 'test-b', source_region_id: 101, server_id: 310002 },
+      ] }, excludedUnionIds: new Set(['test-b']) })
+    expect(scope.guilds.map(g => g.unionId)).toEqual(['test-a'])
+    expect(scope.issues).toEqual([])
+    const rejected = buildPlannerScope({ target: { regionId: 101, unionId: 'test-b' }, asOfDay: '2026-11-03',
+      catalog: catalog([retired]), catalogVersion: 'synthetic', fullUnionPool: pool,
+      excludedUnionIds: new Set(['test-b']) })
+    expect(rejected.issues.map(i => i.code)).toContain('pool_incomplete')
+  })
 })

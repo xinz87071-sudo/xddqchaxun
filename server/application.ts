@@ -8400,7 +8400,8 @@ export function createWendingtaiApplication(): WendingtaiApplication {
       const version = await readCrossProjectionVersion(plannerPaths)
       const fullUnionPool = await readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {})
       const scope = buildPlannerScope({ target, asOfDay, catalog: projection.snapshot.catalog,
-        catalogVersion: createHash('sha256').update(version.key).digest('hex'), fullUnionPool })
+        catalogVersion: createHash('sha256').update(version.key).digest('hex'), fullUnionPool,
+        excludedUnionIds: siteAuth.excludedAllianceIds() })
       if (scope.currentQuota === null) {
         const observedQuota = readLatestPlannerQuota(LOCAL_HISTORY_DB, target.unionId, scope.ratingMonth)
         if (observedQuota) scope.currentQuota = observedQuota
@@ -8441,7 +8442,7 @@ export function createWendingtaiApplication(): WendingtaiApplication {
         unionId: url.searchParams.get('unionId') ?? undefined })
       if (!target.ok) throw Object.assign(new Error('planner_target_rejected'), { code: target.error })
       const identity = await resolveOwnedCrossGuildIdentity(target.regionId, target.unionId)
-      if (!identity) throw Object.assign(new Error('planner_target_rejected'), { code: 'guild_not_found' })
+      if (!identity || siteAuth.excludedAllianceIds().has(target.unionId)) throw Object.assign(new Error('planner_target_rejected'), { code: 'guild_not_found' })
       const accessIds = resolvedGuildRegionIds(target.regionId, identity, identity.canonicalRegionId)
       if (!accessIds.some(regionId => canReadGuildTrends(user, regionId, target.unionId))) {
         throw Object.assign(new Error('planner_target_rejected'), { code: 'own_guild_required' })
