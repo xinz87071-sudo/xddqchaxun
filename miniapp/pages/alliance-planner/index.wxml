@@ -1,0 +1,136 @@
+<import src="../../components/planner-picker.wxml" />
+<view class="page mp">
+  <view class="mp-head"><text class="title">合盟规划</text><share-entry /></view>
+  <view wx:if="{{!allowed}}" class="surface mp-empty">
+    {{loading?'正在读取账号…':error || '请先绑定有效会员账号'}}
+    <button wx:if="{{!loading}}" class="mp-btn" bindtap="profile">前往我的</button>
+  </view>
+  <block wx:else>
+    <view class="surface">
+      <view class="mp-line"><text class="mp-title">选择妖盟</text><text class="mp-tag mp-cut" wx:if="{{title}}">{{title}}</text></view>
+      <view class="mp-line"><input class="mp-input" placeholder="搜索妖盟名称或编号" value="{{query}}" disabled="{{busy}}" confirm-type="search" bindinput="inputQuery" bindconfirm="search"/>
+        <button class="mp-link" bindtap="search" disabled="{{busy}}">搜索</button></view>
+      <view wx:if="{{searching}}" class="mp-note">搜索中…</view>
+      <view wx:elif="{{searched && !options.length}}" class="mp-note">未找到匹配妖盟</view>
+      <scroll-view wx:if="{{options.length}}" scroll-y class="mp-results">
+        <view wx:for="{{options}}" wx:key="unionId" class="mp-row" data-index="{{index}}" bindtap="chooseOption">
+          <view class="mp-grow"><view>{{item.name}}</view><view class="mp-note">{{item.regionName}} · #{{item.unionId}}</view></view>
+          <text class="mp-link">选择 ›</text>
+        </view>
+      </scroll-view>
+    </view>
+    <view wx:if="{{target}}" class="surface">
+      <view class="mp-tabs">
+        <button class="{{!future?'is-on':''}}" data-value="now" bindtap="setRange" disabled="{{loading || busy}}">当前跨服</button>
+        <button class="{{future?'is-on':''}}" data-value="future" bindtap="setRange" disabled="{{loading || busy}}">未来合区</button>
+      </view>
+      <block wx:if="{{future}}">
+        <picker mode="date" value="{{date}}" start="{{dates.min}}" end="{{dates.max}}" disabled="{{loading || busy}}" bindchange="setDate">
+          <view class="mp-line">合区日期<text class="mp-tag">{{date}} ▾</text></view>
+        </picker>
+        <view class="mp-note" wx:if="{{ready.merge}}">{{ready.merge.size}} 合区 · {{ready.merge.local}} ↔ {{ready.merge.peer}}</view>
+      </block>
+      <view wx:else class="mp-tabs">
+        <button class="{{mode==='named'?'is-on':''}}" data-value="named" bindtap="setMode">按成员点名</button>
+        <button class="{{mode==='counts'?'is-on':''}}" data-value="counts" bindtap="setMode">按评级人数</button>
+      </view>
+      <view class="mp-line"><text class="mp-title">{{mode==='counts'?'目标人数':future?'双位面招募':'同跨服招募'}}</text>
+        <button wx:if="{{mode==='named'}}" class="mp-link" disabled="{{busy || loading || !ready}}" data-kind="named" bindtap="openPicker">选盟点名 · {{named.length}} 人 ›</button>
+      </view>
+      <view wx:if="{{mode==='counts'}}" class="mp-grid">
+        <view wx:for="{{grades}}" wx:key="*this" class="mp-cell player-rating--{{4-index}}">{{item}}<input type="number" maxlength="3" disabled="{{busy}}" value="{{counts[index]}}" data-key="counts" data-index="{{index}}" bindinput="field"/></view>
+      </view>
+      <view wx:if="{{mode==='counts'}}" class="mp-note">按同评级平均战力模拟招募，不对应实际成员。</view>
+      <view wx:elif="{{form.selected.length}}" class="mp-pills">
+        <text wx:for="{{form.selected}}" wx:key="id" class="mp-badge player-rating--{{item.rate}}" data-id="{{item.id}}" bindtap="remove">{{item.name}} ×</text>
+      </view>
+      <view class="mp-line">本盟保护<button class="mp-link" disabled="{{busy || loading || !ready}}" data-kind="protect" bindtap="openPicker">选择成员 · {{protectedIds.length}} 人 ›</button></view>
+      <view class="mp-note">受保护成员不退盟、不安排卡增长。</view>
+      <view wx:if="{{form.protectedMembers.length}}" class="mp-pills">
+        <text wx:for="{{form.protectedMembers}}" wx:key="id" class="mp-badge player-rating--{{item.rate}}" data-kind="protect" data-id="{{item.id}}" bindtap="remove">{{item.name}} ×</text>
+      </view>
+      <view class="mp-line">最终容量<input class="mp-input mp-small" type="number" value="{{capacity}}" maxlength="3" disabled="{{busy}}" data-key="capacity" bindinput="field"/></view>
+      <view class="mp-line">卡增长比例（每 30 天 %）<input class="mp-input mp-small" type="digit" value="{{hold}}" disabled="{{busy}}" data-key="hold" bindinput="field"/></view>
+      <view class="mp-line"><text class="mp-title">当前名额</text><button wx:if="{{siteQuota}}" class="mp-link" bindtap="toggleQuota" disabled="{{busy || loading}}">{{manual?'恢复实采':'手动调整'}}</button></view>
+      <view class="mp-grid">
+        <view wx:for="{{quotaGrades}}" wx:key="*this" class="mp-cell player-rating--{{4-index}}">{{item}}
+          <input wx:if="{{manual}}" type="number" maxlength="3" value="{{quota[index]}}" placeholder="填写" disabled="{{busy || loading}}" data-index="{{index}}" data-key="quota" bindinput="field"/>
+          <text wx:else class="mp-value">{{quota[index] || '—'}}</text>
+        </view>
+      </view>
+      <view wx:if="{{ready && ready.status==='ready'}}" class="mp-note">
+        <view wx:if="{{ready.dataDay && ready.dataDay!==ready.asOfDay}}">名册日期 {{ready.dataDay}}</view>
+        本盟 {{form.occupied}} 人 · 招募 {{form.recruits}} 人 · 需腾位 {{form.retire}} 人 · 可腾位 {{form.available}} 人
+        <view wx:if="{{form.reserved}}">已为未核实的本盟成员预留 {{form.reserved}} 个位置</view>
+      </view>
+      <view class="mp-note" wx:if="{{jobStatus || form.reason}}">{{jobStatus || form.reason}}</view>
+      <view class="mp-buttons">
+        <button class="mp-btn" disabled="{{busy || loading || (manual && !form.quotaValid)}}" bindtap="retry">重新预检</button>
+        <button wx:if="{{busy}}" class="mp-btn" bindtap="cancel" disabled="{{!canCancel}}">取消规划</button>
+        <button wx:else class="mp-btn mp-primary" bindtap="start" disabled="{{!!form.reason}}">开始规划</button>
+      </view>
+    </view>
+    <view class="mp-error" wx:if="{{error}}">{{error}}</view>
+    <view wx:if="{{result}}" class="surface">
+      <view class="mp-line"><text class="mp-title">{{result.date}}</text><text class="mp-note">{{result.hypothetical?'人数模拟':'点名方案'}}</text></view>
+      <view class="mp-note">规划日期 {{result.asOfDay}}</view>
+      <view class="mp-error" wx:if="{{result.saveFailed}}">本次方案未保存，请在离开前截图留存。</view>
+      <view class="mp-note" wx:if="{{result.merge}}">{{result.merge}}</view>
+      <view class="mp-note" wx:if="{{result.line}}">预计至尊线 {{result.line}}</view>
+      <view class="mp-note" wx:if="{{result.lineNote}}">{{result.lineNote}}</view>
+      <view class="mp-note" wx:if="{{result.ranks}}">合区日重评 · {{result.ranks}}</view>
+      <view class="mp-note" wx:if="{{result.coverage.reservedOwn}}">本盟预留 {{result.coverage.reservedOwn}} 个位置，不计入下方名单和战力。</view>
+      <view class="ap-total"><text>预计合盟后总战力{{result.released?'（含释放）':''}}</text><text>{{result.power}}</text></view>
+      <view class="mp-note">入盟 {{result.arrivals}} 人　退盟 {{result.retires}} 人　卡增长 {{result.holds}} 人</view>
+      <view class="mp-note" wx:if="{{result.oldPlan}}">旧方案未计入储备，重新规划后可按 90% 估算。</view>
+      <view class="ap-grades">合盟前评级 · {{result.original}} 人</view>
+      <view class="mp-grid"><view wx:for="{{result.before}}" wx:key="rate" class="mp-cell player-rating--{{item.rate}}">{{item.label}}<text class="mp-value">{{item.count}}</text></view></view>
+      <view wx:if="{{result.beforeNote}}" class="mp-note">{{result.beforeNote}}</view>
+      <view class="ap-grades">预计合盟后评级 · {{result.roster.length}} 人</view>
+      <view class="mp-grid"><view wx:for="{{result.after}}" wx:key="rate" class="mp-cell player-rating--{{item.rate}}">{{item.label}}<text class="mp-value">{{item.count}}</text></view></view>
+      <view wx:if="{{result.afterNote}}" class="mp-note">{{result.afterNote}}</view>
+      <view class="mp-tabs">
+        <button class="{{view==='plan'?'is-on':''}}" data-view="plan" bindtap="changeView">具体安排</button>
+        <button class="{{view==='limits'?'is-on':''}}" data-view="limits" bindtap="changeView">战力跟踪</button>
+        <button class="{{view==='list'?'is-on':''}}" data-view="list" bindtap="changeView">最终名单</button>
+      </view>
+      <block wx:if="{{view==='plan'}}">
+        <view wx:for="{{result.timeline}}" wx:key="date" wx:for-item="step" class="ap-step">
+          <view class="ap-date">{{step.date}} · {{step.label}}</view>
+          <view wx:if="{{!step.rows.length}}" class="mp-note">本期无需调整</view>
+          <view wx:for="{{step.rows}}" wx:key="index" class="ap-event"><text class="ap-label">{{item.type}}</text><view class="mp-grow">{{item.text}}<view wx:if="{{item.note}}" class="mp-note">{{item.note}}</view></view></view>
+          <block wx:if="{{details}}">
+            <view class="mp-note">名额</view>
+            <view class="mp-pills"><text wx:for="{{step.quota}}" wx:key="label" class="mp-badge player-rating--{{item.rate}}">{{item.label}} {{item.change}}</text></view>
+            <view wx:if="{{step.grades.length}}" class="mp-note">本期结束后</view>
+            <view class="mp-pills"><text wx:for="{{step.grades}}" wx:key="rate" class="mp-badge player-rating--{{item.rate}}">{{item.label}} {{item.count}}</text></view>
+          </block>
+        </view>
+        <button class="mp-link" bindtap="toggleDetail">{{details?'收起':'展开'}}明细</button>
+        <block wx:if="{{details}}">
+          <view class="mp-note">卡增长 {{result.growth}}% / 30 天 · 共 {{result.days}} 人天</view>
+          <view class="mp-note" wx:if="{{result.localRanks}}">下月预估 · {{result.localRanks}}</view>
+          <view class="mp-note" wx:if="{{result.reference}}">跨服参考 {{result.reference}} 人 · 个人增速样本 {{result.personal}} 人</view>
+          <view class="mp-note" wx:if="{{result.near}}">首次接近分界：{{result.near}}</view>
+          <view class="ap-grades" wx:if="{{result.alternatives.length}}">其他方案</view>
+          <view class="mp-note" wx:for="{{result.alternatives}}" wx:key="index">{{item.label}} · {{item.date}} · 卡增长 {{item.holds}} 人</view>
+        </block>
+      </block>
+      <block wx:elif="{{view==='limits'}}">
+        <view wx:for="{{result.checks}}" wx:key="key" class="mp-line mp-note">{{item.title}}<text>{{item.text}}</text></view>
+        <view wx:if="{{result.trackDay}}" class="mp-note">跟踪日期 {{result.trackDay}}</view>
+        <view wx:if="{{!result.limits.length}}" class="mp-empty">本方案暂无卡战力上限</view>
+        <view wx:for="{{result.limits}}" wx:key="key" class="ap-limit">
+          <view class="mp-line"><text class="mp-grow mp-cut">{{item.name}}</text><text>{{item.date}} 前 · 上限 {{item.cap}}</text></view>
+          <view class="{{item.over?'mp-error':'mp-note'}}">{{item.progress}}</view>
+          <view class="mp-note" wx:if="{{item.personal}}">不卡预计 {{item.personal}}</view>
+        </view>
+      </block>
+      <block wx:else>
+        <view class="mp-note">共 {{result.roster.length}} 人，按预计战力排序</view>
+        <view wx:for="{{result.roster}}" wx:key="id" class="mp-row"><text class="mp-note">{{index+1}}</text><text class="mp-grow mp-cut">{{item.name}}</text><text wx:if="{{item.joined}}" class="mp-tag">在盟</text><text class="mp-num">{{item.power}}</text></view>
+      </block>
+    </view>
+  </block>
+  <template is="rosterPicker" data="{{picker: picker}}" />
+</view>

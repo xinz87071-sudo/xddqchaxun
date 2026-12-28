@@ -1,0 +1,10 @@
+@import "../../components/planner-shared.wxss";
+.mp-sides {display:flex;gap:14rpx;align-items:center;text-align:center;margin-bottom:22rpx;font-size:25rpx}
+.mp-ab {display:inline-block;color:#1d695e;background:#e2f3ee;font-size:21rpx;line-height:36rpx;width:36rpx;text-align:center;border-radius:10rpx;flex:none}
+.mp-b {color:#565fa6;background:#ebeeff}
+.mp-sides .mp-ab {margin-right:8rpx}
+.mp-rank {width:38rpx;text-align:center}
+.mp-row {gap:10rpx}
+.mp-row .mp-link {min-width:44rpx}
+.mp button.mp-primary {width:100%}
+.mp-btn+.mp-note {margin-top:12rpx;text-align:center}

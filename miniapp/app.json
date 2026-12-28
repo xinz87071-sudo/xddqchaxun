@@ -13,6 +13,8 @@
     "pages/login/index",
     "pages/register/index",
     "pages/binding/binding",
+    "pages/alliance-planner/index",
+    "pages/merge-preview/index",
     "pages/website/index"
   ],
   "window": {

@@ -39,6 +39,7 @@
     <button class="feature-card" hover-class="feature-card--pressed" bindtap="openJiuyou"><text class="feature-title">九幽战场</text><text class="feature-desc">分组与晋级状态</text></button>
     <button class="feature-card" hover-class="feature-card--pressed" bindtap="openProfile"><text class="feature-title">账号绑定</text><text class="feature-desc">绑定网站账号</text></button>
     <button class="feature-card" hover-class="feature-card--pressed" bindtap="openPlayerCompare"><text class="feature-title">属性对比</text><text class="feature-desc">玩家属性对比</text></button>
+    <button wx:if="{{canPlan}}" class="feature-card" hover-class="feature-card--pressed" bindtap="openPlanner"><text class="feature-title">合盟规划</text><text class="feature-desc">成员招募与合区推演</text></button>
     <button wx:if="{{canAddGuild}}" class="feature-card" hover-class="feature-card--pressed" bindtap="openDiscovery"><text class="feature-title">添加妖盟</text><text class="feature-desc">提交妖盟快照</text></button>
     <button class="feature-card" hover-class="feature-card--pressed" bindtap="openGuildTrends"><text class="feature-title">妖盟趋势</text><text class="feature-desc">成员变化趋势</text></button>
   </view>

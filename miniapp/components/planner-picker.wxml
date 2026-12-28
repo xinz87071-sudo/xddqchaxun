@@ -1,0 +1,22 @@
+<template name="rosterPicker">
+  <view wx:if="{{picker}}" class="mp-mask">
+    <view class="mp-backdrop" bindtap="pickClose"></view>
+    <view class="mp-sheet">
+      <view class="mp-line"><text class="mp-title">{{picker.title}} · {{picker.count}} 人</text><button class="mp-link" bindtap="pickClose">取消</button></view>
+      <input class="mp-input" value="{{picker.query}}" bindinput="pickFilter" placeholder="搜索妖盟、成员或区服" />
+      <scroll-view wx:if="{{picker.options.length > 1}}" class="mp-guilds" scroll-y>
+        <view class="mp-options"><button wx:for="{{picker.options}}" wx:key="id" wx:if="{{item.matched}}" class="mp-option {{picker.index===item.index?'is-on':''}}" data-index="{{item.index}}" bindtap="pickGuild"><text class="mp-cut">{{item.peer?'对面 · ':''}}{{item.name}}</text><text>{{item.count}}/{{item.total}}</text></button></view>
+      </scroll-view>
+      <view class="mp-line"><text class="mp-note">{{picker.rows.length}} 人 · 按战力排序</text><button class="mp-link" bindtap="pickAll">本页全选 / 取消</button></view>
+      <scroll-view class="mp-members" scroll-y>
+        <view wx:for="{{picker.rows}}" wx:key="id" class="mp-row" data-id="{{item.id}}" bindtap="pickRow">
+          <text class="mp-tick {{item.checked?'is-picked':''}}">{{item.checked?'✓':''}}</text>
+          <view class="mp-grow"><view class="mp-cut">{{item.name}}</view><view class="mp-note mp-cut">{{item.server}} · {{item.guild}}</view></view>
+          <text class="mp-badge player-rating--{{item.rate}}">{{item.grade}}</text><text class="mp-num">{{item.powerText}}</text>
+        </view>
+        <view wx:if="{{!picker.rows.length}}" class="mp-empty">没有匹配成员</view>
+      </scroll-view>
+      <view class="mp-line"><button class="mp-link" bindtap="pickClear">清空</button><button class="mp-btn mp-primary" bindtap="pickConfirm">确定 · {{picker.count}} 人</button></view>
+    </view>
+  </view>
+</template>

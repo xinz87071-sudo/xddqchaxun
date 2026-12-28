@@ -23,7 +23,7 @@ describe('miniapp home guild discovery layout source regression', () => {
     expect(wxml).not.toContain('hero-poster')
     expect(wxml).toMatch(/<button wx:if="\{\{canAddGuild\}\}" class="feature-card"[^>]*bindtap="openDiscovery"/)
     expect(declaration(wxss, '.feature-grid', 'grid-template-columns')).toBe('repeat(2, minmax(0, 1fr))')
-    const labels = ['跨服列表', '仙盟问鼎', '以名探道', '本盟数据', '九幽战场', '账号绑定', '属性对比', '添加妖盟', '妖盟趋势']
+    const labels = ['跨服列表', '仙盟问鼎', '以名探道', '本盟数据', '九幽战场', '账号绑定', '属性对比', '合盟规划', '添加妖盟', '妖盟趋势']
     const grid = wxml.slice(wxml.indexOf('class="feature-grid"'), wxml.indexOf('class="home-top"'))
     expect([...grid.matchAll(/class="feature-title">([^<]+)/g)].map(match => match[1])).toEqual(labels)
   })

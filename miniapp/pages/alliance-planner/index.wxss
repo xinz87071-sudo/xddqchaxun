@@ -1,0 +1,13 @@
+@import "../../components/planner-shared.wxss";
+.mp-results {max-height:44vh}
+.ap-total {display:flex;align-items:center;justify-content:space-between;color:#21695e;margin:26rpx 0 12rpx;gap:12rpx}
+.ap-total text:last-child {font-size:38rpx;font-weight:600}
+.ap-grades {margin:24rpx 0 12rpx;font-weight:500}
+.ap-step {position:relative;padding:0 0 28rpx 26rpx;border-left:2rpx solid #cfdfda;margin:0 0 0 8rpx}
+.ap-date {color:var(--primary);font-size:27rpx;font-weight:600;padding:0 0 8rpx}
+.ap-date::before {content:"";position:absolute;left:-9rpx;top:12rpx;width:16rpx;height:16rpx;border-radius:50%;background:#246b63}
+.ap-event {display:flex;gap:18rpx;font-size:25rpx;padding:6rpx 0;word-break:break-all}
+.ap-label {color:var(--fg-secondary);width:84rpx}
+.mp button.mp-link {font-size:24rpx}
+.ap-limit {padding-bottom:16rpx;border-bottom:1rpx solid #edf1f1}
+.ap-limit:last-child {border-bottom:none}

@@ -20,6 +20,7 @@
       </view>
       <view class="guild-actions">
         <button class="guild-rating-action guild-trend-action" bindtap="openGuildTrends">妖盟趋势</button>
+        <button wx:if="{{canPlan}}" class="guild-rating-action guild-trend-action" bindtap="openPlanner">合盟规划</button>
         <button wx:if="{{canConfigureRatingAccount}}" class="guild-rating-action" bindtap="openRatingAccount">{{ratingConfigured ? '更换评级账号' : '配置评级账号'}}</button>
       </view>
       <view class="guild-stat-grid">

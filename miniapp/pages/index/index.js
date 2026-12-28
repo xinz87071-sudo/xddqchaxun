@@ -159,6 +159,7 @@ Page({
     identity: null,
     myGuild: null,
     premiumAccess: false,
+    canPlan: false,
     membershipOpen: false,
     hasAnnouncements: false,
     announcements: [],
@@ -268,6 +269,7 @@ Page({
         this.setData({
           identity,
           premiumAccess: Boolean(identity?.bound && ['member', 'admin'].includes(identity.siteUser?.role)),
+          canPlan: Boolean(identity?.bound && !identity.reviewAccess && ['member','admin'].includes(identity.siteUser?.role)),
           canAddGuild: Boolean(identity && !identity.reviewAccess),
           myGuild: ownGuildFromIdentity(identity),
         })
@@ -519,6 +521,10 @@ Page({
 
   openPlayerCompare() {
     if (this.requireDataAccess()) wx.navigateTo({ url: '/pages/player-compare/index' })
+  },
+
+  openPlanner() {
+    if (this.data.canPlan) wx.navigateTo({url:'/pages/alliance-planner/index'})
   },
 
   openGuildTrends() {

@@ -704,12 +704,13 @@ Page({
     this._historyRequest = (this._historyRequest || 0) + 1
     this.setData({ loading: true, error: '', accessDenied: false, comparison: null, comparisonHistory: [], comparisonLoading: false, exportOptions: [], supremeLines: null })
     try {
-      await auth.ensureLogin()
+      const identity = await auth.ensureLogin()
       const result = await api.get(`/api/mini/data/cross/${regionId}/union/${unionId}`, { visit: this._pointsVisit })
       const view = normalizeGuildPayload(result)
       this.setData({
         loading: false,
         ...view,
+        canPlan: !!(identity?.bound && !identity.reviewAccess && ['admin','member'].includes(identity.siteUser?.role) && result.access?.premium && view.guild?.has_rating),
         memberQuery: '',
         memberSortField: 'latest_power',
         memberSortDirection: 'desc',
@@ -846,6 +847,12 @@ Page({
     const row = this.data.members.find((entry) => String(entry.id) === String(member.id))
     if (!row) return
     this.setData({ memberTarget: { regionId, unionId, memberId: String(row.id), visit: this._pointsVisit || '', member: row }, chartDetail: null })
+  },
+
+  openPlanner() {
+    if (this.data.canPlan && !this.data.loading) wx.navigateTo({
+      url:'/pages/alliance-planner/index?regionId='+this._regionId+'&unionId='+encodeURIComponent(this._unionId),
+    })
   },
 
   openGuildTrends() {

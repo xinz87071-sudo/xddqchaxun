@@ -4,7 +4,8 @@
       <view class="cross-region__title">{{card.label}}</view>
       <view class="muted">{{card.minSid}} - {{card.maxSid}} 山头</view>
     </view>
-    <view class="cross-region__band">{{card.bandLabel}}</view>
+    <button wx:if="{{card.mergePreviewLabel}}" class="cross-pair" bindtap="preview">{{card.mergePreviewLabel}} ›</button>
+    <view wx:else class="cross-region__band">{{card.bandLabel}}</view>
   </view>
   <view class="cross-alliance-list">
     <view wx:for="{{card.alliances}}" wx:for-item="alliance" wx:key="unionId" data-alliance="{{alliance}}" class="cross-alliance-row" bindtap="openGuild">

@@ -1,0 +1,71 @@
+<import src="../../components/planner-picker.wxml" />
+<view class="page mp">
+  <view class="mp-head"><text class="title">{{title}}</text><share-entry /></view>
+  <view wx:if="{{loading}}" class="surface loading">加载中…</view>
+  <block wx:elif="{{sides.length}}">
+    <view class="mp-sides"><view class="mp-grow"><text class="mp-ab">A</text>{{sides[0]}}</view>
+      <text class="mp-note">↔</text><view class="mp-grow"><text class="mp-ab mp-b">B</text>{{sides[1]}}</view></view>
+    <view wx:if="{{canSimulate}}" class="mp-tabs">
+      <button class="{{view==='board'?'is-on':''}}" bindtap="switchView" data-view="board">妖盟战力榜</button>
+      <button class="{{view==='sim'?'is-on':''}}" bindtap="switchView" data-view="sim">模拟妖盟</button>
+    </view>
+    <view wx:if="{{view==='board'}}" class="surface">
+      <view wx:for="{{board}}" wx:key="id" class="mp-row" bindtap="openGuild" data-index="{{index}}">
+        <text class="mp-note mp-rank">{{index+1}}</text><text class="mp-ab {{item.side?'mp-b':''}}">{{item.side?'B':'A'}}</text>
+        <text class="mp-grow mp-cut">{{item.name}}</text><text class="mp-note">{{item.count?item.count+' 人':'—'}}</text><text class="mp-num">{{item.powerText}}</text><text class="mp-note">›</text>
+      </view>
+    </view>
+    <block wx:elif="{{loaded}}">
+      <view class="surface">
+        <view class="mp-tabs">
+          <button data-scope="{{initial}}" class="{{!manual && scope===initial?'is-on':''}}" bindtap="selectScope">当前 {{initial?'B':'A'}}</button>
+          <button data-scope="{{1-initial}}" class="{{!manual && scope===1-initial?'is-on':''}}" bindtap="selectScope">对面 {{initial?'A':'B'}}</button>
+          <button data-scope="2" class="{{!manual && scope===2?'is-on':''}}" bindtap="selectScope">双位面合榜</button>
+        </view>
+        <view class="mp-line"><view class="mp-line">战力前<input type="number" class="mp-input mp-small" maxlength="3" bindinput="setTop" value="{{top}}" disabled="{{busy}}"/>人</view>
+          <button class="mp-link" bindtap="clear" disabled="{{busy}}">清空阵容</button></view>
+        <view wx:if="{{!valid && !manual}}" class="mp-error">请输入 1–200 的整数</view>
+        <view wx:elif="{{!manual && (available < listed || available < top)}}" class="mp-note">按该范围已收录的 {{available}} 人排名</view>
+        <view class="mp-buttons">
+          <button class="mp-btn" bindtap="selectPlayers" disabled="{{busy}}">按妖盟选人</button>
+          <button wx:if="{{manual}}" class="mp-btn" data-scope="{{scope}}" bindtap="selectScope" disabled="{{busy}}">恢复按战力</button>
+        </view>
+      </view>
+      <view wx:if="{{summary.members.length}}" class="surface">
+        <view class="mp-line"><text class="mp-title">{{manual?'自选阵容':'战力前'}} {{summary.members.length}} 人</text>
+          <text class="mp-note">A {{summary.a}} · B {{summary.b}}　{{day}}</text></view>
+        <block wx:if="{{analyzed}}">
+          <view class="mp-meta"><view class="mp-stat"><text class="mp-note">总战力</text><text class="mp-value">{{summary.total}}</text></view>
+            <view class="mp-stat"><text class="mp-note">人均战力</text><text class="mp-value">{{summary.average}}</text></view>
+            <view wx:for="{{summary.metrics}}" wx:key="title" class="mp-stat"><text class="mp-note">{{item.title}} {{item.count < summary.members.length?'· '+item.count+'人':''}}</text><text class="mp-value">{{item.value}}</text></view>
+          </view>
+          <view class="mp-tabs" wx:if="{{forecast}}">
+            <button class="{{!summary.merged?'is-on':''}}" data-value="current" bindtap="changeRating">本月实采</button>
+            <button class="{{summary.merged?'is-on':''}}" data-value="forecast" bindtap="changeRating">合区预估</button>
+          </view>
+          <view class="mp-grid"><view wx:for="{{summary.grades}}" wx:key="rate" class="mp-cell player-rating--{{item.rate}}">{{item.label}}<text class="mp-value">{{item.count}}</text></view></view>
+          <view class="mp-note" wx:if="{{summary.unknown}}">未定 {{summary.unknown}} 人</view>
+          <view class="mp-note" wx:if="{{summary.merged}}">{{missing?'按已核实成员估算':'按双位面当前战力重评，不计未来增长'}}{{line?' · 预计至尊线 '+line:''}}</view>
+        </block>
+        <block wx:else>
+          <button class="mp-btn mp-primary" bindtap="analyze" disabled="{{busy}}">{{busy?'正在计算…':'查看模拟结果 · 1 积分'}}</button>
+          <view class="mp-note">同一阵容 5 分钟内重复查看免扣</view>
+        </block>
+        <view wx:for="{{summary.members}}" wx:key="id" class="mp-row">
+          <text class="mp-note mp-rank">{{index+1}}</text><text class="mp-ab {{item.side?'mp-b':''}}">{{item.side?'B':'A'}}</text>
+          <view class="mp-grow"><view class="mp-cut">{{item.name}}</view><view class="mp-note mp-cut">{{item.guild}} · {{item.server}}</view></view>
+          <text wx:if="{{analyzed}}" class="mp-badge player-rating--{{item.rate}}">{{item.grade}}</text>
+          <text class="mp-num">{{item.powerText}}</text><button class="mp-link" bindtap="remove" data-id="{{item.id}}" disabled="{{busy}}">×</button>
+        </view>
+      </view>
+      <view wx:else class="surface mp-empty">请选择妖盟点名，或按战力选取成员。</view>
+    </block>
+    <view wx:elif="{{busy}}" class="mp-empty">正在读取两个位面的成员…</view>
+  </block>
+  <view wx:if="{{error}}" class="surface mp-error">{{error}}
+    <button wx:if="{{sides.length}}" class="mp-link" bindtap="loadTeam">重新载入名单</button>
+    <button wx:else class="mp-link" bindtap="loadPair">重新加载</button>
+  </view>
+  <template is="rosterPicker" data="{{picker: picker}}" />
+</view>
+<points-notice id="points-notice" />
