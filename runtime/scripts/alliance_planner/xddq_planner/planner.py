@@ -144,6 +144,7 @@ class Env:
         self.baselineHolds = baseline_holds
         self.worlds = worlds
         self.horizon = horizon
+        self.growth_limited_remaining: int | None = None
         self.specials = specials
         self.rating_date = p["region"]["ratingDate"]
         self.rateCache: dict[Any, Rates] = {}
@@ -645,8 +646,18 @@ def _difference(a: Iterable[str], b: set[str]) -> list[str]:
 
 def advance_state(env: Env, state: dict, hold: HoldSet,
                   advance: Callable[[HoldSet], dict], month: int) -> dict | None:
-    powers = advance(hold)
-    rates = env.rates(month, powers)
+    try:
+        powers = advance(hold)
+        rates = env.rates(month, powers)
+    except ValueError as error:
+        if str(error) != "planner_growth_outside_validated_support":
+            raise
+        # A late projection may fail even when a shorter schedule is valid.
+        # Discard this candidate only; never extrapolate or accept a partial plan.
+        remaining = len(state["remaining"])
+        if env.growth_limited_remaining is None or remaining < env.growth_limited_remaining:
+            env.growth_limited_remaining = remaining
+        return None
     team = set(state["team"])
     if count_grades(team, rates) is None:
         return None

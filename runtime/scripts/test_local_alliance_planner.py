@@ -56,6 +56,64 @@ def future_case():
 class WorkerTests(unittest.TestCase):
     def module(self): return importlib.import_module('local_alliance_planner')
 
+    def test_unsupported_long_branch_does_not_discard_verified_shorter_plan(self):
+        worker = self.module()
+        s, r, b = staggered_admissions()
+        # The natural-growth branch hits 3025 before month 3; a two-month
+        # schedule holding both recruits still fits entirely inside the model.
+        b['growth']['bands'][0]['upper'] = '2800'
+        result = worker.run_plan(s, r, b)
+        self.assertEqual((result['status'], result['month']), ('succeeded', 2))
+        self.assertTrue(all(result['verification'].values()))
+        self.assertTrue(set(r['namedIds']) <= {m['id'] for m in result['finalRoster']})
+
+    def test_limited_search_reports_progress_without_returning_unverified_placements(self):
+        s, r, b = staggered_admissions()
+        b['growth']['bands'][0]['upper'] = '2700'
+        result = self.module().run_plan(s, r, b)
+        self.assertIn('1/2', result['reason'])
+        self.assertFalse(result['complete'])
+        self.assertEqual(result['finalRoster'], [])
+        self.assertEqual(result['timeline'], [])
+
+    def test_other_growth_errors_are_not_mistaken_for_model_limits(self):
+        from unittest.mock import patch
+        worker = self.module()
+        with patch.object(worker.LocalPolicies, 'grow', side_effect=ValueError('planner_invalid_input')):
+            with self.assertRaisesRegex(ValueError, 'planner_invalid_input'):
+                worker.run_plan(*future_case())
+
+    def test_unsupported_merge_returns_no_partial_plan_even_if_local_recruit_arrived(self):
+        for peer in (True, False):
+            with self.subTest(peer=peer):
+                s, r, b = future_case()
+                s['members'][2]['peer'] = peer
+                b['growth']['bands'][0]['upper'] = '1500'
+                result = self.module().run_plan(s, r, b)
+                self.assertEqual(result['status'], 'incomplete')
+                self.assertIn('预测范围', result['reason'])
+                self.assertFalse(result['complete'])
+                self.assertIsNone(result['month'])
+                self.assertIsNone(result['verification'])
+                self.assertNotIn('merge', result)
+                self.assertEqual(result['timeline'], [])
+                self.assertEqual(result['finalRoster'], [])
+
+    def test_shortage_is_exact_before_search_and_accounts_for_protected_cloud(self):
+        s, r, b = snapshot(), request(), bundle()
+        s['members'] = [dict(id='member_'+str(i).zfill(32), name=str(i), power=str(5000-i),
+                             own=i<65, rate=0 if i<27 or i>=65 else 2) for i in range(99)]
+        r.update(mode='named', counts=[0]*5, capacity=68, namedIds=[m['id'] for m in s['members'][65:]])
+        result = self.module().run_plan(s, r, b)
+        self.assertEqual(result['checked'], 0)
+        self.assertIn('还差 4 个位置', result['reason'])
+        self.assertIn('最多招募 30 人', result['reason'])
+        self.assertIn('72', result['reason'])
+        r['namedIds'] = r['namedIds'][:30]
+        self.assertTrue(self.module().run_plan(s, r, b)['complete'])
+        r['protectedIds'] = [s['members'][0]['id']]
+        self.assertIn('还差 1 个位置', self.module().run_plan(s, r, b)['reason'])
+
     def test_merge_day_is_an_extra_rating_before_peer_admission(self):
         worker = self.module()
         from xddq_planner.planner import prepare, verify_sequential

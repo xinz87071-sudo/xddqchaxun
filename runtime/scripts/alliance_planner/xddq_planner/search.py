@@ -195,7 +195,7 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
         return time.perf_counter()
 
     initial = initial_state(env)
-    goal = len(env.targets)
+    goal = len(initial["remaining"])
 
     eligible_cloud = sum(
         1 for m in env.members
@@ -203,10 +203,15 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
         and m["id"] not in env.targetIds
         and not any(r["id"] == m["id"] for r in env.specials)
     )
-    if len(initial["team"]) - eligible_cloud + len(initial["remaining"]) > env.p["capacity"]:
+    retained = len(initial["team"]) - eligible_cloud
+    required = retained + len(initial["remaining"])
+    capacity = env.p["capacity"]
+    if required > capacity:
+        maximum = max(0, capacity - retained)
         return {
             "status": "infeasible", "complete": False,
-            "reason": "现有需要保留的成员和全部目标超过总容量，请先核对可预留的总空位。",
+            "reason": (f"还差 {required - capacity} 个位置。当前容量最多招募 {maximum} 人，"
+                       f"接齐所选成员至少需要 {required} 个位置。"),
         }
 
     first = admit(env, initial, 0, env.currentRates)
@@ -300,11 +305,6 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
     ]
     targets = [t["id"] for t in env.targets if t["id"] not in env.ownIds]
     weak = cmp_to_key(_weak_cmp)
-    patterns: dict[str, list[str]] = {}
-
-    def add_pattern(ids) -> None:
-        values = list(dict.fromkeys([*env.baselineHolds, *ids]))
-        patterns[_key(values)] = values
 
     target_sets: list[list[str]] = [[], targets, *[[mid] for mid in targets]]
     if len(targets) <= 3:
@@ -316,24 +316,24 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
         for mask in range(1 << len(sup)):
             sup_sets.append([m["id"] for i, m in enumerate(sup) if mask & (1 << i)])
 
-    for ts in target_sets:
-        add_pattern(ts)
-    for mask in (28, 30, 31, 12, 14, 15, 24, 16, 3, 2, 1, 4, 8):
+    def patterns():
+        # Generate on demand: most combinations will never fit the time budget.
+        yield from target_sets
+        for mask in (28, 30, 31, 12, 14, 15, 24, 16, 3, 2, 1, 4, 8):
+            for ts in target_sets:
+                yield [*ts, *(m["id"] for m in own if mask & (1 << m["currentTier"]))]
+        groups = [sorted([m for m in own if m["currentTier"] >= tier], key=weak) for tier in range(4)]
         for ts in target_sets:
-            add_pattern([*ts, *(m["id"] for m in own if mask & (1 << m["currentTier"]) )])
-    for ts in target_sets:
-        add_pattern(ts)
-        for tier in range(4):
-            group = sorted([m for m in own if m["currentTier"] >= tier], key=weak)
-            for k in range(len(group) + 1):
-                add_pattern([*ts, *(m["id"] for m in group[:k])])
-        for mask in range(1, 32):
-            add_pattern([*ts, *(m["id"] for m in own if mask & (1 << m["currentTier"]))])
-    non_sup = sorted([m for m in own if m["currentTier"] > 0], key=weak)
-    for ts in target_sets:
-        for ss in sup_sets:
-            for k in range(len(non_sup) + 1):
-                add_pattern([*ts, *ss, *(m["id"] for m in non_sup[:k])])
+            for group in groups:
+                for k in range(1, len(group) + 1):
+                    yield [*ts, *(m["id"] for m in group[:k])]
+            for mask in range(1, 32):
+                yield [*ts, *(m["id"] for m in own if mask & (1 << m["currentTier"]))]
+        non_sup = groups[1]
+        for ts in target_sets:
+            for ss in sup_sets:
+                for k in range(len(non_sup) + 1):
+                    yield [*ts, *ss, *(m["id"] for m in non_sup[:k])]
 
     orders: list[list[str]] = []
     for o in [targets, list(reversed(targets)),
@@ -345,10 +345,34 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
     # admissions. Keep the ordinary search window and the same time budget.
     search_end = min(env.horizon, max(12, env.merge_month + 3))
     portfolio_end = start + budget_ms * 0.32 / 1000.0
+
+    def trials():
+        # For big rosters, don't spend the whole first pass permuting one
+        # natural-growth plan before trying any coordinated holds.
+        seeds = set()
+        if len(targets) > 3:
+            ranked = sorted(targets, key=lambda mid: int(env.byId[mid]["power"]), reverse=True)
+            for group in ([], targets, [*targets, *(m["id"] for m in own)],
+                          ranked[:len(ranked)//2], ranked[len(ranked)//2:]):
+                ids = list(dict.fromkeys([*env.baselineHolds, *group]))
+                key = _key(ids)
+                if key not in seeds:
+                    seeds.add(key)
+                    yield ids, orders[:1]
+        seen = set()
+        for group in patterns():
+            if now() > portfolio_end:
+                return
+            ids = list(dict.fromkeys([*env.baselineHolds, *group]))
+            key = _key(ids)
+            if key not in seen:
+                seen.add(key)
+                yield ids, orders[1:] if key in seeds else orders
+
     for boost in (False, True):
         if boost and not env.specials:
             continue
-        for ids in patterns.values():
+        for ids, trial_orders in trials():
             if now() > portfolio_end:
                 break
             horizon = best["month"] if best else search_end
@@ -364,7 +388,7 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
             variants = [schedule]
             if env.p["cohorts"].get("reserveRecoveryPercent") and env.targetIds.intersection(ids):
                 variants.append({m: {**s, "releaseJoined": True} for m, s in schedule.items()})
-            for order in orders:
+            for order in trial_orders:
                 if now() > portfolio_end:
                     break
                 for variant in variants:
@@ -559,10 +583,15 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
         improve(seed)
 
     if best is None:
+        missing = env.growth_limited_remaining
+        reason = "还没找到能接齐整批目标的安排。可调整人数或成长预期后再试。"
+        if missing is not None:
+            progress = f"这些方案中最多排入了 {goal - missing}/{goal} 人。" if missing < goal else ""
+            reason = f"部分方案的远期战力超出模型预测范围。{progress}尚未找到接齐全部成员的方案，建议分批规划。"
         return {
-            "status": "limited" if now() >= deadline else "incomplete",
+            "status": "limited" if missing is None and now() >= deadline else "incomplete",
             "complete": False,
-            "reason": "还没找到能接齐整批目标的安排。可调整人数或成长预期后再试。",
+            "reason": reason,
             "checked": checked,
             "runtimeMs": round((now() - start) * 1000),
         }

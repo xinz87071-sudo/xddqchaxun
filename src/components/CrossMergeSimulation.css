@@ -1,0 +1,57 @@
+.merge-simulation {
+  min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+  padding: 1rem .5rem .2rem 0; font-size: .86rem; font-variant-numeric: tabular-nums;
+}
+.merge-simulation > p, .ms-feedback, .ms-heading, .ms-member small, .ms-metrics small {
+  color: var(--fg-secondary); font-size: .78rem; line-height: 1.5;
+}
+.merge-simulation > p { margin: .7rem 0; }
+.ms-controls, .ms-pick, .ms-heading, .ms-grade-heading, .ms-feedback, .ms-grades {
+  display: flex; gap: .6rem; align-items: center; flex-wrap: wrap;
+}
+.ms-controls, .ms-grade-heading { justify-content: space-between; }
+.ms-switch { display: inline-flex; border-radius: 9px; background: var(--bg-s2); padding: 3px; gap: 2px; }
+.ms-switch button, .ms-link, .ms-member button {
+  border: 0; background: transparent; cursor: pointer; color: var(--fg-secondary); font: inherit; font-size: .8rem;
+  padding: .42rem .7rem; border-radius: 7px;
+}
+.ms-switch button[aria-pressed=true] { color: var(--primary); background: var(--bg-s1); box-shadow: 0 1px 4px rgb(12 24 40 / 10%); }
+.ms-link { color: var(--primary); padding-inline: .25rem; }
+.merge-simulation button:disabled { cursor: default; opacity: .55; }
+.ms-controls input { width: 4.4rem; font-size: inherit; padding: .4rem; border: 1px solid var(--border); border-radius: 7px; color: inherit; background: var(--bg-s1); }
+.ms-pick { position: relative; margin: .8rem 0 1rem; flex-wrap: nowrap; }
+.ms-pick .pc-filter-control { position: static; flex: 1; }
+.ms-pick .pc-filter-popover { position: static; margin-top: .4rem; width: 100%; box-shadow: none; }
+.ms-pick .pc-filter-options { max-height: min(250px, 30dvh); }
+.ms-pick:has(.pc-filter-popover) { flex-wrap: wrap; }
+.ms-pick .pc-filter-control:has(.pc-filter-popover) { flex-basis: 100%; }
+.merge-simulation .pc-member-dialog input[type=search] { width: 100%; min-height: 38px; font-size: 1rem; }
+.ms-heading strong, .ms-grade-heading strong { color: var(--fg); font-size: .9rem; font-weight: 600; }
+.ms-heading time, .ms-heading .ms-link { margin-left: auto; }
+.ms-feedback { padding: 1rem 0; }
+.ms-metrics { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: .8rem .35rem; margin: .85rem 0 1rem; }
+.ms-metrics dt { font-size: .76rem; color: var(--fg-secondary); }
+.ms-metrics dd { font-size: clamp(.88rem, 2.2vw, 1.04rem); font-weight: 600; margin: .25rem 0 0; overflow-wrap: anywhere; }
+.ms-metrics small { font-size: .7rem; }
+.ms-grade-heading .ms-switch button { font-size: .75rem; padding: .3rem .55rem; }
+.ms-grades { margin: .65rem 0 .4rem; gap: .45rem; font-size: .78rem; }
+.ms-grades .badge { font-weight: 500; padding: .22rem .52rem; border-radius: 7px; }
+.ms-roster { margin-top: .85rem; border-top: 1px solid var(--border); }
+.ms-roster .ms-heading { padding: .8rem 0 .25rem; }
+.ms-member { display: grid; grid-template-columns: 1.6rem auto minmax(0,1fr) auto auto; align-items: center; gap: .65rem; padding: .55rem 0; }
+.ms-member + .ms-member { border-top: 1px solid var(--border); }
+.ms-member > span:first-child { font-size: .78rem; color: var(--fg-secondary); text-align: center; }
+.ms-member small { display: block; margin-top: .18rem; font-size: .73rem; overflow-wrap: anywhere; }
+.ms-member strong { font-weight: 500; }
+.ms-member button { display: grid; padding: .5rem; }
+.ms-member button:hover { color: var(--fg); background: var(--bg-s2); }
+@media (max-width: 640px) {
+  .merge-simulation { padding-right: 0; scrollbar-gutter: auto; }
+  .ms-controls .ms-switch { flex: 1 1 auto; }
+  .ms-switch button { flex: 1; padding: .55rem .4rem; font-size: .77rem; }
+  .ms-controls label { font-size: .8rem; }
+  .ms-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ms-grades { gap: .28rem; }
+  .ms-grades .badge { font-size: .72rem; padding: .25rem .38rem; }
+  .ms-member { gap: .4rem; grid-template-columns: 1.4rem auto minmax(0,1fr) auto auto; font-size: .8rem; }
+}

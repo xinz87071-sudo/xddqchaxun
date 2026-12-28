@@ -119,6 +119,13 @@ it('shows a future roster retry and lets the user recover without starting a pla
   expect(container.textContent).not.toContain('预检超时')
   expect(h.start).not.toHaveBeenCalled()
 })
+it('distinguishes missing observation evidence from a task that needs a new preflight', async () => {
+  h.members.mockResolvedValue({readiness:{...ready(),status:'blocked',dataState:'blocked',
+    counts:{...ready().counts,unprovenPoints:3},issues:[{code:'roster_mismatch',message:'来源不符'}]},members:[],currentQuota:null})
+  await act(async () => root.render(<AlliancePlannerPage />))
+  expect(container.querySelector('#ap-start-reason')?.textContent).toContain('3 名成员的战力尚未核实')
+  expect(button('开始规划').disabled).toBe(true)
+})
 it('does not trap the user in empty manual quotas when a roster is pending', async () => {
   h.members.mockResolvedValueOnce({readiness:{...ready(),status:'blocked',dataState:'blocked',issues:[
     {code:'pool_incomplete',message:'已知妖盟目录或成员列表尚不完整'},
@@ -549,6 +556,56 @@ it('resets selection, protection and open dialog when switching planning targets
   expect(container.querySelector('.ap-recruits')).toBeNull()
   expect(container.querySelector('.ap-protect-trigger')?.textContent).toContain('已保护 0 / 1 人')
   expect(button('开始规划').disabled).toBe(true)
+})
+it('shows the real capacity shortage before starting and unlocks at exactly 30 recruits', async () => {
+  const data = response()
+  data.currentQuota = [2,3,4,6]
+  data.members = Array.from({length:99}, (_,i) => ({
+    ...data.members[i < 65 ? 0 : 1], id:'member_' + String(i).padStart(32,'0'),
+    name:'道友' + i, rate:i < 27 || i >= 65 ? 0 : 2,
+  }))
+  h.members.mockResolvedValue(data)
+  await act(async () => root.render(<AlliancePlannerPage />))
+  await input('#ap-capacity','68')
+  await chooseGuilds('test-b')
+  for (const card of container.querySelectorAll<HTMLButtonElement>('.pc-member-card')) await act(async () => card.click())
+  await click('完成')
+  expect(container.textContent).toContain('需腾位 31 人 · 当前未保护云游 27 人')
+  expect(container.textContent).toContain('还差 4 个位置')
+  expect(container.textContent).toContain('最多招募 30 人')
+  expect(container.textContent).toContain('72')
+  await click('开始规划')
+  expect(h.start).not.toHaveBeenCalled()
+  await click('重新预检')
+  expect(button('开始规划').disabled).toBe(true)
+  await input('#ap-capacity','72')
+  expect(button('开始规划').disabled).toBe(false)
+  await input('#ap-capacity','68')
+  for (let i=0; i<4; i++) await press('.ap-recruits button')
+  expect(button('开始规划').disabled).toBe(false)
+  expect(container.textContent).not.toContain('还差')
+  await press('.ap-protect-trigger'); await press('.pc-member-card'); await click('完成')
+  expect(container.textContent).toContain('还差 1 个位置')
+  expect(button('开始规划').disabled).toBe(true)
+})
+it.each([
+  ['planner_invalid_result','未通过校验'],
+  ['planner_unavailable','暂时不可用'],
+  ['planner_invalid_input','参数'],
+  ['planner_output_limit','分批'],
+  ['planner_snapshot_changed','重新预检'],
+])('explains %s without asking for an unrelated preflight', async (error, message) => {
+  h.start.mockResolvedValue({id:'fail',status:'failed',target,error})
+  await act(async () => root.render(<AlliancePlannerPage />))
+  await chooseGuilds('test-b'); await press('.pc-member-card'); await click('完成')
+  await click('开始规划')
+  const text = container.querySelector('.ap-result .ap-error')?.textContent
+  expect(text).toContain(message)
+  if (error !== 'planner_snapshot_changed') expect(text).not.toContain('重新预检')
+  await click('重新预检')
+  expect(container.querySelector('.ap-result .ap-error')).toBeNull()
+  expect(h.start).toHaveBeenCalledTimes(1)
+  expect(button('开始规划').disabled).toBe(false)
 })
 it('allows a full target to plan and accounts for protected cloud members separately', async () => {
   const data = response()

@@ -180,7 +180,22 @@ def point_key(row):
             row['region_id'], str(row['union_id']), row['server_id'])
 
 
-def observation_proofs(evidence_root, as_of_day, *, union_ids=None):
+def _collection_window(file, artifact, day):
+    # Only the collector's compact roster receipts describe a batch. A file
+    # timestamp, completion timestamp alone, or arbitrary full JSON does not.
+    if not file.name.startswith('full_member_proof_') or artifact.get('mode') not in (
+            'all-existing', 'only-pending-today', 'only-pending-levels'):
+        return None
+    try:
+        start, end = timestamp(artifact.get('startedAt')), timestamp(artifact.get('completedAt'))
+    except ValueError:
+        return None
+    if start.date().isoformat() == end.date().isoformat() == day and start <= end:
+        return start, end, artifact['mode']
+    return None
+
+
+def observation_proofs(evidence_root, as_of_day, *, union_ids=None, batches=None):
     """Only fixed, bounded local artifact names; legacy rows lacking time abstain."""
     root = Path(evidence_root).resolve()
     if not root.is_dir():
@@ -234,6 +249,8 @@ def observation_proofs(evidence_root, as_of_day, *, union_ids=None):
         artifact = json.loads(raw)
         if not isinstance(artifact, dict) or artifact.get('status') not in ('complete', 'partial'):
             continue
+        window = _collection_window(file, artifact, as_of_day) if batches is not None else None
+        groups = {}
         for row in artifact.get('members', []):
             if not isinstance(row, dict) or not row.get('recorded_at'):
                 continue
@@ -243,9 +260,59 @@ def observation_proofs(evidence_root, as_of_day, *, union_ids=None):
                 key = point_key(row)
                 if isinstance(key[2], str) and re.fullmatch(r'0|[1-9][0-9]*', key[2]):
                     proofs.add(key)
+                    if window and integer(key[3], 1) and integer(key[5], 1):
+                        groups.setdefault((key[3], key[4]), []).append(key)
             except (KeyError, ValueError, TypeError):
                 continue
+        if window:
+            # The dated receipt and its latest copy are often identical.
+            batches[versions[-1][1]] = (*window, groups)
     return proofs, versions
+
+
+def confirmed_batch_points(conn, day, batches):
+    """Link observation time to the later DB commit only for a whole, unique roster."""
+    retries = [(start, end) for start, end, mode, _ in batches.values() if mode.startswith('only-pending-')]
+    has_attrs = bool(retries) and 'member_latest_attributes' in tables(conn)
+    for start, end, mode, groups in batches.values():
+        if mode == 'only-pending-levels':
+            continue
+        for (region, union), observations in groups.items():
+            times = {point[1] for point in observations}
+            if len(times) != 1:
+                continue
+            observed = timestamp(next(iter(times)))
+            if not start <= observed <= end:
+                continue
+            runs = conn.execute('''SELECT recorded_at,member_count FROM member_union_collection_runs
+                WHERE region_id=? AND union_id=? AND recorded_at BETWEEN ? AND ? LIMIT 2''',
+                (region, union, start.strftime('%Y-%m-%d %H:%M:%S'), end.strftime('%Y-%m-%d %H:%M:%S'))).fetchall()
+            if len(runs) != 1 or runs[0]['member_count'] != len(observations):
+                continue
+            written = timestamp(runs[0]['recorded_at'])
+            if not observed <= written <= end:
+                continue
+            roster = active_members(conn, [region], union)
+            expected = {(m['player_id'], observed.isoformat(), m['last_power'], region, union, m['server_id'])
+                        for m in roster if timestamp(m['last_seen_at']) == written}
+            if len(roster) != len(observations) or len(expected) != len(roster) or expected != set(observations):
+                continue
+            for row in conn.execute('''SELECT player_id,recorded_at,fight_power,region_id,union_id,server_id
+                    FROM member_daily_history WHERE region_id=? AND union_id=? AND recorded_day=?''',
+                    (region, union, day)):
+                key = point_key(row)
+                if (key[0], observed.isoformat(), *key[2:]) not in expected:
+                    continue
+                daily = timestamp(row['recorded_at'])
+                if daily == written:
+                    yield key
+                elif (has_attrs and daily > written and any(end < a <= daily <= b for a,b in retries)
+                      and conn.execute('''SELECT 1 FROM member_latest_attributes WHERE player_id=? AND region_id=?
+                            AND union_id=? AND server_id=? AND updated_at=?''',
+                            (key[0], region, union, key[5], row['recorded_at'])).fetchone()):
+                    # Attribute-only retries re-stamp the daily row but are not
+                    # new roster/power observations. Require the matching write.
+                    yield key
 
 
 def derived_keys(conn, table, day_column, day, player_ids):
@@ -404,15 +471,17 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
     if not any(g['unionId'] == scope['target']['unionId'] for g in guilds):
         block('pool_incomplete')
     days, version_rows, seen, snapshot_rows = [], [], set(), []
+    batches = {}
     estimate = None
     try:
-        proofs, proof_versions = observation_proofs(evidence_root, scope['asOfDay'],
+        proofs, proof_versions = observation_proofs(evidence_root, scope['asOfDay'], batches=batches,
                                                    union_ids={g['unionId'] for g in guilds} |
                                                    {r[0] for r in scope.get('referenceGuilds', [])}) if guilds else (set(), [])
     except ValueError as error:
         if str(error) != 'planner_snapshot_changed':
             raise
         proofs, proof_versions = set(), ['snapshot_changed']
+        batches.clear()
         block('snapshot_changed')
     with closing(open_readonly(db_path)) as conn:
         deadline(conn, timeout_seconds)
@@ -420,6 +489,8 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
                     'member_monthly_ratings', 'member_rating_observations'}
         if not required <= tables(conn):
             raise sqlite3.OperationalError('planner_schema_unsupported')
+        proofs.update(confirmed_batch_points(conn, scope['asOfDay'], batches))
+        batches.clear()
         rosters = [active_members(conn, g['sourceRegionIds'], g['unionId']) for g in guilds]
         players = [m['player_id'] for members in rosters for m in members]
         backfilled = derived_keys(conn, 'member_daily_backfill_provenance', 'recorded_day', scope['asOfDay'], players)
@@ -520,6 +591,73 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
         **({'estimate': estimate} if estimate else {})}}
 
 
+def simulation_roster(db_path, scope, evidence_root, *, include_analysis=True):
+    """Read-only comparison, not admission planning. Never invent quotas or missing grades."""
+    day, month = scope['asOfDay'], scope['ratingMonth']
+    batches, proofs = {}, set()
+    if include_analysis and scope.get('referenceGuilds'):
+        proofs, _ = observation_proofs(evidence_root, day, batches=batches,
+                                       union_ids={r[0] for r in scope['referenceGuilds']})
+    members = {}
+    ambiguous = set()
+    with closing(open_readonly(db_path)) as conn:
+        deadline(conn, 25)
+        for guild in scope['guilds']:
+            if guild['disposition'] != 'active':
+                continue
+            union = guild['unionId']
+            for row in active_members(conn, guild['sourceRegionIds'], union):
+                player = row['player_id']
+                try:
+                    seen = timestamp(row['last_seen_at']).date().isoformat()
+                except ValueError:
+                    continue
+                if (seen != day or not valid_id(player) or not integer(row['server_id'], 1)
+                        or not re.fullmatch(r'[1-9][0-9]{0,79}', row['last_power'] or '')):
+                    continue
+                if player in members:
+                    ambiguous.add(player)
+                    continue
+                members[player] = dict(playerId=player, name=str(row['player_name'] or '')[:100],
+                    regionId=row['region_id'], unionId=union, serverId=row['server_id'], power=row['last_power'])
+        for player in ambiguous:
+            del members[player]
+        if not include_analysis:
+            return {'day': day, 'members': list(members.values())}
+        # Query attributes in batches, never one request per player. A player who
+        # changed guild/server must not inherit fields from the previous roster.
+        ids = sorted(members)
+        tomorrow = (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
+        for member in members.values():
+            member.update(damageBuff=None, damageReduction=None, strongHeal=None, weakHeal=None)
+        for i in range(0, len(ids), 500):
+            batch = ids[i:i+500]
+            marks = ','.join('?' for _ in batch)
+            for row in conn.execute(f'''SELECT player_id,region_id,union_id,server_id,damage_buff,
+                        damage_reduction,strong_heal,weak_heal FROM member_latest_attributes
+                    WHERE player_id IN ({marks}) AND updated_at>=? AND updated_at<? AND COALESCE(last_error,'')='' ''',
+                    [*batch, day, tomorrow]):
+                member = members[row['player_id']]
+                if (row['region_id'], row['union_id'], row['server_id']) == (
+                        member['regionId'], member['unionId'], member['serverId']):
+                    member.update(damageBuff=row['damage_buff'], damageReduction=row['damage_reduction'],
+                                  strongHeal=row['strong_heal'], weakHeal=row['weak_heal'])
+        wanted = {(m['regionId'], m['unionId'], p) for p, m in members.items()}
+        ratings = query_monthly_rated_members(conn, month, required_keys=wanted)
+        for guild in scope['guilds']:
+            for row in conn.execute("""SELECT region_id,union_id,player_id FROM member_monthly_ratings
+                    WHERE rating_month=? AND union_id=? AND (source IS NULL OR source NOT IN ('full-member','game'))""",
+                    (month,guild['unionId'])):
+                ratings.pop(tuple(row), None)
+        for region, union, player in wanted:
+            members[player]['rate'] = ratings.get((region,union,player))
+        estimate = None
+        if scope.get('referenceGuilds'):
+            proofs.update(confirmed_batch_points(conn, day, batches))
+            estimate = shared_reference(conn, scope, proofs)
+        return {'day':day,'members':list(members.values()),'estimate':estimate}
+
+
 def summary_inventory(db_path: Path) -> dict:
     with closing(open_readonly(db_path)) as conn:
         deadline(conn, 28)
@@ -557,12 +695,12 @@ def main(argv: list[str] | None = None) -> int:
                          ensure_ascii=True, allow_nan=False, separators=(',', ':')), flush=True)
     try:
         parser = SafeParser(add_help=False)
-        parser.add_argument('operation', choices=('summary', 'scope-audit', 'scope-snapshot'))
+        parser.add_argument('operation', choices=('summary', 'scope-audit', 'scope-snapshot', 'scope-simulation', 'scope-candidates'))
         parser.add_argument('--db', required=True)
         parser.add_argument('--evidence-root')
         args = parser.parse_args(argv)
         request = None
-        if args.operation in ('scope-audit', 'scope-snapshot'):
+        if args.operation != 'summary':
             if not args.evidence_root:
                 raise ValueError('planner_invalid_input')
             raw = sys.stdin.buffer.read(65537)
@@ -580,9 +718,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if sys.version_info < (3, 12):
             raise RuntimeError('planner_python_unavailable')
-        result = (summary_inventory(Path(args.db)) if args.operation == 'summary' else
-                  audit_scope(Path(args.db), request['scope'], Path(args.evidence_root),
-                              include_snapshot=args.operation == 'scope-snapshot'))
+        if args.operation == 'summary':
+            result = summary_inventory(Path(args.db))
+        elif args.operation in ('scope-simulation', 'scope-candidates'):
+            result = simulation_roster(Path(args.db), request['scope'], Path(args.evidence_root),
+                                       include_analysis=args.operation == 'scope-simulation')
+        else:
+            result = audit_scope(Path(args.db), request['scope'], Path(args.evidence_root),
+                                 include_snapshot=args.operation == 'scope-snapshot')
         emit('result', result)
         return 0
     except sqlite3.OperationalError as exc:

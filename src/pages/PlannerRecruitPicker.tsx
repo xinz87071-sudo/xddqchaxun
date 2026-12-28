@@ -1,18 +1,10 @@
 import { useMemo, useState } from 'react'
 import { ChevronRight, X } from 'lucide-react'
 import type { PlannerRosterMember } from '../../shared/alliancePlanner'
-import { FilterPopover, GuildMemberDialog } from '../components/GuildMemberPicker'
-import { comparePower, formatPower, rateLabel, rateTone } from '../utils/format'
+import { FilterPopover, NamedMemberDialog, RatedMemberName } from '../components/GuildMemberPicker'
+import { comparePower, formatPower } from '../utils/format'
 
-const batchSize = 100
 export const maxRecruits = 200
-
-function PlannerMemberName({ member }: { member: PlannerRosterMember }) {
-  return <span className="ap-member-name">
-    <strong>{member.name || '未命名成员'}</strong>
-    <span className={`badge badge-${rateTone(member.rate)}`}>{rateLabel(member.rate)}</span>
-  </span>
-}
 
 function groupCandidates(members: PlannerRosterMember[]) {
   const guilds = new Map<string, { key: string; name: string; region: string; count: number; power: bigint }>()
@@ -36,39 +28,6 @@ type SelectionProps = {
   disabled: boolean
 }
 
-function PlannerMemberDialog({ members, selectedIds, onChange, action, title, detail, onClose }: Omit<SelectionProps, 'disabled'> & {
-  action: '保护' | '点名'
-  title: string
-  detail: string
-  onClose: () => void
-}) {
-  const [filter, setFilter] = useState('')
-  const [limit, setLimit] = useState(batchSize)
-  const selected = new Set(selectedIds)
-  const maximum = action === '保护' ? members.length : maxRecruits
-  const needle = filter.trim().toLocaleLowerCase()
-  const visible = members.filter(m => !needle || `${m.name} ${m.serverLabel} ${m.unionName}`.toLocaleLowerCase().includes(needle))
-  return <GuildMemberDialog title={title} detail={detail} filter={filter} onClose={onClose}
-    onFilterChange={value => { setFilter(value); setLimit(batchSize) }}
-    footer={<div className="ap-recruit-summary">
-      <span role="status">已{action} {selectedIds.length} / {maximum} 人 · 匹配 {visible.length} 人</span>
-      <button type="button" className="btn btn-sm" onClick={onClose}>完成</button>
-    </div>}>
-    {visible.slice(0, limit).map(m => {
-      const chosen = selected.has(m.id)
-      return <button key={m.id} type="button" className="pc-member-card" aria-pressed={chosen}
-        disabled={!chosen && selectedIds.length >= maximum}
-        onClick={() => onChange(chosen ? selectedIds.filter(id => id !== m.id) : [...selectedIds, m.id])}>
-        <span><PlannerMemberName member={m} /><small>{m.peer && '对面 · '}{m.serverLabel} · {m.unionName}</small></span>
-        <span>{formatPower(m.power)}<small>{chosen ? `已${action} ✓` : `${action} ＋`}</small></span>
-      </button>
-    })}
-    {!visible.length && <div className="pc-empty-mini">没有匹配成员</div>}
-    {visible.length > limit && <button type="button" className="btn btn-ghost ap-recruit-more"
-      onClick={() => setLimit(n => n + batchSize)}>显示更多成员</button>}
-  </GuildMemberDialog>
-}
-
 function SelectedMembers({ members, protectedList = false, onRemove }: {
   members: PlannerRosterMember[]
   protectedList?: boolean
@@ -79,7 +38,7 @@ function SelectedMembers({ members, protectedList = false, onRemove }: {
     {members.map(m => {
       const source = protectedList ? m.serverLabel : (m.peer ? '对面 · ' : '') + m.unionName
       return <button key={m.id} type="button" aria-label={`${protectedList ? '取消保护' : '移除'} ${m.name} · ${source}`} onClick={() => onRemove(m.id)}>
-        <span><PlannerMemberName member={m} /><small>{source} · {formatPower(m.power)}</small></span><X size={14} />
+        <span><RatedMemberName member={m} /><small>{source} · {formatPower(m.power)}</small></span><X size={14} />
       </button>
     })}
   </div>
@@ -97,7 +56,7 @@ export function PlannerProtectionPicker({ members, selectedIds, onChange, disabl
       <ChevronRight size={16} aria-hidden="true" />
     </button>
     <SelectedMembers members={protectedMembers} protectedList onRemove={id => onChange(selectedIds.filter(key => key !== id))} />
-    {open && !disabled && members.length > 0 && <PlannerMemberDialog action="保护" title="本盟成员保护"
+    {open && !disabled && members.length > 0 && <NamedMemberDialog action="保护" title="本盟成员保护"
       detail={`${members[0].unionName} · 受保护的成员不退盟、不安排卡增长。`}
       members={members} selectedIds={selectedIds} onChange={onChange} onClose={() => setOpen(false)} />}
   </div>
@@ -128,12 +87,12 @@ export function PlannerRecruitPicker({ members, selectedIds, onChange, disabled 
   if (!options.length) return <p className="ap-note">{members.length ? '当前跨服没有其他可选妖盟。' : '成员数据预检通过后可选人。'}</p>
   return <div className="ap-recruit">
     <FilterPopover label="按妖盟筛选" emptyLabel="未选择" disabled={disabled} options={options} selectedKeys={guildKeys} onApply={applyGuilds} />
-    <div className="ap-recruit-summary">
+    <div className="pc-recruit-summary">
       <span>已点名 {recruits.length} 人</span>
       {guilds.length > 0 && <button type="button" className="btn btn-ghost btn-sm" onClick={showMembers}>继续选人</button>}
     </div>
     <SelectedMembers members={recruits} onRemove={remove} />
-    {open && !disabled && <PlannerMemberDialog action="点名" title={`已选 ${guilds.length} 个妖盟`}
+    {open && !disabled && <NamedMemberDialog action="点名" maximum={maxRecruits} title={`已选 ${guilds.length} 个妖盟`}
       detail={guilds.map(g => `${g.name} · ${g.region}`).join('、')}
       members={inScope} selectedIds={selectedIds} onChange={onChange} onClose={() => setOpen(false)} />}
   </div>

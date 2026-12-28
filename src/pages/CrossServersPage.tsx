@@ -1,9 +1,12 @@
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useSearchParams } from '../router'
+import { useAuth } from '../auth/AuthContext'
+import { hasPremiumAccess } from '../auth/access'
 import { MountainRangeFilter } from '../components/MountainRangeFilter'
 import { CrossMergeStageShortcuts } from '../components/CrossMergeStageShortcuts'
 import { CrossRegionCard } from '../components/CrossRegionCard'
-import { CrossMergePreview, mergePreviews, type MergePreview } from '../components/CrossMergePreview'
+import { CrossMergePreview } from '../components/CrossMergePreview'
+import { mergePreviews, type MergePreview } from '../components/mergeSimulationModel'
 import type { MountainRangeValue } from '../components/mountainRange'
 import { fetchOwnedCrossRegions, type OwnedCrossRegionsResponse } from '../localData/client'
 import type { OwnedCrossRegion } from '../localData/ownedCrossRegions'
@@ -76,6 +79,7 @@ function readMergeStage(value: unknown): CrossMergeStage | null {
 }
 
 export function CrossServersPage() {
+  const { user } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const search = searchParams.toString()
   const appliedSearchRef = useRef(search)
@@ -387,7 +391,9 @@ export function CrossServersPage() {
         )}
       </div>
 
-      {preview && <CrossMergePreview pair={preview} close={() => setPreviewId(null)} />}
+      {preview && <CrossMergePreview key={[user?.id, user?.role, previewId, ...preview.sides.map(side => side.id)].join(':')}
+        pair={preview} initialRegionId={previewId ?? undefined} close={() => setPreviewId(null)}
+        canSimulate={Boolean(user && (hasPremiumAccess(user.role) || user.personalPointsAvailable))} />}
     </section>
   )
 }

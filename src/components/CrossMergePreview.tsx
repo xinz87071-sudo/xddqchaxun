@@ -1,44 +1,18 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link2, X } from 'lucide-react'
 import { Link } from '../router'
-import type { OwnedCrossRegion } from '../localData/ownedCrossRegions'
 import { ownedAlliancePath } from '../pages/crossServersViewModel'
-import { comparePower, formatPower } from '../utils/format'
+import { formatPower } from '../utils/format'
+import { CrossMergeSimulation } from './CrossMergeSimulation'
+import { mergeBoard, type MergePreview } from './mergeSimulationModel'
 import './CrossMergePreview.css'
 
-export type MergePreview = { label: string; sides: [OwnedCrossRegion, OwnedCrossRegion] }
-
-// Use the complete, already permission-filtered response, never the search results.
-export function mergePreviews(rows: OwnedCrossRegion[]) {
-  const pairs = new Map<number, MergePreview>()
-  const byId = new Map(rows.map(r => [r.id,r]))
-  const counts = new Map<number,number>()
-  for (const row of rows) {
-    if (!row.nextRegionId || pairs.has(row.id) || !row.size) continue
-    const other = byId.get(row.nextRegionId)
-    if (!other || other===row || other.nextRegionId !== row.id || other.size !== row.size) continue
-    const number = (counts.get(row.size) ?? 0) + 1
-    counts.set(row.size,number)
-    const pair: MergePreview = { label: row.size * 2 + '合预览 · ' + String(number).padStart(2,'0'), sides:[row,other] }
-    pairs.set(row.id,pair)
-    pairs.set(other.id,pair)
-  }
-  return pairs
-}
-
-export function mergeBoard(pair: MergePreview) {
-  const sorted = pair.sides.flatMap((r,i) => r.alliances.map(g => ({guild:g,side:i})))
-    .sort((a,b) => comparePower(b.guild.totalPower,a.guild.totalPower) || a.guild.unionId.localeCompare(b.guild.unionId))
-  const seen = new Set<string>()
-  return sorted.filter(({guild}) => {
-    if (seen.has(guild.unionId)) return false
-    seen.add(guild.unionId)
-    return true
-  })
-}
-
-export function CrossMergePreview({ pair, close }: {pair:MergePreview; close:()=>void}) {
+export function CrossMergePreview({ pair, close, initialRegionId, canSimulate = false }: {
+  pair: MergePreview; close: () => void; initialRegionId?: number; canSimulate?: boolean
+}) {
   const ref = useRef<HTMLDialogElement>(null)
+  const [tab, setTab] = useState<'initial' | 'board' | 'simulation'>('initial')
+  const simulating = canSimulate && tab === 'simulation'
   useEffect(() => {
     const dialog = ref.current!
     if (dialog.showModal) dialog.showModal()
@@ -47,9 +21,9 @@ export function CrossMergePreview({ pair, close }: {pair:MergePreview; close:()=
   },[])
   const board = mergeBoard(pair)
   return <dialog className="merge-board" ref={ref} aria-labelledby="merge-board-title"
-    onCancel={close} onClick={e => { if (e.target===e.currentTarget) close() }}>
+    onCancel={e => { if (e.target===e.currentTarget) close() }} onClick={e => { if (e.target===e.currentTarget) close() }}>
     <section>
-      <header><h2 id="merge-board-title">{pair.label} · 妖盟战力榜</h2>
+      <header><h2 id="merge-board-title">{pair.label}{!canSimulate && ' · 妖盟战力榜'}</h2>
         <button type="button" aria-label="关闭合区预览" onClick={close}><X size={20}/></button>
       </header>
       <div className="merge-sides">
@@ -57,7 +31,14 @@ export function CrossMergePreview({ pair, close }: {pair:MergePreview; close:()=
           {i===1 && <Link2 size={15} aria-hidden="true"/>}<i data-side={i}>{i ? 'B':'A'}</i>{r.label}
         </span>)}
       </div>
-      <ol>{board.map(({guild,side}, i) => <li key={guild.unionId}>
+      {canSimulate && <div className="merge-tabs" role="group" aria-label="合区预览内容">
+        <button type="button" aria-pressed={!simulating} onClick={() => { if (simulating) setTab('board') }}>妖盟战力榜</button>
+        <button type="button" aria-pressed={simulating} onClick={() => setTab('simulation')}>模拟妖盟</button>
+      </div>}
+      {canSimulate && tab !== 'initial' && <div className="merge-simulation" hidden={!simulating}>
+        <CrossMergeSimulation pair={pair} initialSide={initialRegionId === pair.sides[1].id ? 1 : 0} />
+      </div>}
+      <ol className="merge-ranking" hidden={simulating}>{board.map(({guild,side}, i) => <li key={guild.unionId}>
         <Link to={ownedAlliancePath(guild)} onClick={close}>
           <span className={i<3?'merge-top':''}>{i+1}</span>
           <i data-side={side}>{side ? 'B':'A'}</i>

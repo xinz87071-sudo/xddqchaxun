@@ -42,6 +42,12 @@ with planner_fixture() as template:
     const bundle = JSON.parse(await readFile(path.join(dir,'bundle.json'),'utf8'))
     const data = createPlannerDataRunner({python:'python',scriptPath:path.join(scripts,'planner_local_data.py'),
       dbPath:path.join(dir,'history.sqlite3'),evidenceRoot:path.join(dir,'evidence'),cwd:process.cwd()})
+    const candidates = await data.simulation(scope, undefined, false)
+    expect(candidates.members).toHaveLength(3)
+    expect(JSON.stringify(candidates)).not.toMatch(/damageBuff|rate|estimate/)
+    const team = await data.simulation(scope)
+    expect(team.estimate).toMatchObject({observed:2, power:'9007199254740993123'})
+    expect(team.members).toContainEqual(expect.objectContaining({regionId:102, unionId:'test-b', rate:4, damageBuff:null}))
     const service = createPlannerReadinessService({
       ...data, currentDay:()=>planningDay,readSourceVersion:async ()=>'fixture',
       models:async ()=>({bundle,sha256:'d'.repeat(64)}),

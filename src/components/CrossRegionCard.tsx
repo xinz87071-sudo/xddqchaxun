@@ -1,6 +1,6 @@
 import { memo, type CSSProperties } from 'react'
 import { Link2 } from 'lucide-react'
-import type { MergePreview } from './CrossMergePreview'
+import type { MergePreview } from './mergeSimulationModel'
 import { Link } from '../router'
 import type { OwnedCrossRegion } from '../localData/ownedCrossRegions'
 import { ownedAlliancePath } from '../pages/crossServersViewModel'

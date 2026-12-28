@@ -46,15 +46,7 @@
 .ap-protect-trigger strong { margin-left: auto; }
 .ap-protect-trigger svg { flex-shrink: 0; color: var(--fg-tertiary); }
 .ap-recruit .pc-filter-popover { width: 100%; }
-.ap-recruit .pc-filter-option:has(input:checked),
-.ap-recruit .pc-member-card[aria-pressed=true] { background: color-mix(in srgb, var(--primary) 8%, var(--bg-s1)); border-color: var(--primary); }
-.ap-recruit .pc-member-card[aria-pressed=true] > span:last-child small { color: var(--primary); }
 .ap-recruit .pc-member-dialog input[type=search] { width: min(230px, 100%); min-height: 36px; background: var(--bg-s1); font-size: 13px; border-radius: 7px; }
-.ap-recruit-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; font-size: 12px; color: var(--fg-secondary); }
-.ap-recruit-more { grid-column: 1 / -1; }
-.ap-member-name { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-.ap-member-name strong { min-width: 0; overflow-wrap: anywhere; }
-.ap-member-name .badge { flex-shrink: 0; font-size: 11px; font-weight: 500; line-height: 1.4; padding: 1px 6px; }
 .ap-recruits { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); max-height: 220px; overflow-y: auto; gap: 6px; margin-top: 8px; }
 .ap-recruits button { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-s2); color: var(--fg); font: inherit; font-size: 13px; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .ap-recruits small { display: block; font-size: 11px; color: var(--fg-tertiary); margin-top: 3px; }

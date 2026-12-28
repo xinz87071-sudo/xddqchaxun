@@ -8,6 +8,8 @@ import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { expect, it } from 'vitest'
 import type { PlannerReadiness } from '../shared/alliancePlanner.ts'
+import type { SimulationRoster } from '../shared/mergeSimulation.ts'
+import { SiteAuthService } from './siteAuth.ts'
 import { plannerShanghaiDay } from './alliancePlannerReadiness.ts'
 
 it('mounts protected readiness without upstream traffic and reaps disconnected and shutdown workers', async () => {
@@ -26,18 +28,25 @@ it('mounts protected readiness without upstream traffic and reaps disconnected a
       await copyFile(path.resolve('runtime/scripts', name), path.join(scripts, name))
     }
     const union = '3100010101'
+    const peer = '3100170102'
     const day = plannerShanghaiDay()
     const stamp = day + ' 10:00:00'
     const artifact = 'runtime/outputs/full_union_pool/full_union_data_latest.json'
     await put('regions.json', [{ id: 101, name: '合成测试山1-16', bid: 310001, eid: 310016,
-      min_sid: 1, max_sid: 1, size: 16, band_label: '16合区', sort_order: 1 }])
-    await put('mountains.json', { mountains: [{ sid: 1, name: '合成测试山', bid: 310001, eid: 310020, serverCount: 20 }] })
+      min_sid: 1, max_sid: 1, size: 16, band_label: '16合区', sort_order: 1 },
+      { id: 102, name: '合成测试山17-32', bid: 310017, eid: 310032,
+        min_sid: 1, max_sid: 1, size: 16, band_label: '16合区', sort_order: 2 }])
+    await put('mountains.json', { mountains: [{ sid: 1, name: '合成测试山', bid: 310001, eid: 310032, serverCount: 32 }] })
     await put('runtime/outputs/reference_union_index/reference_union_index_latest.json', { regions: [{
       id: 101, size: 16, min_sid: 1, max_sid: 1, label: '合成测试山1-16', alliances: [{ union_id: union }],
+    }, {
+      id: 102, size: 16, min_sid: 1, max_sid: 1, label: '合成测试山17-32', alliances: [{ union_id: peer }],
     }] })
     await put(artifact, { status: 'complete', results: [{ status: 'success', union_id: union, source_region_id: 101,
       server_id: 310001, alliance_name: '合成测试盟', member_count: 1, total_power_raw: '100', queried_at: stamp,
-      grade_list: [4, 3, 2, 1].map(rate => ({ rate, limit: 1 })) }] })
+      grade_list: [4, 3, 2, 1].map(rate => ({ rate, limit: 1 })) },
+      { status: 'success', union_id: peer, source_region_id: 102, server_id: 310017,
+        alliance_name: '合成对面盟', member_count: 1, total_power_raw: '300', queried_at: stamp }] })
     execFileSync('python', ['-B', path.resolve('runtime/scripts/history_db.py'), '--db-path', path.join(dir, 'history.sqlite3'),
       'import-full-union-pool', '--artifact', path.join(dir, artifact)], { windowsHide: true })
     // A complete, synthetic same-day baseline exercises data-ready/model-blocked
@@ -50,6 +59,9 @@ with closing(sqlite3.connect(db)) as c,c:
  c.execute("INSERT INTO member_daily_history(player_id,recorded_day,recorded_at,region_id,union_id,server_id,fight_power) VALUES('synthetic-http-1',?,?,101,?,310001,'100')",(day,stamp,union))
  c.execute("INSERT INTO member_monthly_ratings(rating_month,region_id,union_id,player_id,rate,first_success_at,source) VALUES(?,101,?,'synthetic-http-1',0,?,'full-member')",(day[:7],union,stamp))
  c.execute("INSERT INTO member_union_collection_runs VALUES(101,?,?,1)",(union,stamp))
+ c.execute("INSERT INTO member_union_status(region_id,union_id,player_id,player_name,server_id,last_power,first_seen_at,last_seen_at) VALUES(102,'${peer}','31001712345','FixturePlayer',310017,'300',?,?)",(stamp,stamp))
+ c.execute("INSERT INTO member_monthly_ratings(rating_month,region_id,union_id,player_id,rate,first_success_at,source) VALUES(?,102,'${peer}','31001712345',4,?,'full-member')",(day[:7],stamp))
+ c.execute("INSERT INTO member_latest_attributes(player_id,server_id,region_id,union_id,damage_buff,updated_at) VALUES('31001712345',310017,102,'${peer}','123',?)",(stamp,))
 `, path.join(dir, 'history.sqlite3'), union, day, stamp], { windowsHide: true })
     await put(`runtime/outputs/full_member_pool/full_member_data_${day.replaceAll('-', '')}_synthetic.json`, {
       status: 'complete', members: [{ player_id: 'synthetic-http-1', region_id: 101, union_id: union,
@@ -103,6 +115,52 @@ with closing(sqlite3.connect(db)) as c,c:
     expect(report.dataState).toBe('ready')
     expect(report.status).toBe('blocked')
     expect(report.counts).toMatchObject({ activeMembers: 1, ratedMembers: 1, ownMembers: 1 })
+    // Unlike task planning, this read-only simulation needs neither a growth model nor an entry quota.
+    const simulate = base + '/local-data/cross/merge-simulation?regionId=101&peerId=102'
+    expect((await fetch(simulate)).status).toBe(401)
+    const simulation = await fetch(simulate, { headers })
+    expect(simulation.status).toBe(200)
+    expect(simulation.headers.get('cache-control')).toContain('no-store')
+    const team = await simulation.json() as SimulationRoster
+    expect(team.members).toHaveLength(2)
+    expect(JSON.stringify(team)).not.toMatch(/synthetic-http-|31001712345/)
+    expect(team.analysis?.values[team.members.find(m=>m.unionId===peer)!.id]).toMatchObject({rate:4,damageBuff:123})
+    expect(team.analysis?.forecast).toBe(true)
+    const result = await fetch(simulate,{method:'POST',headers:{ ...headers,Origin:base,'Content-Type':'application/json' },
+      body:JSON.stringify({ version:team.version,ids:team.members.map(m=>m.id) })})
+    expect(result.status).toBe(200)
+    expect(result.headers.get('x-wendingtai-points')).toBeNull()
+    expect(await result.json()).toMatchObject({averages:expect.arrayContaining([{key:'damageBuff',count:1,mean:12.3}])})
+    const fixtureAuth = new SiteAuthService({authDbPath:path.join(dir,'auth.sqlite3'), historyDbPath:path.join(dir,'history.sqlite3')})
+    try {
+      const username = 'fixture_points'
+      const pass = 'Test' + randomBytes(10).toString('hex') + '9'
+      fixtureAuth.register({username, password:pass, gameRoleId:'31001712345', gameRoleName:'FixturePlayer',
+        alliance:{allianceId:102,allianceName:'合成对面盟',regionId:102,regionName:'合成测试山17-32',unionId:peer}})
+      const signedIn = await fetch(base+'/api/user/login',{method:'POST',headers:{Origin:base,'Content-Type':'application/json'},
+        body:JSON.stringify({username,password:pass})})
+      expect(signedIn.status).toBe(200)
+      const account = {Cookie:signedIn.headers.get('set-cookie')!.split(';')[0],Origin:base}
+      expect((await fetch(simulate,{headers:account})).status).toBe(403)
+      const guest = fixtureAuth.issueMiniToken('simulation-fixture')
+      fixtureAuth.loginMiniAccount(guest.token,username,pass)
+      const free = await fetch(simulate,{headers:account})
+      expect(free.status).toBe(200)
+      expect(free.headers.has('x-wendingtai-points')).toBe(false)
+      expect(await free.json()).toEqual({members:team.members,version:team.version,day:team.day})
+      const simulationPost = (ids:string[]) => fetch(simulate,{method:'POST',
+        headers:{...account,'Content-Type':'application/json','x-wendingtai-visit':randomBytes(12).toString('hex')},
+        body:JSON.stringify({version:team.version,ids})})
+      const ids = team.members.map(m=>m.id)
+      expect((await simulationPost(['member_'+'x'.repeat(32)])).status).toBe(409)
+      const charged = await simulationPost(ids)
+      expect(charged.status).toBe(200)
+      expect(charged.headers.get('x-wendingtai-points')).toBe('charged')
+      expect(charged.headers.get('x-wendingtai-points-remaining')).toBe('4')
+      const repeat = await simulationPost([...ids].reverse())
+      expect(repeat.headers.has('x-wendingtai-points')).toBe(false)
+      expect(await repeat.json()).toEqual(await charged.json())
+    } finally { fixtureAuth.close() }
     expect(report.issues.map((i: { code: string }) => i.code)).toContain('growth_unavailable')
     expect(JSON.stringify(report)).not.toMatch(/player_id|dbPath|source_path|合成测试盟|synthetic-http-1/)
     const jobStart = await fetch(`${base}/local-data/alliance-planner/jobs?regionId=101&unionId=${union}`, { method: 'POST',

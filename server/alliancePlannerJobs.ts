@@ -4,6 +4,13 @@ import { PlannerProcessError } from './plannerJsonProcess.ts'
 import type { PlannerSource } from './alliancePlannerSaved.ts'
 
 const invalid = () => { throw new PlannerProcessError('planner_invalid_input') }
+const safeFailures = new Set(['planner_snapshot_changed','planner_invalid_input','planner_invalid_result',
+  'planner_input_limit','planner_output_limit','planner_timeout'])
+
+export function plannerFailureCode(code: unknown): string {
+  return typeof code === 'string' && safeFailures.has(code) ? code : 'planner_unavailable'
+}
+
 export function parsePlannerRequest(raw: unknown): PlannerRequest {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return invalid()
   const p = raw as Record<string, unknown>
@@ -77,9 +84,7 @@ export function createPlannerJobs(deps: {
         } catch (error) {
           if (job.status !== 'cancelled') {
             job.status='failed'
-            job.error=timedOut ? 'planner_timeout' : error instanceof PlannerProcessError
-              && ['planner_snapshot_changed','planner_invalid_input','planner_output_limit'].includes(error.code)
-              ? error.code : 'planner_unavailable'
+            job.error=timedOut ? 'planner_timeout' : plannerFailureCode(error instanceof PlannerProcessError ? error.code : undefined)
           }
         } finally {
           clearTimeout(timer); job.completedAt ??= new Date().toISOString()

@@ -4,7 +4,8 @@ import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import type { OwnedCrossRegion } from '../localData/ownedCrossRegions'
 import { BrowserRouter } from '../router'
-import { CrossMergePreview, mergePreviews } from './CrossMergePreview'
+import { CrossMergePreview } from './CrossMergePreview'
+import { mergePreviews } from './mergeSimulationModel'
 import { CrossRegionCard } from './CrossRegionCard'
 
 function side(id: number, nextRegionId: number, name: string, totalPower: string): OwnedCrossRegion {

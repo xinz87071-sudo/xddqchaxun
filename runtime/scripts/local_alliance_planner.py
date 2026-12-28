@@ -107,6 +107,23 @@ def _planner_input(snapshot, request, bundle):
     return p
 
 
+def _merge_projection(env, result, powers):
+    merge = env.p['merge']
+    month = merge['offset']
+    at = next((s for s in result['timeline'] if s['month'] == month), None)
+    if at:
+        projected = at['powers']
+    else:
+        # All named local members arrived before the assumed merge.
+        last_month = result['timeline'][-1]['month']
+        projected = {mid:env.project_power(power, last_month, month) for mid,power in powers.items()}
+    _, prefixes = env.rank_groups(month, projected)[0]
+    report = {**merge, 'prefixes':prefixes}
+    if env.p.get('estimate'):
+        report['estimate'] = env.projected_estimate(month)
+    return report
+
+
 def run_plan(snapshot, request, bundle):
     p = _planner_input(snapshot, request, bundle)
     day, policy, members = p['overview']['date'], p['_localPolicy'], snapshot['members']
@@ -116,27 +133,23 @@ def run_plan(snapshot, request, bundle):
         result['verification']=verify_sequential(prepare(copy.deepcopy(p)),result)
         for alternative in result.get('alternativePlans',[]):
             alternative['verification']=verify_sequential(prepare(copy.deepcopy(p)),alternative)
-    status='succeeded' if result.get('complete') else ('limited' if result.get('status')=='limited' else 'incomplete')
     env=prepare(copy.deepcopy(p))
     labels={m['id']:m['name'] for m in env.actors}
     powers={m['id']:m['power'] for m in env.actors}
     if result.get('timeline'):
         last = result['timeline'][-1]
         powers.update(after(last['powers'], last.get('reserveReleases', {})))
-    final=[{'id':mid,'name':labels.get(mid,''),'power':powers[mid]} for mid in result.get('finalTeam',[])]
     projection = {}
     if p.get('merge') and result.get('complete'):
-        month = p['merge']['offset']
-        at = next((s for s in result['timeline'] if s['month'] == month), None)
-        if at:
-            projected = at['powers']
-        else:
-            # All named local members arrived before the assumed merge.
-            projected = {mid:env.project_power(power, last['month'], month) for mid,power in powers.items()}
-        _, prefixes = env.rank_groups(month, projected)[0]
-        projection = {'merge':{**p['merge'], 'prefixes':prefixes}}
-        if p.get('estimate'):
-            projection['merge']['estimate'] = env.projected_estimate(month)
+        try:
+            projection['merge'] = _merge_projection(env, result, powers)
+        except ValueError as error:
+            if str(error) != 'planner_growth_outside_validated_support':
+                raise
+            result = {'complete': False, 'checked': result.get('checked', 0), 'runtimeMs': result.get('runtimeMs', 0),
+                      'reason': '合区日的战力超出模型的预测范围，无法核实合区评级。请尝试更早的合区日期。'}
+    status='succeeded' if result.get('complete') else ('limited' if result.get('status')=='limited' else 'incomplete')
+    final=[{'id':mid,'name':labels.get(mid,''),'power':powers[mid]} for mid in result.get('finalTeam',[])]
     return {'status':status,'complete':bool(result.get('complete')),'month':result.get('month'),
             **projection,
             'target':snapshot['target'],'targetMode':request['mode'],'hypotheticalTargets':request['mode']=='counts',

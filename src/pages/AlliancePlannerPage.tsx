@@ -25,6 +25,15 @@ function mergeDates(asOfDay?: string) {
 const emptyQuotas = ['', '', '', '']
 const jobLabels: Record<PlannerJob['status'], string> = { running: '计算中', succeeded: '合盟方案', blocked: '预检未通过',
   limited: '限时内未找到完整方案', incomplete: '尚无完整方案', cancelled: '已取消', failed: '任务失败' }
+const jobErrors: Record<string, string> = {
+  planner_snapshot_changed: '成员数据或模型已更新，请重新预检。',
+  planner_invalid_input: '规划参数无效，请检查所选成员、名额和容量。',
+  planner_invalid_result: '计算结果未通过校验，未生成方案。请联系管理员排查。',
+  planner_timeout: '计算超时，请减少点名人数后重试。',
+  planner_input_limit: '本次规划数据量过大，请联系管理员排查。',
+  planner_output_limit: '方案内容过多，请分批规划。',
+  planner_unavailable: '规划服务暂时不可用，请稍后重试。',
+}
 const integer = (s: string, max = 200) => /^(0|[1-9][0-9]*)$/.test(s) && Number(s) <= max
 
 function parsePlannerTarget(regionId: string | null, unionId: string | null): PlannerTarget | null {
@@ -101,6 +110,8 @@ function PlannerWorkspace() {
       if (c.signal.aborted) return
       setAsOfDay(data.readiness.asOfDay)
       setReadiness(data.readiness); setMembers(data.members); setQuotaDirty(false)
+      // A preflight refreshes the roster; it does not rerun the last job.
+      setJob(current => current?.status === 'failed' || current?.status === 'blocked' ? null : current)
       // A manual preflight echoes the supplied values, not the site's original quotas.
       if (quota) {
         setManualQuotas((data.currentQuota ?? quota).map(String))
@@ -200,10 +211,16 @@ function PlannerWorkspace() {
   const validQuota = quotas.every(x => integer(x))
   const validCapacity = integer(capacity) && Number(capacity) > 0
   const validRecruits = (mode === 'named' || counts.every(x => integer(x))) && recruitCount >= 1 && recruitCount <= maxRecruits
+  const ownMembers = useMemo(() => members.filter(m => m.own).sort((a, b) => comparePower(b.power, a.power)), [members])
+  const toFree = Math.max(0, ownMembers.length + recruitCount - Number(capacity))
+  const available = ownMembers.filter(m => m.rate === 0 && !protectedIds.includes(m.id)).length
   const startReason = (() => {
     if (busy) return '规划任务处理中…'
     if (loading) return '正在读取成员和名额…'
     if (!quotaDirty && readiness?.status === 'blocked' && readiness.issues.length) {
+      if (readiness.counts.unprovenPoints && readiness.issues.some(issue => issue.code === 'roster_mismatch')) {
+        return `有 ${readiness.counts.unprovenPoints} 名成员的战力尚未核实，请等待采集数据更新。`
+      }
       return readiness.issues.find(issue => !['pool_incomplete','stale_snapshot','roster_mismatch'].includes(issue.code))?.message
         ?? '名册暂不可用，请稍后重新预检。'
     }
@@ -214,6 +231,11 @@ function PlannerWorkspace() {
     if (mode === 'named' && !members.some(m => !m.own)) return '当前没有可点名的外盟成员。'
     if (!validRecruits) return future ? '请从两个位面点名至少 1 位外盟成员。' : mode === 'named' ? '请选择同跨服的其他妖盟，并点名至少 1 位成员。' : '请输入各评级人数，合计 1–200 人。'
     if (!validCapacity) return '最终容量应为 1–200 的整数。'
+    if (toFree > available) {
+      const retained = ownMembers.length - available
+      const maximum = Math.max(0, Number(capacity) - retained)
+      return `还差 ${toFree - available} 个位置。当前容量最多招募 ${maximum} 人，接齐所选成员至少需要 ${retained + recruitCount} 个位置。`
+    }
     if (!hold.trim() || !Number.isFinite(Number(hold)) || Number(hold) < 0 || Number(hold) > 100) return '卡增长比例应在 0–100% 之间。'
     return ''
   })()
@@ -237,10 +259,7 @@ function PlannerWorkspace() {
     finally { if (!c.signal.aborted) setActing(false) }
   }
   const names = useMemo(() => new Map(members.map(m => [m.id, m.name])), [members])
-  const ownMembers = useMemo(() => members.filter(m => m.own).sort((a, b) => comparePower(b.power, a.power)), [members])
   const targetLabel = (pickedKey === targetKey ? picked?.name : ownKey === targetKey ? user?.alliance_name : '') || ownMembers[0]?.unionName
-  const toFree = Math.max(0, ownMembers.length + recruitCount - Number(capacity))
-  const available = ownMembers.filter(m => m.rate === 0 && !protectedIds.includes(m.id)).length
   const lastPlan = saved?.key === identityKey ? saved.job : null
   const displayJob = job ?? lastPlan
   const result = displayJob?.result
@@ -371,7 +390,7 @@ function PlannerWorkspace() {
     </div>
       {displayJob.status === 'running' && <p>正在核对成员数据并计算合盟方案，最多需要 30 秒。</p>}
       {displayJob.issues?.map(i => <p key={i.code}>{i.message}</p>)}
-      {displayJob.error && <p className="ap-error">{({planner_snapshot_changed:'数据或模型已更新，请重新预检',planner_timeout:'任务超时，请缩小目标后重试'} as Record<string,string>)[displayJob.error] ?? '任务未完成，请重新预检后重试'}</p>}
+      {displayJob.error && <p className="ap-error">{jobErrors[displayJob.error] ?? jobErrors.planner_unavailable}</p>}
       {displayJob.saveFailed && <p role="alert">此次方案未能保存，离开页面前请先截图留存。</p>}
       {!job && result && <p className="ap-note">规划日期 {result.asOfDay}，修改上方选项不会改变原方案。</p>}
       {result && <PlannerResultView key={displayJob.id} result={result} names={names} tracking={displayJob.tracking} />}

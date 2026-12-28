@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { createPlannerJobs, parsePlannerRequest } from './alliancePlannerJobs.ts'
+import { PlannerProcessError } from './plannerJsonProcess.ts'
 import type { PlannerReadiness, PlannerResult } from '../shared/alliancePlanner.ts'
 
 const target = { regionId: 101, unionId: 'synthetic-a' }
@@ -69,6 +70,16 @@ it('keeps the verified result available and marks a failed durable save', async 
   const job = jobs.start(1,target,parsePlannerRequest(input()))
   await vi.waitFor(() => expect(jobs.get(1,job.id)).toMatchObject({status:'succeeded',result,saveFailed:true}))
   expect(save).toHaveBeenCalledOnce()
+  await jobs.close()
+})
+
+it.each(['planner_invalid_result','planner_timeout','planner_output_limit','private-path'])('keeps only safe worker error codes: %s', async code => {
+  const jobs = createPlannerJobs({prepare:async () => ({readiness:readiness(true),input:{}}),
+    run:async () => { throw new PlannerProcessError(code) }})
+  const job = jobs.start(1,target,parsePlannerRequest(input()))
+  await vi.waitFor(() => expect(jobs.get(1,job.id)).toMatchObject({
+    status:'failed', error:code === 'private-path' ? 'planner_unavailable' : code,
+  }))
   await jobs.close()
 })
 

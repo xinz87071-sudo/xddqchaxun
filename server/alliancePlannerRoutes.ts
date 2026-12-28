@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { plannerMergeFields, validMergeDate } from '../shared/alliancePlanner.ts'
 import type { PlannerJob, PlannerRosterMember, PlannerReadiness, PlannerTarget } from '../shared/alliancePlanner.ts'
 import type { GuildAccessUser } from './guildAccess.ts'
-import { createPlannerJobs, parsePlannerRequest } from './alliancePlannerJobs.ts'
+import { createPlannerJobs, parsePlannerRequest, plannerFailureCode } from './alliancePlannerJobs.ts'
 import { PlannerProcessError } from './plannerJsonProcess.ts'
 
 const errorStatus: Record<string, number> = { admin_required: 403, invalid_guild_target: 400,
@@ -117,9 +117,10 @@ export function createAlliancePlannerRouteHandler(options: {
         }
       } else result = members ? await options.members!(target, controller.signal, quota) : await options.inspect(target, controller.signal)
       if (!disconnected && !res.destroyed) {
-        const report = result as { status?: string; issues?: Array<{ code: string }>; snapshotVersion?: string }
+        const report = result as { status?: string; error?: string; issues?: Array<{ code: string }>; snapshotVersion?: string }
         options.audit(req, user, { action: readiness ? 'readiness' : members ? 'members' : req.method,
           regionId: target.regionId, unionId: target.unionId, status: report.status ?? 'read',
+          ...(jobId && report.status === 'failed' ? {code:plannerFailureCode(report.error)} : {}),
           issues: report.issues?.map(i => i.code), snapshotVersion: report.snapshotVersion })
         options.sendJson(res, status, result)
       }

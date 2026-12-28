@@ -25,6 +25,48 @@ class PlannerFixtureTests(unittest.TestCase):
 
 
 class PlannerReadonlyTests(unittest.TestCase):
+    def test_simulated_roster_only_uses_in_scope_same_day_attributes_and_real_ratings(self):
+        from planner_local_data import simulation_roster
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            f.scope['currentQuota'] = None
+            self.change(f, """INSERT INTO member_latest_attributes
+                (player_id,server_id,region_id,union_id,damage_buff,damage_reduction,strong_heal,weak_heal,updated_at)
+                VALUES ('synthetic-1',310001,101,'test-a','0','202',NULL,'400','2026-11-03 12:00:00'),
+                       ('synthetic-2',310001,101,'test-b','999','999','999','999','2026-11-03 11:00:00'),
+                       ('synthetic-3',310001,101,'test-b','999','999','999','999','2026-11-02 11:00:00')""")
+            self.change(f, "UPDATE member_monthly_ratings SET source='manual' WHERE player_id='synthetic-3'")
+            before = hashlib.sha256(f.db_path.read_bytes()).hexdigest()
+            with patch('planner_local_data.query_monthly_rated_members', side_effect=AssertionError), \
+                    patch('planner_local_data.observation_proofs', side_effect=AssertionError):
+                preview = simulation_roster(f.db_path, f.scope, f.evidence_root, include_analysis=False)
+            self.assertEqual(len(preview['members']), 3)
+            self.assertFalse(any('rate' in m or 'damageBuff' in m for m in preview['members']))
+            data = simulation_roster(f.db_path, f.scope, f.evidence_root)
+            players = {m['playerId']:m for m in data['members']}
+            self.assertEqual([players['synthetic-1'][key] for key in
+                              ('power','damageBuff','damageReduction','strongHeal','weakHeal','rate')],
+                             ['9007199254740993123','0','202',None,'400',4])
+            self.assertEqual(players['synthetic-2']['rate'], 0)
+            self.assertIsNone(players['synthetic-3']['rate'])
+            for player in ('synthetic-2','synthetic-3'):
+                self.assertIsNone(players[player]['damageBuff'])
+            self.assertEqual(hashlib.sha256(f.db_path.read_bytes()).hexdigest(), before)
+
+    def test_simulated_roster_excludes_departures_duplicates_and_stale_status(self):
+        from planner_local_data import simulation_roster
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            self.change(f, """INSERT INTO member_union_status
+                (region_id,union_id,player_id,server_id,last_power,first_seen_at,last_seen_at)
+                SELECT region_id,'test-b',player_id,server_id,last_power,first_seen_at,last_seen_at
+                FROM member_union_status WHERE player_id='synthetic-1'""")
+            self.change(f, "UPDATE member_union_status SET departed_at=last_seen_at WHERE player_id='synthetic-2'")
+            self.change(f, "UPDATE member_union_status SET last_seen_at='2026-11-02 18:00:00' WHERE player_id='synthetic-3'")
+            for details in (False, True):
+                result = simulation_roster(f.db_path, f.scope, f.evidence_root, include_analysis=details)
+                self.assertEqual(result['members'], [])
+
     def test_only_interrupted_sqlite_reads_are_timeouts(self):
         from planner_local_data import main
         for code, expected in [(sqlite3.SQLITE_INTERRUPT, 'planner_timeout'),
@@ -257,6 +299,68 @@ class PlannerReadonlyTests(unittest.TestCase):
 
 
 class PlannerProvenanceTests(unittest.TestCase):
+    def delayed_batch(self, f):
+        seed_current_scope(f)
+        original = f.evidence_root / 'full_member_data_20261103_synthetic.json'
+        artifact = json.loads(original.read_text(encoding='utf-8'))
+        original.unlink()
+        artifact.update(mode='all-existing', startedAt='2026-11-03T09:30:00+08:00',
+                        completedAt='2026-11-03T10:05:00+08:00')
+        for member in artifact['members']:
+            member['recorded_at'] = '2026-11-03T09:59:40+08:00'
+        file = f.evidence_root / 'full_member_proof_20261103_093000.json'
+        file.write_text(json.dumps(artifact), encoding='utf-8')
+        return file, artifact
+
+    def test_compact_proof_links_whole_roster_to_one_write_and_verified_attribute_retry(self):
+        with planner_fixture() as f:
+            self.delayed_batch(f)
+            f.scope['referenceGuilds'] = [['test-a',310001,310032],['test-b',310001,310032]]
+            with closing(sqlite3.connect(f.db_path)) as db, db:
+                db.execute('UPDATE member_monthly_ratings SET rate=4')
+                db.execute("UPDATE member_daily_history SET recorded_at='2026-11-03 12:00:00' WHERE player_id='synthetic-1'")
+                db.execute("""INSERT INTO member_latest_attributes (player_id,region_id,union_id,server_id,updated_at)
+                            VALUES ('synthetic-1',101,'test-a',310001,'2026-11-03 12:00:00')""")
+            def audit():
+                return audit_scope(f.db_path,f.scope,f.evidence_root,include_snapshot=True)
+            self.assertIsNone(audit()['snapshot'])  # A late update alone is not a collection.
+            retry = f.evidence_root / 'full_member_proof_20261103_115500.json'
+            retry.write_text(json.dumps(dict(mode='only-pending-today', status='partial', members=[],
+                startedAt='2026-11-03T11:55:00+08:00', completedAt='2026-11-03T12:05:00+08:00')))
+            result = audit()
+            self.assertEqual(result['audit']['counts']['unprovenPoints'], 0)
+            self.assertEqual(result['snapshot']['estimate']['observed'], 3)
+            with closing(sqlite3.connect(f.db_path)) as db, db:
+                db.execute("UPDATE member_latest_attributes SET updated_at='2026-11-03 12:00:01'")
+            self.assertIsNone(audit()['snapshot'])
+
+    def test_cannot_match_by_same_day_alone_or_rescue_ambiguous_incomplete_batches(self):
+        for change in ('second_run','wrong_seen','wrong_power','missing_row','split_roster','after_run',
+                       'missing_start','wrong_mode','different_day','no_observation','projection'):
+            with self.subTest(change=change), planner_fixture() as f:
+                file, data = self.delayed_batch(f)
+                with closing(sqlite3.connect(f.db_path)) as db, db:
+                    if change=='second_run':
+                        db.execute("INSERT INTO member_union_collection_runs VALUES (101,'test-a','2026-11-03 09:59:50',2)")
+                    elif change=='wrong_seen':
+                        db.execute("UPDATE member_union_status SET last_seen_at='2026-11-03 09:59:57' WHERE player_id='synthetic-1'")
+                    elif change=='projection':
+                        db.execute('CREATE TABLE member_daily_projection_audit(player_id text, target_day text)')
+                        db.execute("INSERT INTO member_daily_projection_audit VALUES ('synthetic-1','2026-11-03')")
+                if change=='wrong_power': data['members'][0]['fight_power']='999'
+                if change=='missing_row': data['members'].pop(0)
+                if change=='split_roster': data['members'][0]['recorded_at']='2026-11-03 09:59:42'
+                if change=='after_run':
+                    for m in data['members']: m['recorded_at']='2026-11-03 10:00:01'
+                if change=='missing_start': data.pop('startedAt')
+                if change=='wrong_mode': data['mode']='other'
+                if change=='different_day': data['startedAt']='2026-11-02 09:00:00'
+                if change=='no_observation': data['members'][0].pop('recorded_at')
+                file.write_text(json.dumps(data), encoding='utf-8')
+                result = audit_scope(f.db_path, f.scope, f.evidence_root, include_snapshot=True)
+                self.assertIsNone(result['snapshot'])
+                self.assertIn('roster_mismatch', {i['code'] for i in result['audit']['issues']})
+
     def test_proof_filter_preserves_versions_and_skips_inflating_oversize_gzip(self):
         with planner_fixture() as f:
             seed_current_scope(f)

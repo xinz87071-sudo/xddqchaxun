@@ -1,6 +1,8 @@
 import { manualCaptchaBroker, spawnWithManualCaptcha as spawn, withGameLoginRequest, withoutManualGameLogin } from './manualCaptchaRuntime.ts'
 import { createManualCaptchaRouteHandler } from './manualCaptchaRoutes.ts'
 import { createAlliancePlannerRouteHandler } from './alliancePlannerRoutes.ts'
+import { createMergeSimulation, simulationRequest, simulationResponse } from './crossMergeSimulation.ts'
+import type { PlannerTarget } from '../shared/alliancePlanner.ts'
 import { createPlannerReadinessService, plannerShanghaiDay } from './alliancePlannerReadiness.ts'
 import { createPlannerDataRunner } from './alliancePlannerDataRunner.ts'
 import { previousPlannerDay, resolvePlannerScope } from './alliancePlannerScope.ts'
@@ -5009,7 +5011,8 @@ async function startManualRatingBlockBatch(input: unknown) {
   }
 }
 
-function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePlannerRouteHandler>): HttpMiddleware {
+function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePlannerRouteHandler>,
+  loadSimulation: ReturnType<typeof createMergeSimulation>): HttpMiddleware {
   return async (req, res, next) => {
         const url = new URL(req.url || '/', 'http://127.0.0.1')
         const pathname = decodeURIComponent(url.pathname)
@@ -5878,6 +5881,35 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             }
             const result = await loadLocalSearch(query, scope, limit, filters, offset)
             return sendJson(res, 200, result)
+          }
+
+          if (pathname === '/local-data/cross/merge-simulation') {
+            if (!premiumAllowed && !pointAccess) return sendJson(res,403,{message:'需要会员或个人积分权限'})
+            if (req.method !== 'GET' && req.method !== 'POST') return sendJson(res,405,{message:'请求方式无效'})
+            if (!enforceRateLimit(req,res,REQUEST_RATE_LIMITS.ownGuildTrendRead)) return
+            const ids = ['regionId','peerId'].map(key => url.searchParams.getAll(key))
+            if (ids.some(parts => parts.length!==1 || !/^[1-9]\d*$/.test(parts[0]) || !Number.isSafeInteger(Number(parts[0])))) {
+              return sendJson(res,400,{message:'请选择有效的合区位面'})
+            }
+            const selection = req.method==='POST' ? simulationRequest(await readRequestJson(req,16384)) : null
+            if (req.method==='POST' && !selection) return sendJson(res,400,{message:'请选择有效的模拟成员'})
+            const controller = new AbortController()
+            const abort = () => controller.abort()
+            res.once('close',abort)
+            try {
+              const roster = await loadSimulation(Number(ids[0][0]),Number(ids[1][0]),controller.signal,premiumAllowed || Boolean(selection))
+              if (controller.signal.aborted || res.destroyed) return
+              if (!roster) return sendJson(res,409,{message:'合区范围或名册已更新，请刷新跨服页。'})
+              const result = simulationResponse(roster,premiumAllowed,selection,spend)
+              if (result === false) return
+              if (result === 'empty') return sendJson(res,422,{message:'所选成员暂无评级和属性数据，本次未扣积分。'})
+              if (!result) return sendJson(res,409,{message:'成员名单已更新，请重新载入名单。'})
+              res.setHeader('Cache-Control','private, no-store')
+              return sendJson(res,200,result)
+            } catch {
+              if (!controller.signal.aborted && !res.destroyed) return sendJson(res,503,{message:'模拟数据暂时不可用，请稍后重试。'})
+              return
+            } finally { res.removeListener('close',abort) }
           }
 
           if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/cross/regions') {
@@ -9104,6 +9136,28 @@ export function createWendingtaiApplication(): WendingtaiApplication {
   const plannerRunner = createPlannerDataRunner({ python: PYTHON_COMMAND,
     scriptPath: path.join(LOCAL_SCRIPTS_ROOT, 'planner_local_data.py'), dbPath: LOCAL_HISTORY_DB,
     evidenceRoot, cwd: PROJECT_ROOT })
+  async function resolvePlannerData(target:PlannerTarget, asOfDay:string) {
+    const projection = await getCrossProjectionCache().read()
+    const version = await readCrossProjectionVersion(plannerPaths)
+    const fullUnionPool = await readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {})
+    const scope = resolvePlannerScope({ target, asOfDay, catalog: projection.snapshot.catalog,
+      catalogVersion: createHash('sha256').update(version.key).digest('hex'), fullUnionPool,
+      mountains: target.mergeMonth ? (await readJson<ReferenceUnionIndex>(plannerPaths.mountains, {})).mountains : undefined,
+      excludedUnionIds: siteAuth.excludedAllianceIds() })
+    // Last-good display generations are for browsing, not a current roster.
+    if (projection.refreshing || projection.refreshFailed) {
+      scope.physicalBounds = null
+      scope.guilds = []
+      scope.populationEvidence = 'unresolved'
+      scope.issues.push({ code: 'snapshot_changed', message: '合区目录正在刷新，请稍后重试' })
+    }
+    return scope
+  }
+  const loadSimulation = createMergeSimulation({
+    day:plannerShanghaiDay, regions:loadOwnedCrossRegions, resolve:resolvePlannerData, read:plannerRunner.simulation,
+    publicId:(region,union,player)=>createMemberPublicId(MEMBER_PUBLIC_ID_SECRET,region,union,player),
+    serverLabels:async()=>new Map((await loadPlayerServerCatalog()).map(server=>[server.id,server.label])),
+  })
   const plannerReadinessService = createPlannerReadinessService({
     currentDay: plannerShanghaiDay,
     audit: plannerRunner.audit,
@@ -9133,24 +9187,10 @@ export function createWendingtaiApplication(): WendingtaiApplication {
       return createHash('sha256').update(JSON.stringify([version.key, evidence])).digest('hex')
     },
     resolveScope: async (target, asOfDay) => {
-      const projection = await getCrossProjectionCache().read()
-      const version = await readCrossProjectionVersion(plannerPaths)
-      const fullUnionPool = await readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {})
-      const scope = resolvePlannerScope({ target, asOfDay, catalog: projection.snapshot.catalog,
-        catalogVersion: createHash('sha256').update(version.key).digest('hex'), fullUnionPool,
-        mountains: target.mergeMonth ? (await readJson<ReferenceUnionIndex>(plannerPaths.mountains, {})).mountains : undefined,
-        excludedUnionIds: siteAuth.excludedAllianceIds() })
+      const scope = await resolvePlannerData(target,asOfDay)
       if (scope.currentQuota === null) {
         const observedQuota = readLatestPlannerQuota(LOCAL_HISTORY_DB, target.unionId, scope.ratingMonth)
         if (observedQuota) scope.currentQuota = observedQuota
-      }
-      // A last-good display generation is useful for browsing, never a current
-      // planning snapshot. Do not label it with the newer source version.
-      if (projection.refreshing || projection.refreshFailed) {
-        scope.physicalBounds = null
-        scope.guilds = []
-        scope.populationEvidence = 'unresolved'
-        scope.issues.push({ code: 'snapshot_changed', message: '合区目录正在刷新，请稍后重试' })
       }
       return scope
     },
@@ -9218,7 +9258,7 @@ export function createWendingtaiApplication(): WendingtaiApplication {
 
   const assembly = createHttpMiddlewareAssembly(
     securityMiddleware(),
-    localDataMiddleware(plannerHandler),
+    localDataMiddleware(plannerHandler,loadSimulation),
     apiMiddleware(),
   )
   const announcements = createSiteAnnouncementMiddleware({

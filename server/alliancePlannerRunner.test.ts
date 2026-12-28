@@ -20,6 +20,11 @@ print(json.dumps(dict(schemaVersion=1,snapshot=s,request=r,bundle=b)))`,scripts]
   const bad = structuredClone(result)
   bad.timeline[1].events.push(bad.timeline[2].events.pop()!)
   expect(() => parsePlannerResult({type:'result',value:bad},input)).toThrow()
+  input.bundle.growth.bands[0].upper = '1500'
+  const limited = await runner.run(input,new AbortController().signal)
+  expect(limited).toMatchObject({status:'incomplete',complete:false,month:null,timeline:[],finalRoster:[],verification:null})
+  expect(limited.reason).toContain('预测范围')
+  expect(limited.merge).toBeUndefined()
 })
 it('executes the actual offline worker, verifies immediate plan and preserves large integers',async () => {
   const scripts=path.resolve('runtime/scripts')

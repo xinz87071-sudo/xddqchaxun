@@ -5,14 +5,16 @@ import type { PlannerReadiness, PlannerTarget } from '../shared/alliancePlanner.
 import type { GuildAccessUser } from './guildAccess.ts'
 import { isMiniAllowedLocalDataPath } from './miniDataPaths.ts'
 import { createAlliancePlannerRouteHandler } from './alliancePlannerRoutes.ts'
+import { createPlannerJobs } from './alliancePlannerJobs.ts'
+import { PlannerProcessError } from './plannerJsonProcess.ts'
 
 const member: GuildAccessUser = { role: 'member', region_id: 101, union_id: 'test-a' }
 const admin: GuildAccessUser = { ...member, role: 'admin' }
 const base = '/local-data/alliance-planner/readiness'
-function fixture() {
+function fixture(jobs?: ReturnType<typeof createPlannerJobs>) {
   const inspect = vi.fn(async (_target: PlannerTarget, _signal?: AbortSignal): Promise<PlannerReadiness> => { throw Object.assign(new Error('private-path'), { code: 'planner_unavailable' }) })
   const sendJson = vi.fn(), audit = vi.fn(), allowRead = vi.fn(() => true)
-  const handler = createAlliancePlannerRouteHandler({ inspect, sendJson, audit, allowRead,
+  const handler = createAlliancePlannerRouteHandler({ inspect, sendJson, audit, allowRead, jobs,
     resolveTarget: async (user, url) => {
       const requestedRegionId = String(url.searchParams.get('regionId') ?? '').trim()
       const requestedUnionId = String(url.searchParams.get('unionId') ?? '').trim()
@@ -30,7 +32,7 @@ function fixture() {
       }
       return { regionId, unionId }
     } })
-  const request = async (method = 'GET', user: GuildAccessUser | null = admin, pathname = base) => {
+  const request = async (method = 'GET', user: (GuildAccessUser & {id?:number}) | null = admin, pathname = base) => {
     const req = Object.assign(new EventEmitter(), { method }) as IncomingMessage
     const res = Object.assign(new EventEmitter(), { writableEnded: false, destroyed: false, setHeader: vi.fn() }) as unknown as ServerResponse
     const handled = await handler({ req, res, user, url: new URL('http://127.0.0.1' + pathname) })
@@ -52,6 +54,22 @@ it('authorizes administrators before touching planner data', async () => {
   expect(f.inspect.mock.calls[0][0]).toEqual({ regionId: 101, unionId: 'test-a' })
   expect((await f.request('GET', { ...admin, region_id: 0, union_id: '' })).status).toBe(403)
   expect(f.sendJson.mock.calls.at(-1)?.[2]).toEqual({ error: 'guild_target_required' })
+})
+it('audits only a public error code for a failed asynchronous job', async () => {
+  const jobs = createPlannerJobs({
+    prepare: async () => { throw new PlannerProcessError('planner_invalid_result') },
+    run: async () => { throw new Error('must not run') },
+  })
+  const job = jobs.start(1, {regionId:101,unionId:'test-a'}, {
+    mode:'counts', counts:[0,0,0,0,1], currentQuota:null, protectedIds:[], namedIds:[],
+    capacity:65, snapshotVersion:'a'.repeat(64), holdGrowthPercent:1.5, budgetMs:5000,
+  })
+  await vi.waitFor(() => expect(jobs.get(1,job.id)?.status).toBe('failed'))
+  const f = fixture(jobs)
+  await f.request('GET', { ...admin, id:1 }, '/local-data/alliance-planner/jobs/' + job.id)
+  expect(f.audit.mock.calls.at(-1)?.[2]).toEqual({action:'GET',regionId:101,unionId:'test-a',
+    status:'failed',code:'planner_invalid_result'})
+  await jobs.close()
 })
 it('reserves its namespace and never turns jobs into a proxy', async () => {
   const f = fixture()

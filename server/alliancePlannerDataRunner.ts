@@ -70,7 +70,7 @@ function parseResult(raw: unknown): PlannerDataAudit {
 }
 
 export function createPlannerDataRunner(config: { python: string; scriptPath: string; dbPath: string; evidenceRoot: string; cwd: string }) {
-  async function read(scope: PlannerScopeEnvelope, operation: 'scope-audit' | 'scope-snapshot', signal?: AbortSignal) {
+  async function read(scope: PlannerScopeEnvelope, operation: 'scope-audit' | 'scope-snapshot' | 'scope-simulation' | 'scope-candidates', signal?: AbortSignal) {
     let raw: unknown
     try {
       raw = await runPlannerJsonProcess(config.python,
@@ -84,6 +84,11 @@ export function createPlannerDataRunner(config: { python: string; scriptPath: st
     return raw
   }
   return {
+    async simulation(scope: PlannerScopeEnvelope, signal?: AbortSignal, includeAnalysis = true) {
+      const envelope = object(await read(scope, includeAnalysis ? 'scope-simulation' : 'scope-candidates', signal))
+      if (envelope.type !== 'result') throw new PlannerProcessError('planner_invalid_result')
+      return object(envelope.value)
+    },
     async audit(scope: PlannerScopeEnvelope, signal?: AbortSignal): Promise<PlannerDataAudit> {
       return parseResult(await read(scope, 'scope-audit', signal))
     },

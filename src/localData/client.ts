@@ -1,4 +1,5 @@
 import { reportPoints } from './pointsFeedback'
+import type { SimulationRoster, SimulationAnalysis } from '../../shared/mergeSimulation'
 import type {
   ActiveUpdateJobs,
   CollectionJob,
@@ -413,6 +414,16 @@ export async function fetchOwnedCrossGuild(regionId: number, unionId: number | s
     `/local-data/cross/${encodeURIComponent(String(regionId))}/union/${encodeURIComponent(String(unionId))}${init?.selection ? '?selection=1' : ''}`,
     pointsRead(init),
   )
+}
+
+export function fetchMergeSimulation(regionId:number, peerId:number, signal:AbortSignal) {
+  return fetchJson<SimulationRoster>(`/local-data/cross/merge-simulation?regionId=${regionId}&peerId=${peerId}`,
+    {signal, cache:'no-store'})
+}
+
+export function analyzeMergeSimulation(regionId:number, peerId:number, version:string, ids:string[], signal:AbortSignal) {
+  return fetchJson<SimulationAnalysis>(`/local-data/cross/merge-simulation?regionId=${regionId}&peerId=${peerId}`,
+    {...pointsRead({signal,visit:newPointsVisit()}), method:'POST',body:JSON.stringify({version,ids})})
 }
 
 export async function fetchPlayerComparison(players: readonly string[], init?: PointsReadOptions) {
