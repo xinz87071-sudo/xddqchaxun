@@ -1,7 +1,7 @@
 import type { PlannerAdvice, PlannerResult, PlannerTimeline } from '../shared/alliancePlanner.ts'
 import { PlannerProcessError,runPlannerJsonProcess } from './plannerJsonProcess.ts'
 import { parseSupremeEstimate } from './alliancePlannerDataRunner.ts'
-import { mergeSettlementOffset } from '../shared/alliancePlanner.ts'
+import { mergedRankLimits, mergeSettlementOffset } from '../shared/alliancePlanner.ts'
 
 function invalid(): never { throw new PlannerProcessError('planner_invalid_result') }
 function object(value: unknown): Record<string,unknown> {
@@ -113,8 +113,10 @@ export function parsePlannerResult(raw:unknown,input:unknown):PlannerResult {
     if (['month','date','offset','size','local','peer'].some(k=>report[k]!==simulation[k])
       || !Array.isArray(baseline) || baseline.length!==4
       || !Array.isArray(report.prefixes) || report.prefixes.length!==4
-      || !report.prefixes.every((n,i,a)=>whole(n,members.length) && (!i || n>=a[i-1])
-        && (simulation.size===64 ? (!i || n===Math.max(a[0],baseline[i])) : n===baseline[i]))) return invalid()
+      || !whole(report.prefixes[0],members.length)
+      || (simulation.size!==64 && report.prefixes[0]!==baseline[0])) return invalid()
+    const limits = mergedRankLimits(report.prefixes[0],members.length)
+    if (!report.prefixes.every((n,i)=>n===limits[i])) return invalid()
     merge = {month:String(simulation.month),offset:Number(simulation.offset),size:Number(simulation.size),
       ...(simulation.date ? {date:String(simulation.date)} : {}),
       local:String(simulation.local),peer:String(simulation.peer),prefixes:[...report.prefixes]}

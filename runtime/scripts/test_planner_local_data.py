@@ -182,6 +182,61 @@ class PlannerReadonlyTests(unittest.TestCase):
             self.assertNotIn('9007199254740993123', str(report))
             self.assertEqual(hashlib.sha256(f.db_path.read_bytes()).hexdigest(), before)
 
+    def large_roster(self, f):
+        seed_current_scope(f)
+        file = next(f.evidence_root.glob('*.json'))
+        proof = json.loads(file.read_text(encoding='utf-8'))
+        with closing(sqlite3.connect(f.db_path)) as db, db:
+            for i in range(63):
+                player = 'extra-' + str(i)
+                for table in ('member_union_status', 'member_daily_history', 'member_monthly_ratings'):
+                    columns = [row[1] for row in db.execute(f'PRAGMA table_info({table})')]
+                    fields = ','.join('?' if key == 'player_id' else key for key in columns)
+                    db.execute(f"INSERT INTO {table} SELECT {fields} FROM {table} WHERE player_id='synthetic-2'", (player,))
+                proof['members'].append(dict(proof['members'][1], player_id=player))
+            db.execute("UPDATE member_union_collection_runs SET member_count=65 WHERE union_id='test-a'")
+        f.scope['guilds'][0].update(expectedMembers=65, queriedAt='2026-11-03 09:00:00')
+        file.write_text(json.dumps(proof), encoding='utf-8')
+
+    def test_newer_roster_confirms_departure_without_reusing_yesterday_or_reserving_a_seat(self):
+        with planner_fixture() as f:
+            self.large_roster(f)
+            self.change(f, "UPDATE member_union_status SET departed_at=last_seen_at WHERE player_id='extra-1'")
+            self.change(f, "UPDATE member_union_collection_runs SET member_count=64 WHERE union_id='test-a'")
+            result = audit_scope(f.db_path, f.scope, f.evidence_root, include_snapshot=True)
+            self.assertEqual(result['audit']['dataState'], 'ready')
+            self.assertEqual(result['audit']['counts']['ownMembers'], 64)
+            self.assertEqual(result['audit']['counts']['reservedOwn'], 0)
+            self.assertEqual(result['audit']['counts']['missingMembers'], 1)
+            self.assertNotIn('extra-1', {m['playerId'] for m in result['snapshot']['members']})
+
+    def test_incomplete_own_evidence_is_not_recruited_or_counted_as_empty(self):
+        with planner_fixture() as f:
+            self.large_roster(f)
+            for table, player in [('member_union_status','extra-1'), ('member_daily_history','extra-2'),
+                                  ('member_monthly_ratings','extra-3')]:
+                self.change(f, f"DELETE FROM {table} WHERE player_id='{player}'")
+            result = audit_scope(f.db_path, f.scope, f.evidence_root, include_snapshot=True)
+            self.assertEqual(result['audit']['counts']['reservedOwn'], 3)
+            self.assertEqual(result['audit']['counts']['ownMembers'], 62)
+            self.assertEqual(len(result['snapshot']['members']), 63)
+            self.assertFalse({'extra-1','extra-2','extra-3'} & {m['playerId'] for m in result['snapshot']['members']})
+            self.change(f, "UPDATE member_daily_history SET fight_power='1' WHERE player_id='synthetic-1'")
+            self.assertEqual(self.audit(f)['dataState'], 'blocked')
+
+    def test_small_historical_alliance_is_counted_as_a_gap_never_as_current_members(self):
+        with planner_fixture() as f:
+            self.large_roster(f)
+            f.scope['guilds'].append(dict(f.scope['guilds'][1], unionId='retired', disposition='unavailable',
+                                          queriedAt=None, expectedMembers=5))
+            result = self.audit(f)
+            self.assertEqual(result['dataState'], 'ready')
+            self.assertEqual(result['counts']['missingMembers'], 5)
+            self.assertEqual(result['counts']['activeMembers'], 66)
+            self.assertEqual(result['counts']['completeGuilds'], 2)
+            f.scope['guilds'][-1]['expectedMembers'] = 6
+            self.assertEqual(self.audit(f)['dataState'], 'blocked')
+
     def test_roster_gaps_conflicts_and_missing_rating_are_not_zero_filled(self):
         for sql, code in [
             ("DELETE FROM member_union_status WHERE player_id='synthetic-1'", 'roster_mismatch'),

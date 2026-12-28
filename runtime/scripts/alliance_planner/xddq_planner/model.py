@@ -210,6 +210,16 @@ def endpoints(line: dict) -> list[dict]:
     ]
 
 
+def peak_slots(supreme: int) -> int:
+    return max(9, 13 - supreme)
+
+
+def merged_rank_limits(supreme: int, population: int) -> list[int]:
+    """Cumulative rank ends on a single merged board; see mergedRankLimits in TS."""
+    peak_end = supreme + peak_slots(supreme)
+    return [min(n, population) for n in (supreme, peak_end, peak_end + 15, peak_end + 30)]
+
+
 def possible_from_ranks(first: int, last: int, peak: int) -> list[int]:
     bands = [
         (3, 1, peak),
@@ -233,7 +243,7 @@ def scenario(population: list[dict], endpoint: dict) -> dict:
     supreme = [m for m in population if is_supreme(m)]
     others = sorted([m for m in population if not is_supreme(m)],
                     key=lambda m: (power_key(m["power"]) or ""), reverse=True)
-    peak = max(9, 13 - len(supreme))
+    peak = peak_slots(len(supreme))
     grades: dict[str, list[int]] = {}
     for m in supreme:
         grades[m["id"]] = [4]

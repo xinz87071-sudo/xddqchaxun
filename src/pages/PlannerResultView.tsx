@@ -151,6 +151,7 @@ export function PlannerResultView({ result, names, tracking }: { result: Planner
   const { timeline, finalRoster } = result
   const merge = result.merge
   const estimate = merge?.estimate
+  const coverage = result.advice?.coverage
   const finalStep = timeline.at(-1)
   const events = timeline.flatMap(step => step.events)
   const arrivals = events.filter(e => e.type === 'arrival').length
@@ -180,6 +181,7 @@ export function PlannerResultView({ result, names, tracking }: { result: Planner
         return tiers[i].label + (end<start ? '暂无' : start===end ? '第'+end+'名' : '第'+start+'–'+end+'名')
       }).join(' · ')} · 其余云游</small>
     </div>}
+    {!!coverage?.missingMembers && <p className="ap-note">按已核实成员估算，参考名单缺 {coverage.missingMembers} 人。{!!coverage.reservedOwn && `本盟预留 ${coverage.reservedOwn} 个位置，不计入下方名单和战力。`}</p>}
     <div className="ap-metrics">
       <strong>{result.month === 0 ? '当前即可完成' : `预计 ${finalStep?.date ?? `第 ${result.month} 次月初`} 完成`}</strong>
       <span className="ap-total-power">预计合盟后总战力 <b>{formatPower(totalPower.toString())}</b>

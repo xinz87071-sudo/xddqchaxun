@@ -143,6 +143,7 @@ export function createPlannerReadinessService(deps: {
             target: { ...target }, ...(merge ? {merge} : {}),
             snapshotVersion: before === after && !dataCodes.has('snapshot_changed') ? createHash('sha256').update(JSON.stringify([asOfDay, before, data.snapshotVersion, scope.scopeKey, model?.sha256 ?? null, merge ?? 1])).digest('hex') : null,
             counts: { expectedGuilds: c.expectedGuilds, completeGuilds: c.completeGuilds, excludedGuilds, activeMembers: c.activeMembers,
+              ...(c.missingMembers ? {missingMembers:c.missingMembers,reservedOwn:c.reservedOwn ?? 0} : {}),
               ratedMembers: c.ratedMembers, ownMembers: c.ownMembers, backfillPoints: c.backfillPoints,
               projectedPoints: c.projectedPoints, unprovenPoints: c.unprovenPoints },
             populationEvidence: scope.populationEvidence,

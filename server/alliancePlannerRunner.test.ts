@@ -12,10 +12,10 @@ s,r,b=future_case()
 print(json.dumps(dict(schemaVersion=1,snapshot=s,request=r,bundle=b)))`,scripts],{encoding:'utf8',windowsHide:true}))
   const runner = createPlannerRunner({python:'python',scriptPath:path.join(scripts,'local_alliance_planner.py'),cwd:process.cwd()})
   const result = await runner.run(input,new AbortController().signal)
-  expect(result.merge).toMatchObject({month:'2027-01',size:64,estimate:{observed:300,middle:145,power:'1598'},prefixes:[1,2,2,2]})
+  expect(result.merge).toMatchObject({month:'2027-01',size:64,estimate:{observed:300,middle:145,power:'1598'},prefixes:[1,4,4,4]})
   expect(result.timeline[2].events[0].id).toBe(input.request.namedIds[0])
   const altered = structuredClone(result)
-  altered.merge!.prefixes = [1,2,3,4]
+  altered.merge!.prefixes = [1,2,2,2] // Old cumulative-count calculation must not pass replay.
   expect(() => parsePlannerResult({type:'result',value:altered},input)).toThrow()
   const bad = structuredClone(result)
   bad.timeline[1].events.push(bad.timeline[2].events.pop()!)

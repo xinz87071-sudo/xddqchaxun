@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { mergeSettlementOffset, type PlannerIssue, type PlannerReadiness, type PlannerTarget, type PlannerMerge } from '../shared/alliancePlanner.ts'
 import type { CurrentRegionCatalog, CurrentRegionDefinition, FullUnionPoolArtifact, ReferenceMountain } from '../src/localData/types.ts'
+import type { OwnedCrossRegion } from '../src/localData/ownedCrossRegions.ts'
 import { createCurrentRegionGuildResolver } from './regionMergeProjection.ts'
 import { futureMergePeer } from './futureMerge.ts'
 import { selectSupremeScope } from './supremeLinesService.ts'
@@ -24,6 +25,11 @@ export interface PlannerScopeEnvelope {
 }
 
 export type PlannerGuildLabels = Map<string, { unionName: string; regionLabel: string; peer?: boolean; bounds?: [number,number] }>
+
+// Mirrored in planner_local_data.py. A directory entry may bound a gap,
+// but cannot supply members, powers or ratings to either calculation.
+export const maxGuildGap = 5
+export const minRosterPercent = 90
 
 // Keep the current shared 32-tier segment, not one separate threshold per pair.
 // Same origin, physical midpoint and 13*tier/4 windows as supreme_segment_model._key.
@@ -72,12 +78,13 @@ export function resolvePlannerScope(input: Parameters<typeof buildPlannerScope>[
   const previous = previousPlannerDay(input.asOfDay)
   if (!previous || !current.guilds.length || !current.issues.length ||
       current.issues.some(i=>i.code !== 'pool_incomplete') ||
-      !current.guilds.every(g=>sameDay(g.queriedAt, previous))) return current
+      !current.guilds.every(g=>g.disposition === 'unavailable' || sameDay(g.queriedAt, previous))) return current
   const prior = buildPlannerScope({...input, asOfDay:previous})
   return prior.issues.length ? current : prior
 }
 
 export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: string; catalog: CurrentRegionCatalog
+  displayRows?: Pick<OwnedCrossRegion,'id'|'alliances'>[]
   catalogVersion: string; fullUnionPool: FullUnionPoolArtifact; excludedUnionIds?: ReadonlySet<string>; mountains?: ReferenceMountain[] }) {
   const guildLabels: PlannerGuildLabels = new Map()
   const resolver = createCurrentRegionGuildResolver(input.catalog)
@@ -173,8 +180,21 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
         ? values as [number, number, number, number] : null
     }
   }
+  for (const row of input.displayRows ?? []) {
+    const side = pair.find(r => r.id === row.id)
+    if (!side) continue
+    for (const g of row.alliances) {
+      if (seen.has(g.unionId) || excluded?.has(g.unionId) || g.unionId === input.target.unionId
+          || !side.sourceRegionIds.includes(g.sourceRegionId)) continue
+      const size = unsigned(g.memberCount)
+      if (size && size <= maxGuildGap) {
+        guilds.set(g.unionId, { unionId:g.unionId, sourceRegionIds:side.sourceRegionIds,
+          homeServerId:null, expectedMembers:size, disposition:'unavailable', queriedAt:null })
+      } else block('pool_incomplete', '外盟缺少当前采集数据')
+    }
+  }
   scope.guilds = [...guilds.values()].sort((a, b) => a.unionId.localeCompare(b.unionId))
-  if (!scope.guilds.length || scope.guilds.some(g => g.disposition !== 'active' || g.expectedMembers === null)
+  if (!scope.guilds.length || scope.guilds.some(g => g.disposition === 'failed' || g.expectedMembers === null)
       || (input.fullUnionPool.total != null && (input.fullUnionPool.results?.length ?? 0) < input.fullUnionPool.total)) {
     block('pool_incomplete', '已知妖盟目录或成员列表尚不完整')
   }

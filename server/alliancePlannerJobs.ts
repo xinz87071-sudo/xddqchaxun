@@ -72,8 +72,9 @@ export function createPlannerJobs(deps: {
             if (controller.signal.aborted) throw new PlannerProcessError('planner_cancelled')
             job.status=result.status; job.result=result
             if (result.advice) {
-              const { completeGuilds, expectedGuilds, excludedGuilds = 0 } = prepared.readiness.counts
-              result.advice.coverage = { completeGuilds, expectedGuilds, excludedGuilds }
+              const { completeGuilds, expectedGuilds, excludedGuilds = 0, missingMembers, reservedOwn } = prepared.readiness.counts
+              result.advice.coverage = { completeGuilds, expectedGuilds, excludedGuilds,
+                ...(missingMembers ? {missingMembers,reservedOwn} : {}) }
             }
             if (result.status === 'succeeded' && result.complete && deps.save) {
               job.completedAt = new Date().toISOString()

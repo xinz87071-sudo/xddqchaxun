@@ -7,7 +7,7 @@ import { GuildOverviewRecordDatePicker } from './GuildOverviewRecordDatePicker'
 import { readPlannerMembers, readSavedPlannerJob, startPlannerJob, readPlannerJob, cancelPlannerJob } from '../localData/alliancePlanner'
 import { fetchLocalSearch } from '../localData/client'
 import type { LocalSearchAlliance } from '../localData/types'
-import { comparePower, formatPower, rateTone } from '../utils/format'
+import { comparePower, rateTone } from '../utils/format'
 import { maxRecruits, PlannerProtectionPicker, PlannerRecruitPicker } from './PlannerRecruitPicker'
 import { PlannerResultView } from './PlannerResultView'
 import './AlliancePlannerPage.css'
@@ -212,7 +212,8 @@ function PlannerWorkspace() {
   const validCapacity = integer(capacity) && Number(capacity) > 0
   const validRecruits = (mode === 'named' || counts.every(x => integer(x))) && recruitCount >= 1 && recruitCount <= maxRecruits
   const ownMembers = useMemo(() => members.filter(m => m.own).sort((a, b) => comparePower(b.power, a.power)), [members])
-  const toFree = Math.max(0, ownMembers.length + recruitCount - Number(capacity))
+  const reservedOwn = readiness?.counts.reservedOwn ?? 0
+  const toFree = Math.max(0, ownMembers.length + reservedOwn + recruitCount - Number(capacity))
   const available = ownMembers.filter(m => m.rate === 0 && !protectedIds.includes(m.id)).length
   const startReason = (() => {
     if (busy) return '规划任务处理中…'
@@ -232,7 +233,7 @@ function PlannerWorkspace() {
     if (!validRecruits) return future ? '请从两个位面点名至少 1 位外盟成员。' : mode === 'named' ? '请选择同跨服的其他妖盟，并点名至少 1 位成员。' : '请输入各评级人数，合计 1–200 人。'
     if (!validCapacity) return '最终容量应为 1–200 的整数。'
     if (toFree > available) {
-      const retained = ownMembers.length - available
+      const retained = ownMembers.length + reservedOwn - available
       const maximum = Math.max(0, Number(capacity) - retained)
       return `还差 ${toFree - available} 个位置。当前容量最多招募 ${maximum} 人，接齐所选成员至少需要 ${retained + recruitCount} 个位置。`
     }
@@ -322,8 +323,6 @@ function PlannerWorkspace() {
             maxDate={dates.max} disabled={busy || loading} showHint={false} onChange={setMergeDate} />
         </div>
         {readiness?.merge && <div><strong>{readiness.merge.size} 合区模拟</strong> · {readiness.merge.local} ↔ {readiness.merge.peer}</div>}
-        {readiness?.estimate && <small>共享区域实采至尊 {readiness.estimate.observed} 人，预估保留 {readiness.estimate.low}–{readiness.estimate.high} 人，
-          参考线 {formatPower(readiness.estimate.power)}。</small>}
       </div> : <div className="ap-mode ap-recruit-mode" role="group" aria-label="招募模式">
           <button className={mode === 'named' ? 'is-active' : ''} aria-pressed={mode === 'named'} disabled={busy} onClick={() => setMode('named')}>按成员点名</button>
           <button className={mode === 'counts' ? 'is-active' : ''} aria-pressed={mode === 'counts'} disabled={busy} onClick={() => setMode('counts')}>按评级人数</button>
@@ -378,7 +377,8 @@ function PlannerWorkspace() {
           </div>
         </fieldset>
       </div>
-      {ownMembers.length > 0 && validCapacity && validRecruits && <p className="ap-note">本盟 {ownMembers.length} 人 · 招募 {recruitCount} 人 · 需腾位 {toFree} 人 · 当前未保护云游 {available} 人</p>}
+      {readiness?.status === 'ready' && !!readiness.counts.missingMembers && <p className="ap-note">参考名单缺 {readiness.counts.missingMembers} 人，按已核实成员规划。{reservedOwn > 0 && `本盟另预留 ${reservedOwn} 个位置。`}</p>}
+      {ownMembers.length > 0 && validCapacity && validRecruits && <p className="ap-note">本盟 {ownMembers.length + reservedOwn} 人 · 招募 {recruitCount} 人 · 需腾位 {toFree} 人 · 当前未保护云游 {available} 人</p>}
       <div className="ap-actions">
         {startReason && <p className="ap-note ap-start-reason" role="status" id="ap-start-reason">{error && !readiness ? '预检未完成，尚未开始规划。' : startReason}</p>}
         <button className="btn btn-ghost" disabled={busy || !canLoad || loading || (manualQuota && !validQuota)} onClick={() => void load(manualQuota ? quotas.map(Number) : undefined)}>重新预检</button>

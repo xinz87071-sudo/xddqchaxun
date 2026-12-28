@@ -12,6 +12,7 @@ export type SimulationAnalysis = {
   /** A paid selection gets per-member grades and team averages, not a bulk attribute export. */
   averages?: ReturnType<typeof simulationAverages>
   forecast: boolean
+  missingMembers?: number
   supremeLine?: string
 }
 export type SimulationRoster = {

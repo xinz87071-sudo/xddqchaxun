@@ -23,7 +23,7 @@ with sqlite3.connect(db) as c: init_db(c)
 with planner_fixture() as template:
  f=PlannerFixture(db,evidence,template.scope)
  seed_current_scope(f)
- f.scope.update(sourceRegionIds=[101,102],currentQuota=[1,1,1,1],
+ f.scope.update(sourceRegionIds=[101,102],currentQuota=[2,3,5,5],
                 referenceGuilds=[['test-a',310001,310032],['test-b',310033,310064]])
  f.scope['physicalBounds']['eid']=310064
  f.scope['guilds'][1].update(sourceRegionIds=[102],homeServerId=310033)
@@ -37,7 +37,9 @@ with planner_fixture() as template:
  data['members'][2].update(region_id=102,server_id=310033)
  proof.write_text(json.dumps(data),encoding='utf-8')
  (root/'scope.json').write_text(json.dumps(f.scope),encoding='utf-8')
- (root/'bundle.json').write_text(json.dumps(bundle()),encoding='utf-8')`,dir],{cwd:scripts,windowsHide:true})
+ model=bundle()
+ model['rules']['baseQuotas']=f.scope['currentQuota']
+ (root/'bundle.json').write_text(json.dumps(model),encoding='utf-8')`,dir],{cwd:scripts,windowsHide:true})
     const scope = JSON.parse(await readFile(path.join(dir,'scope.json'),'utf8')) as PlannerScopeEnvelope
     const bundle = JSON.parse(await readFile(path.join(dir,'bundle.json'),'utf8'))
     const data = createPlannerDataRunner({python:'python',scriptPath:path.join(scripts,'planner_local_data.py'),
@@ -72,13 +74,13 @@ with planner_fixture() as template:
       expect(plan.readiness.snapshotVersion).toBe(preview.readiness.snapshotVersion)
       const peers = preview.roster!.filter(m=>m.peer)
       expect(peers.map(p=>p.unionId)).toEqual(['test-b'])
-      expect(plan.snapshot?.currentQuota).toEqual([1,1,1,1])
+      expect(plan.snapshot?.currentQuota).toEqual([2,3,5,5])
       const runner = createPlannerRunner({python:'python',scriptPath:path.join(scripts,'local_alliance_planner.py'),cwd:process.cwd()})
       const result = await runner.run({schemaVersion:1,snapshot:plan.snapshot,bundle:plan.bundle,request:{
         snapshotVersion:preview.readiness.snapshotVersion,mode:'named',counts:[0,0,0,0,0],namedIds:[peers[0].id],
         protectedIds:[],capacity:3,currentQuota:plan.snapshot!.currentQuota,holdGrowthPercent:1.5,budgetMs:500,
       }},new AbortController().signal)
-      expect(result.merge).toMatchObject({month:'2027-01',prefixes:[1,2,2,2],estimate:{observed:2,middle:1}})
+      expect(result.merge).toMatchObject({month:'2027-01',prefixes:[1,3,3,3],estimate:{observed:2,middle:1}})
       expect(result.timeline.find(t=>t.events.some(e=>e.type==='arrival' && e.id===peers[0].id))?.date).toBe('2027-01-01')
       planningDay = '2026-11-04'
       const dated = {...target,mergeDate:'2027-01-16'}

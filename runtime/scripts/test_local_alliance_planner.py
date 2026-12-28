@@ -48,6 +48,8 @@ def future_case():
     s['members'].append(dict(id='member_'+'d'*32, power='1400', own=False, name='peer', peer=True, rate=4))
     s['merge'] = dict(offset=2, month='2027-01', local='A', peer='B', size=64)
     s['estimate'] = shared_supreme_estimate(list(range(1465,1165,-1)), 300)
+    # The three non-supremes in this tiny merged pool are all peak members.
+    s['currentQuota'] = r['currentQuota'] = b['rules']['baseQuotas'] = [2,3,5,5]
     b['rating']['prefixes'] = [2,2,2,2]
     r.update(mode='named', counts=[0]*5, namedIds=[s['members'][2]['id']], budgetMs=500)
     return s, r, b
@@ -55,6 +57,63 @@ def future_case():
 
 class WorkerTests(unittest.TestCase):
     def module(self): return importlib.import_module('local_alliance_planner')
+
+    def test_outside_leader_does_not_stop_verified_merge_when_ranks_are_certain(self):
+        s, r, b = future_case()
+        outsider = s['members'][3]
+        outsider['power'] = '1980'
+        expected = self.module().run_plan(s, r, b)
+        # Month 1 is supported (1980 -> 2178). Month 2 only needs the
+        # outsider's rank, not a forecast of their power beyond the last band.
+        b['growth']['bands'][0]['upper'] = '2000'
+        result = self.module().run_plan(s, r, b)
+        self.assertEqual((result['status'], result['month']), ('succeeded', 2))
+        self.assertTrue(all(result['verification'].values()))
+        self.assertEqual(result['merge'], expected['merge'])
+        self.assertEqual(result['timeline'], expected['timeline'])
+        self.assertEqual(result['finalRoster'], expected['finalRoster'])
+        self.assertNotIn(outsider['id'], result['timeline'][-1]['powers'])
+
+    def test_rank_only_leader_requires_strict_separation_and_a_supported_first_step(self):
+        worker = self.module()
+        s, r, b = future_case()
+        s['members'][3]['power'] = '1980'
+        b['growth']['bands'][0]['upper'] = '2000'
+        env = worker.prepare(worker._planner_input(s, r, b))
+        for rival in ('2178', '2179'):
+            with self.subTest(rival=rival), self.assertRaisesRegex(ValueError, 'outside_validated_support'):
+                env.rates(2, {s['members'][0]['id']:rival})
+        s['members'][3]['power'] = '2000'
+        with self.assertRaisesRegex(ValueError, 'outside_validated_support'):
+            worker.prepare(worker._planner_input(s, r, b)).rates(1, {})
+        s['members'][3]['power'] = '1980'
+        r['namedIds'] = [s['members'][3]['id']]
+        self.assertFalse(worker.run_plan(s, r, b)['complete'])
+
+    def test_rank_floor_is_rechecked_for_each_pool_and_shared_line(self):
+        worker = self.module()
+        s, r, b = future_case()
+        # 1400 -> 1540 clears the first shared line, but the next one is
+        # above 1540. The other members are strictly below the outsider.
+        for member in s['members'][:3]:
+            member['power'] = '1000'
+        b['growth']['bands'][0]['upper'] = '1500'
+        env = worker.prepare(worker._planner_input(s, r, b))
+        with self.assertRaisesRegex(ValueError, 'outside_validated_support'):
+            env.rates(2, {})
+
+        # Before the merge (and in a single plane), the fixed rank prefix
+        # must cover the entire uncertain block, not just its current leader.
+        s['members'].append(dict(s['members'][3], id='member_'+'e'*32, rate=3, power='1390'))
+        s['merge'].update(month='2027-02', offset=3)
+        for single in (False, True):
+            if single:
+                del s['merge'], s['estimate']
+                for m in s['members']:
+                    m.pop('peer', None)
+                b['rating']['prefixes'] = [1,2,2,2]
+            with self.subTest(single=single), self.assertRaisesRegex(ValueError, 'outside_validated_support'):
+                worker.prepare(worker._planner_input(s, r, b)).rates(2, {})
 
     def test_unsupported_long_branch_does_not_discard_verified_shorter_plan(self):
         worker = self.module()
@@ -114,6 +173,24 @@ class WorkerTests(unittest.TestCase):
         r['protectedIds'] = [s['members'][0]['id']]
         self.assertIn('还差 1 个位置', self.module().run_plan(s, r, b)['reason'])
 
+    def test_unconfirmed_occupants_cannot_be_retired_or_supply_a_quota_slot(self):
+        worker = self.module()
+        s, r, b = snapshot(), request(), bundle()
+        s['reservedOwn'] = 1
+        r.update(mode='named', counts=[0]*5, namedIds=[s['members'][2]['id']])
+        r['protectedIds'] = [s['members'][1]['id']]
+        self.assertIn('还差 1 个位置', worker.run_plan(s, r, b)['reason'])
+        r['protectedIds'] = []
+        plan = worker.run_plan(s, r, b)
+        self.assertTrue(all(plan['verification'].values()))
+        self.assertEqual([e['type'] for e in plan['timeline'][0]['events']], ['retire', 'arrival'])
+        self.assertEqual(len(plan['finalRoster']), 2)
+        from xddq_planner.planner import admit, initial_state
+        r['capacity'] = 4
+        s['members'][2]['rate'] = 3
+        env = worker.prepare(worker._planner_input(s, r, b))
+        self.assertEqual(admit(env, initial_state(env), 0, env.currentRates)['remaining'], r['namedIds'])
+
     def test_merge_day_is_an_extra_rating_before_peer_admission(self):
         worker = self.module()
         from xddq_planner.planner import prepare, verify_sequential
@@ -150,7 +227,7 @@ class WorkerTests(unittest.TestCase):
         s, r, b = future_case()
         result = worker.run_plan(s, r, b)
         self.assertEqual(result['month'], 2)
-        self.assertEqual(result['merge']['prefixes'], [1,2,2,2])
+        self.assertEqual(result['merge']['prefixes'], [1,4,4,4])
         self.assertEqual(result['merge']['estimate']['power'], '1598')
         self.assertEqual(result['merge']['estimate']['middle'], 145)
         self.assertEqual(result['timeline'][2]['events'][0]['id'], r['namedIds'][0])
@@ -176,7 +253,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(result['month'], 0)
         self.assertEqual(result['merge']['month'], '2027-01')
         self.assertEqual(result['merge']['estimate']['power'], '1598')
-        self.assertEqual(result['merge']['prefixes'], [1,2,2,2])
+        self.assertEqual(result['merge']['prefixes'], [1,4,4,4])
 
     def test_last_selectable_month_keeps_the_foreign_member_out_until_settlement(self):
         s, r, b = future_case()
@@ -191,7 +268,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(later['timeline'][-2]['date'],'2027-11-01')
         self.assertTrue(all(not step['events'] for step in later['timeline'][:-1]))
 
-    def test_merged_ranks_use_joint_cumulative_cutoffs_not_guild_slots(self):
+    def test_merge_replaces_both_old_ladders_on_the_event_and_not_before(self):
         worker = self.module()
         from xddq_planner.planner import prepare
         s, r, b = future_case()
@@ -204,7 +281,25 @@ class WorkerTests(unittest.TestCase):
         env = prepare(worker._planner_input(s, r, b))
         self.assertEqual([ranks for _,ranks in env.rank_groups(1,{})], [[1,2,3,4],[1,2,3,4]])
         ordered = sorted(s['members'], key=lambda m:int(m['power']), reverse=True)
-        self.assertEqual([env.rates(2,{})[m['id']] for m in ordered], [0,0,1,1,2,2,3,3,4,4])
+        self.assertEqual([env.rates(2,{})[m['id']] for m in ordered], [0,0]+[1]*8)
+
+    def test_64_merge_seven_supremes_gets_one_rank_ladder_even_after_more_settlements(self):
+        worker = self.module()
+        s, r, b = future_case()
+        s['members'] = [dict(id='member_'+str(i).zfill(32),name=str(i),power=str(2000-i*10),
+                             own=i<2,peer=i>=32,rate=4 if i<17 else 3 if i<37 else 2) for i in range(65)]
+        r['namedIds'] = [s['members'][-1]['id']]
+        b['rating']['prefixes'] = [17,37,65,65]
+        s['estimate'].update(lowerPower='1939',power='1940',upperPower='1941')
+        env = worker.prepare(worker._planner_input(s, r, b))
+        for month in [2,3]:
+            self.assertEqual(env.rank_groups(month,{})[0][1], [7,16,31,46])
+            rates = env.rates(month,{})
+            self.assertEqual([rates[m['id']] for m in s['members']], [0]*7+[1]*9+[2]*15+[3]*15+[4]*19)
+        from xddq_planner.model import merged_rank_limits
+        from planner_rank_audit import rank_boundaries
+        for supreme in [0,1,3,4,7,15,45,65]:
+            self.assertEqual(merged_rank_limits(supreme,65), [min(n,65) for n in rank_boundaries(supreme)])
 
     def test_immediate_count_plan_is_normalized_and_verified(self):
         result=self.module().run_plan(snapshot(),request(),bundle())

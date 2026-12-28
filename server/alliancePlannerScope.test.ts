@@ -83,6 +83,20 @@ describe('planner scope', () => {
     expect(build({ results: [pool.results![0]] }).guilds.map(g => g.unionId)).toEqual(['test-a', 'test-b'])
     expect(scope.populationEvidence).toBe('known-catalog-only')
   })
+  it('bounds a small directory-only neighbor without ever supplying historical people or a target', () => {
+    const probe = (size:number, unionId='test-a') => buildPlannerScope({
+      target:{regionId:101,unionId},asOfDay:'2026-11-03',catalog:catalog(),catalogVersion:'fixture',
+      fullUnionPool:{results:[pool.results![0]]}, displayRows:[{id:101,alliances:[
+        {id:'b',unionId:'test-b',name:'旧盟',sourceRegionId:101,totalPower:'10',rank:2,memberCount:size,allianceTag:null},
+      ]}],
+    })
+    const scope = probe(5)
+    expect(scope.issues).toEqual([])
+    expect(scope.guilds[1]).toMatchObject({expectedMembers:5,disposition:'unavailable',queriedAt:null})
+    expect(scope.guildLabels.has('test-b')).toBe(false)
+    expect(probe(6).issues.map(i=>i.code)).toContain('pool_incomplete')
+    expect(probe(5,'test-b').issues.map(i=>i.code)).toContain('pool_incomplete')
+  })
   it('reads limit in 4,3,2,1 order, not current', () => {
     expect(build().currentQuota).toEqual([5, 4, 3, 2])
     expect(build({ results: [{ ...pool.results![0], grade_list: [{ rate: 4, current: 99 }] }] }).currentQuota).toBeNull()

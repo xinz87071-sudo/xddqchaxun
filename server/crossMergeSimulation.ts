@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { OwnedCrossRegion } from '../src/localData/ownedCrossRegions.ts'
-import type { PlannerTarget } from '../shared/alliancePlanner.ts'
+import { mergedRankLimits, type PlannerTarget } from '../shared/alliancePlanner.ts'
 import { simulationAverages, simulationLimit, type SimulationRoster, type SimulationValues } from '../shared/mergeSimulation.ts'
-import type { PlannerScopeEnvelope, resolvePlannerScope } from './alliancePlannerScope.ts'
+import { maxGuildGap, minRosterPercent, type PlannerScopeEnvelope, type resolvePlannerScope } from './alliancePlannerScope.ts'
 import { parseSupremeEstimate } from './alliancePlannerDataRunner.ts'
 import { isMemberPublicId } from './memberPublicId.ts'
 
@@ -22,11 +22,9 @@ const attr = (n: unknown) => (typeof n === 'string' || typeof n === 'number') &&
 /** Rank against the full pair, never the 65 people picked for the hypothetical guild. */
 export function mergedGrades(members: SimulationRoster['members'], values:Record<string, SimulationValues>, supremeLine?:string) {
   const ranked = [...members].sort((a,b) => BigInt(a.power) === BigInt(b.power) ? 0 : BigInt(a.power)>BigInt(b.power) ? -1 : 1)
-  const limits = [4,3,2,1].map(tier => ranked.filter(m => values[m.id].rate! >= tier).length)
-  if (supremeLine) {
-    limits[0] = ranked.filter(m => BigInt(m.power) >= BigInt(supremeLine)).length
-    for (let i=1;i<4;i++) limits[i] = Math.max(limits[i],limits[0])
-  }
+  const supreme = supremeLine ? ranked.filter(m => BigInt(m.power) >= BigInt(supremeLine)).length
+    : ranked.filter(m => values[m.id].rate === 4).length
+  const limits = mergedRankLimits(supreme, ranked.length)
   const grade = (rank:number) => limits.filter(limit => rank <= limit).length
   for (let i=0; i<ranked.length;) {
     let end=i+1
@@ -54,14 +52,18 @@ export function createMergeSimulation(inputs:Inputs) {
     if (!merge || !scope.physicalBounds || merge.size !== a.size*2 || scope.issues.some(i=>i.code==='roster_mismatch')) return null
     const visible = new Map([a,b].flatMap((side,i)=>side.alliances.map(g=>[g.unionId,i===1] as const)))
     if (visible.size!==a.alliances.length+b.alliances.length) return null
-    const completePair = !scope.issues.length && visible.size===scope.guilds.length
+    const directory = scope.guilds
+    const knownPair = !scope.issues.length && visible.size===directory.length && directory.every(g =>
+      visible.has(g.unionId) && g.expectedMembers !== null && (g.disposition === 'unavailable'
+        ? g.expectedMembers > 0 && g.expectedMembers <= maxGuildGap
+        : g.disposition === 'active' && guildLabels.get(g.unionId)?.peer === visible.get(g.unionId)))
     scope.guilds = scope.guilds.filter(g=>g.disposition==='active' && visible.has(g.unionId)
       && guildLabels.get(g.unionId)?.peer === visible.get(g.unionId))
     if (!scope.guilds.length) {
       // The pair still exists, but neither side has a current collection.
       return {day:scope.asOfDay, version:digest([scope.asOfDay,left,right,[]]), members:[]}
     }
-    if (!includeAnalysis || !completePair) delete scope.referenceGuilds
+    if (!includeAnalysis || !knownPair) delete scope.referenceGuilds
     const [data,labels] = await Promise.all([inputs.read(scope,signal,includeAnalysis), inputs.serverLabels()])
     if (data.day!==scope.asOfDay || !Array.isArray(data.members) || data.members.length>10000 || inputs.day()!==day) return null
     const allowed = new Map(scope.guilds.map(g=>[g.unionId,g]))
@@ -82,7 +84,7 @@ export function createMergeSimulation(inputs:Inputs) {
       members.push({id, unionId:guild.unionId, name:row.name.slice(0,100), power:row.power,
         serverLabel:labels.get(row.serverId) || '区服 ' + row.serverId})
       if (!includeAnalysis) continue
-      counts.set(guild.unionId,(counts.get(guild.unionId) ?? 0)+1)
+      if (row.rate != null) counts.set(guild.unionId,(counts.get(guild.unionId) ?? 0)+1)
       values[id] = {rate:row.rate, mergedRate:null, damageBuff:attr(row.damageBuff), damageReduction:attr(row.damageReduction),
         strongHeal:attr(row.strongHeal), weakHeal:attr(row.weakHeal)}
     }
@@ -91,11 +93,20 @@ export function createMergeSimulation(inputs:Inputs) {
     const version = digest([scope.asOfDay,left,right,members])
     if (!includeAnalysis) return {day:scope.asOfDay, version, members}
     const supremeLine = merge.size===64 && data.estimate ? parseSupremeEstimate(data.estimate).power : undefined
-    const forecast = completePair && members.length>0 && (merge.size !== 64 || Boolean(supremeLine)) && visible.size===allowed.size
-      && scope.guilds.every(g => (counts.get(g.unionId) ?? 0)===g.expectedMembers)
-      && members.every(m => values[m.id].rate!=null)
-    if (forecast) mergedGrades(members,values,supremeLine)
-    return {day:scope.asOfDay, version, members, analysis:{values,forecast,...(forecast && supremeLine ? {supremeLine} : {})}}
+    // Never treat an unknown grade as cloud, or rank an unrated player using
+    // a selection-specific pool. The power list remains usable for comparison.
+    const rated = members.filter(m => values[m.id].rate != null)
+    const actual = new Map<string,number>()
+    for (const m of members) actual.set(m.unionId,(actual.get(m.unionId) ?? 0)+1)
+    const gaps = directory.map(g => Math.max(g.expectedMembers ?? 0, actual.get(g.unionId) ?? 0) - (counts.get(g.unionId) ?? 0))
+    const missingMembers = gaps.reduce((sum,n)=>sum+n,0)
+    const forecast = knownPair && (merge.size !== 64 || Boolean(supremeLine))
+      && new Set(rated.map(m => visible.get(m.unionId))).size === 2
+      && gaps.every(n => n <= maxGuildGap)
+      && rated.length * 100 >= (rated.length + missingMembers) * minRosterPercent
+    if (forecast) mergedGrades(rated,values,supremeLine)
+    return {day:scope.asOfDay, version, members, analysis:{values,forecast,
+      ...(forecast && missingMembers ? {missingMembers} : {}), ...(forecast && supremeLine ? {supremeLine} : {})}}
   }
 }
 

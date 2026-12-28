@@ -41,7 +41,8 @@ def _planner_input(snapshot, request, bundle):
             raise ValueError('planner_invalid_input')
         power_int(m['power']); seen.add(m['id'])
     own = [m for m in members if m['own']]
-    if not own or len(own) > 200:
+    reserved = snapshot.get('reservedOwn', 0)
+    if not own or type(reserved) is not int or not 0 <= reserved <= 5 or len(own) + reserved > 200:
         raise ValueError('planner_invalid_input')
     for key in ('namedIds','protectedIds'):
         ids=request[key]
@@ -97,7 +98,7 @@ def _planner_input(snapshot, request, bundle):
                      'memberCount':len(rows),'topMembers':[{'id':m['id'],'power':m['power']} for m in rows]}}]},
        'cohorts':{'day':day,'_localPolicy':policy,'reserveRecoveryPercent':RECOVERY_PERCENT},
        '_localPolicy':policy,'baseQuotas':policy.base,
-       'capacity':request['capacity'],'current':request['currentQuota'],
+       'capacity':request['capacity'],'reservedOwn':reserved,'current':request['currentQuota'],
        'arrivals':counts,'named':[{'id':mid} for mid in request['namedIds']],
        'lockedIds':request['protectedIds'],'memberGrowth':{},'specialGrowth':[]}
     if merge:

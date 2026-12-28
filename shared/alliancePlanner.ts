@@ -9,6 +9,12 @@ export interface PlannerTarget { regionId: number; unionId: string; mergeMonth?:
 export interface PlannerMerge {
   month: string; date?: string; offset: number; size: number; local: string; peer: string
 }
+
+/** One merged leaderboard, not the sum of two old planes' grade counts. */
+export function mergedRankLimits(supreme:number, population:number) {
+  const peakEnd = Math.max(13, supreme + 9)
+  return [supreme, peakEnd, peakEnd + 15, peakEnd + 30].map(end => Math.min(end,population))
+}
 export function validMergeDate(value: string) {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value))
     && new Date(value).toISOString().slice(0,10) === value
@@ -51,6 +57,8 @@ export interface PlannerReadiness {
     activeMembers: number
     ratedMembers: number
     ownMembers: number
+    missingMembers?: number
+    reservedOwn?: number
     backfillPoints: number
     projectedPoints: number
     unprovenPoints: number
@@ -88,7 +96,7 @@ export interface PlannerTimeline {
   events: Array<{ type: 'retire' | 'arrival' | 'quota'; id?: string; label?: string; tier?: number; from?: number; to?: number; count?: number }>
 }
 export interface PlannerAdvice {
-  coverage?: { completeGuilds: number; expectedGuilds: number | null; excludedGuilds: number }
+  coverage?: { completeGuilds: number; expectedGuilds: number | null; excludedGuilds: number; missingMembers?: number; reservedOwn?: number }
   referenceCount: number
   personalCount: number
   nearCount: number

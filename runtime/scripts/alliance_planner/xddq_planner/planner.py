@@ -135,6 +135,7 @@ class Env:
         self.members = members
         self.actors = actors
         self.ownIds = own_ids
+        self.reserved_own = p.get("reservedOwn", 0)
         self.targetIds = target_ids
         self.targets = targets
         self.byId = by_id
@@ -168,6 +169,15 @@ class Env:
 
     # ---------- 世界与评级 ----------
 
+    def quota_counts(self, team, rates):
+        counts = count_grades(team, rates)
+        if counts and self.reserved_own:
+            # An unverified occupant can hold any tier. Use upper bounds for
+            # quota decisions only, never invent an actor or a displayed grade.
+            for tier in range(4):
+                counts[tier] += self.reserved_own
+        return counts
+
     def period_date(self, period: int) -> str:
         return self.periods[period]
 
@@ -186,12 +196,20 @@ class Env:
             days = self.period_days(k)
             target_override = self.p.get("targetGrowthOverride")
             line_growth = self.p.get("lineGrowth")
+            policy = self.p.get("_localPolicy")
 
             def scale(m: dict) -> dict:
                 power = m.get("power")
                 if power is None:
                     return {**m}
                 percent = target_override if m["id"] in self.targetIds else line_growth
+                # The site model is nondecreasing. Once a supported step takes
+                # an uninvolved rival past the last band, only a lower bound is
+                # known. Never extrapolate them or use a bound for a participant.
+                if (policy is not None and k > 1 and percent is None
+                        and m["id"] not in self.ownIds and m["id"] not in self.targetIds
+                        and int(power) >= policy.bands[-1][1]):
+                    return {**m, "power": None, "rankFloor": power}
                 return {**m, "power": step_power(power, days, percent=percent, cohorts=self.p["cohorts"], member_id=m["id"])}
 
             members = [scale(m) for m in self.worlds[k - 1]["members"]]
@@ -209,38 +227,53 @@ class Env:
             self.merge_estimates[month] = {**estimate, "lowerPower":anchors[0], "power":anchors[1], "upperPower":anchors[2]}
         return self.merge_estimates[month]
 
+    @staticmethod
+    def _rank_pool(rows: list[dict], prefixes: list[int], line: int | None = None, *, merged=False):
+        floors = [int(r["rankFloor"]) for r in rows if "rankFloor" in r]
+        if floors:
+            # Check *after* applying this schedule's powers, on every rating
+            # date. The unknown order within a guaranteed supreme block cannot
+            # affect any grade, tie or participant's rank. Otherwise fail closed.
+            top = max((int(r["power"]) for r in rows if "rankFloor" not in r), default=-1)
+            if (min(floors) <= top or (line is not None and min(floors) < line)
+                    or (line is None and len(floors) > prefixes[0])):
+                raise ValueError("planner_growth_outside_validated_support")
+            for row in rows:
+                if "rankFloor" in row:
+                    row["power"] = row["rankFloor"]  # ordering key only, never a projected power
+        if merged:
+            supreme = sum(int(r["power"]) >= line for r in rows) if line is not None else prefixes[0]
+            prefixes = model.merged_rank_limits(supreme, len(rows))
+        return rows, prefixes
+
     def rank_groups(self, month: int, powers: dict):
         """One ranking pool per plane before the merge; a joint pool afterwards."""
         self.ensure_world(month)
         rows = [{**m, "power": powers.get(m["id"], m["power"])} for m in self.worlds[month]["members"]]
         if month < self.merge_month:
-            return [([r for r in rows if (r["id"] in self.peer_ids) == peer], self.side_prefixes[peer])
+            return [self._rank_pool([r for r in rows if (r["id"] in self.peer_ids) == peer], self.side_prefixes[peer])
                     for peer in (False, True)]
         prefixes = self.p["_localPolicy"].prefixes
-        if self.p.get("estimate"):
-            # The whole shared segment determines the power line. Only this
-            # pair's actual population above that line occupies rank slots.
-            line = int(self.projected_estimate(month)["power"])
-            supreme = sum(int(r["power"]) >= line for r in rows)
-            prefixes = [supreme, *(max(supreme, v) for v in prefixes[1:])]
-        return [(rows, prefixes)]
+        # Only this pair's population above the shared line occupies rank slots.
+        line = int(self.projected_estimate(month)["power"]) if self.p.get("estimate") else None
+        return [self._rank_pool(rows, prefixes, line, merged=bool(self.merge_month))]
 
     def rates(self, month: int, powers: dict[str, Any]) -> Rates:
         if month == 0:
             return Rates(self.currentRates)
-        cache_key = (month, tuple(str(powers.get(a["id"], a["minimumPower"])) for a in self.actors))
+        # Omitted powers use the projected world, not the day-zero roster.
+        cache_key = (month, tuple(powers.get(a["id"]) for a in self.actors))
         cached = self.rateCache.get(cache_key)
         if cached is not None:
             return cached
-        self.ensure_world(month)
-        world = self.worlds[month]
-
-        def replace(m: dict) -> dict:
-            return {**m, "power": powers.get(m["id"], m.get("power"))}
-
-        rows = [] if self.merge_month else [replace(m) for m in world["members"]]
-        pool_model = self.model
         if self.model.get("_localPolicy") is None:
+            self.ensure_world(month)
+            world = self.worlds[month]
+
+            def replace(m: dict) -> dict:
+                return {**m, "power": powers.get(m["id"], m.get("power"))}
+
+            rows = [replace(m) for m in world["members"]]
             top = {m["id"]: replace(m) for m in world["pool"]}
             for row in rows:
                 if row["id"] in self.ownIds or row["id"] in self.targetIds:
@@ -250,13 +283,14 @@ class Env:
                 **self.model,
                 "pool": {**self.model.get("pool", {}), "topMembers": top_members},
             }
-        if self.merge_month:
+            result = model.forecast(rows, pool_model=pool_model)
+        else:
             result = {"byMember": {}}
             for group, prefixes in self.rank_groups(month, powers):
                 rated = self.p["_localPolicy"].forecast(group, prefixes=prefixes)
                 result["byMember"].update(rated["byMember"])
-        else:
-            result = model.forecast(rows, pool_model=pool_model)
+                if not self.merge_month:
+                    result["line"] = rated["line"]
         possibilities: dict[str, list[int]] = {}
         for mid, grades in (result.get("byMember") or {}).items():
             possibilities[mid] = sorted(4 - g for g in grades)
@@ -403,7 +437,7 @@ def admit(env: Env, state: dict, month: int, rates: Rates) -> dict:
     retired_order = list(dict.fromkeys(state.get("retired") or []))
     retired = set(retired_order)
     events: list[dict] = []
-    needed = max(0, len(team) + len(remaining) - p["capacity"])
+    needed = max(0, len(team) + env.reserved_own + len(remaining) - p["capacity"])
     eligible = [
         m for m in env.members
         if m["id"] in team and m["currentTier"] == 4 and rates.get(m["id"]) == 4
@@ -425,13 +459,13 @@ def admit(env: Env, state: dict, month: int, rates: Rates) -> dict:
     for mid in ordered:
         if month < env.merge_month and mid in env.peer_ids:
             continue
-        if len(team) >= p["capacity"]:
+        if len(team) + env.reserved_own >= p["capacity"]:
             break
         tier = rates.get(mid)
         possible = possible_grades(rates, mid)
         if not isinstance(tier, int) or not possible:
             continue
-        counts = count_grades(team, rates)
+        counts = env.quota_counts(team, rates)
         if counts is None:
             continue
         need = [0, 0, 0, 0, 0]
@@ -758,7 +792,7 @@ def presentation_timeline(env: Env, steps: list[dict]) -> list[dict]:
                 quota[e["from"]] -= 1
                 quota[e["to"]] += 1
             elif e["type"] == "arrival":
-                counts = count_grades(team, rates)
+                counts = env.quota_counts(team, rates)
                 e["availableBefore"] = [
                     {"tier": t, "slots": None if t == 4 else max(0, quota[t] - (counts[t] if counts else 0))}
                     for t in (e.get("tiers") or [e["tier"]])
@@ -778,9 +812,9 @@ def presentation_timeline(env: Env, steps: list[dict]) -> list[dict]:
         prior_counts = count_grades(prior_team, prior_rates)
         cb = counts_before or [0] * 5
         pc = prior_counts or cb
-        free_before = [max(0, quota_before[t] - cb[t]) for t in range(4)]
+        free_before = [max(0, quota_before[t] - cb[t] - env.reserved_own) for t in range(4)]
         vacancy_change = [
-            free_before[t] - max(0, quota_before[t] - pc[t]) for t in range(4)
+            free_before[t] - max(0, quota_before[t] - pc[t] - env.reserved_own) for t in range(4)
         ]
         out.append({
             **at,
@@ -794,7 +828,7 @@ def presentation_timeline(env: Env, steps: list[dict]) -> list[dict]:
             "countsAfter": counts_after,
             "quotaBefore": quota_before,
             "quotaAfter": quota[:],
-            "freeAfter": [max(0, quota[t] - (counts_after[t] if counts_after else 0)) for t in range(4)],
+            "freeAfter": [max(0, quota[t] - (counts_after[t] if counts_after else 0) - env.reserved_own) for t in range(4)],
             "joinedTotal": sum(1 for t in env.targets if t["id"] in team),
         })
         # 展示顺序固定为当月妖力从高到低，避免 Python set 的随机遍历影响输出。
@@ -817,7 +851,7 @@ def defer_retirements(env: Env, steps: list[dict]) -> list[dict]:
     """
     if len(steps) < 2:
         return steps
-    occupied = len(env.ownIds)
+    occupied = len(env.ownIds) + env.reserved_own
     spare, candidates = [], []
     for i, step in enumerate(steps):
         for event in step.get("events", []):
@@ -982,7 +1016,7 @@ def verify_sequential(env: Env, plan: dict) -> dict:
                 if any(type(e.get(k)) is not int or not 0 <= e[k] <= 3 for k in ("from", "to")) \
                         or type(e.get("count")) is not int or e["count"] != 1:
                     raise ValueError("名额移动参数无效")
-                counts = count_grades(team, rates)
+                counts = env.quota_counts(team, rates)
                 if not counts or quota[e["from"]] <= counts[e["from"]] or e["from"] == e["to"] \
                         or (e["to"] < e["from"] and quota[e["to"]] >= p.get("baseQuotas", BASE_QUOTAS)[e["to"]]):
                     raise ValueError("名额移动不可执行")
@@ -999,14 +1033,14 @@ def verify_sequential(env: Env, plan: dict) -> dict:
                     raise ValueError("对面成员不能在合区前入盟")
                 tier = rates.get(e["id"])
                 options = possible_grades(rates, e["id"])
-                counts = count_grades(team, rates)
+                counts = env.quota_counts(team, rates)
                 if e["id"] not in env.targetIds or e["id"] in arrived or e["id"] in team \
-                        or tier != e["tier"] or len(team) >= p["capacity"] \
+                        or tier != e["tier"] or len(team) + env.reserved_own >= p["capacity"] \
                         or any(t != 4 and (not counts or quota[t] < counts[t] + 1) for t in options):
                     raise ValueError("目标入盟的等级、名额或人数条件不满足")
                 team.add(e["id"])
                 arrived.add(e["id"])
-        if len(team) > p["capacity"]:
+        if len(team) + env.reserved_own > p["capacity"]:
             raise ValueError("妖盟总人数超限")
         next_holds = set(steps[index+1].get("holds", [])) if index+1 < len(steps) else set()
         pending, paid = reserve.settle(pending, team, next_holds)

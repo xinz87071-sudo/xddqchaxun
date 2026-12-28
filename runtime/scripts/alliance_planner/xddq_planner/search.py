@@ -203,7 +203,7 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
         and m["id"] not in env.targetIds
         and not any(r["id"] == m["id"] for r in env.specials)
     )
-    retained = len(initial["team"]) - eligible_cloud
+    retained = len(initial["team"]) + env.reserved_own - eligible_cloud
     required = retained + len(initial["remaining"])
     capacity = env.p["capacity"]
     if required > capacity:
@@ -407,7 +407,7 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
         if cached is not None and cached[0] is s:
             return cached[1]
         rates = env.rates(s["month"], s["powers"])
-        counts = count_grades(set(s["team"]), rates)
+        counts = env.quota_counts(set(s["team"]), rates)
         pressure = 0
         for mid in s["remaining"]:
             t = rates.get(mid)

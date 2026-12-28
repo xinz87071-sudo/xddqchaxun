@@ -51,6 +51,22 @@ const input = async (id: string, value: string) => act(async () => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value)
   el.dispatchEvent(new Event('input', { bubbles: true }))
 })
+it('keeps partial rosters selectable but does not offer unknown own seats as vacancies', async () => {
+  const data = response()
+  data.readiness.counts = {...data.readiness.counts,missingMembers:3,reservedOwn:1}
+  h.members.mockResolvedValue(data)
+  await act(async () => root.render(<AlliancePlannerPage />))
+  await chooseGuilds('test-b')
+  await press('.pc-member-card')
+  await click('完成')
+  await input('#ap-capacity','2')
+  expect(container.textContent).toContain('参考名单缺 3 人')
+  expect(container.textContent).toContain('本盟另预留 1 个位置')
+  expect(button('开始规划').disabled).toBe(true)
+  await input('#ap-capacity','3')
+  expect(button('开始规划').disabled).toBe(false)
+})
+
 it('restores the last successful guild before preflight and keeps it on edits, failed preflight and cancelled replan', async () => {
   const previous = { regionId:102, unionId:'last' }
   h.saved.mockResolvedValue({id:'old', status:'succeeded', target:previous, result:{...result,target:previous}})
@@ -156,7 +172,9 @@ it('previews a real-size shared sample, keeps eligible recruits on a date change
   await click('未来合区')
   expect(h.members.mock.calls.at(-1)?.[0]).toEqual({...target,mergeMonth:'2026-12'})
   expect(button('按评级人数')).toBeUndefined()
-  expect(container.textContent).toContain('共享区域实采至尊 120 人，预估保留 56–60 人')
+  const mergeHeader = container.querySelector('.ap-merge')?.textContent
+  expect(mergeHeader).toContain('64 合区模拟')
+  expect(mergeHeader).not.toMatch(/共享区域实采至尊|预估保留|参考线/)
   await chooseGuilds('test-b')
   expect(container.querySelector('.pc-member-card')?.textContent).toContain('对面')
   await press('.pc-member-card')

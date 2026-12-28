@@ -12,6 +12,7 @@ export interface PlannerDataAudit {
 }
 export interface PlannerRawMember { playerId: string; regionId: number; serverId: number; unionId: string; name: string; power: string; rate: number; own: boolean; growthBps?: number }
 export interface PlannerRawSnapshot {
+  reservedOwn?: number
   estimate?: PlannerSupremeEstimate
   asOfDay: string; ratingMonth: string; scopeKey: string; catalogVersion: string; target: PlannerScopeEnvelope['target']
   currentQuota: number[]; populationEvidence: PlannerReadiness['populationEvidence']; snapshotVersion: string; members: PlannerRawMember[]
@@ -58,10 +59,12 @@ function parseResult(raw: unknown): PlannerDataAudit {
   const result: PlannerDataAudit = { schemaVersion: 1, dataDay: data.dataDay as string | null,
     snapshotVersion: data.snapshotVersion, dataState: data.dataState as 'ready' | 'blocked',
     counts: { expectedGuilds: counts.expectedGuilds === null ? null : number('expectedGuilds'),
+      ...(counts.missingMembers !== undefined ? {missingMembers:number('missingMembers'), reservedOwn:number('reservedOwn')} : {}),
       completeGuilds: number('completeGuilds'), activeMembers: number('activeMembers'), ratedMembers: number('ratedMembers'),
       ownMembers: number('ownMembers'), backfillPoints: number('backfillPoints'), projectedPoints: number('projectedPoints'), unprovenPoints: number('unprovenPoints') }, issues }
   if ((result.dataState === 'ready' && (issues.length > 0 || result.counts.expectedGuilds === null || result.dataDay === null))
       || (result.dataState === 'blocked' && issues.length === 0)
+      || (result.counts.reservedOwn ?? 0) > (result.counts.missingMembers ?? 0)
       || result.counts.ratedMembers > result.counts.activeMembers || result.counts.ownMembers > result.counts.activeMembers
       || (result.counts.expectedGuilds !== null && result.counts.completeGuilds > result.counts.expectedGuilds)) {
     throw new PlannerProcessError('planner_invalid_result')
@@ -123,8 +126,10 @@ export function createPlannerDataRunner(config: { python: string; scriptPath: st
         return { playerId: m.playerId, regionId: Number(m.regionId), serverId: Number(m.serverId), unionId: m.unionId, name: m.name, power: m.power, rate: Number(m.rate), own: m.own,
           ...(m.growthBps !== undefined ? { growthBps: Number(m.growthBps) } : {}) }
       })
-      if (members.filter(m => m.own).length !== audit.counts.ownMembers) throw new PlannerProcessError('planner_invalid_result')
+      if (!audit.counts.ownMembers || members.filter(m => m.own).length !== audit.counts.ownMembers
+          || members.length !== audit.counts.ratedMembers || (audit.counts.reservedOwn ?? 0) > 5) throw new PlannerProcessError('planner_invalid_result')
       return { audit, snapshot: { asOfDay: scope.asOfDay, ratingMonth: scope.ratingMonth, scopeKey: scope.scopeKey,
+        ...(audit.counts.reservedOwn ? {reservedOwn:audit.counts.reservedOwn} : {}),
         catalogVersion: scope.catalogVersion, target: { ...scope.target }, currentQuota: [...scope.currentQuota!],
         populationEvidence: scope.populationEvidence, snapshotVersion: audit.snapshotVersion, members,
         ...(scope.referenceGuilds ? {estimate:parseSupremeEstimate(s.estimate)} : {}) } }

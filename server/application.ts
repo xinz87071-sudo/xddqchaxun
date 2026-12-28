@@ -9140,7 +9140,7 @@ export function createWendingtaiApplication(): WendingtaiApplication {
     const projection = await getCrossProjectionCache().read()
     const version = await readCrossProjectionVersion(plannerPaths)
     const fullUnionPool = await readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {})
-    const scope = resolvePlannerScope({ target, asOfDay, catalog: projection.snapshot.catalog,
+    const scope = resolvePlannerScope({ target, asOfDay, catalog: projection.snapshot.catalog, displayRows: projection.snapshot.rows,
       catalogVersion: createHash('sha256').update(version.key).digest('hex'), fullUnionPool,
       mountains: target.mergeMonth ? (await readJson<ReferenceUnionIndex>(plannerPaths.mountains, {})).mountains : undefined,
       excludedUnionIds: siteAuth.excludedAllianceIds() })

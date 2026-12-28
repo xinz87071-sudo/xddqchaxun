@@ -57,6 +57,45 @@ it('requires reciprocal, equal-tier visible planes and excludes hidden or out-of
   expect(partial?.analysis?.forecast).toBe(false)
 })
 
+it('forecasts a 447/452 pair using the shared line and keeps incomplete ratings out of the grade pool', async () => {
+  const {rows,signal} = fixture()
+  for (const side of rows) side.size=32
+  const sizes = [68,68,64,53,5,68,65,61]
+  const directory = sizes.map((memberCount,i) => ({
+    ...rows[i<5?0:1].alliances[0], id:'g'+i, unionId:'g'+i, memberCount,
+  }))
+  rows[0].alliances = directory.slice(0,5)
+  rows[1].alliances = directory.slice(5)
+  const members = directory.flatMap((g,i)=>Array.from({length:i===4?0:g.memberCount},(_,j)=>({
+    unionId:g.unionId, regionId:g.sourceRegionId, serverId:310000+g.sourceRegionId-100,
+    playerId:g.id+'-'+j,name:'成员',power:String(2000-i*100-j),rate:(j%5) as number|null,
+  })))
+  const estimate = {observed:120,low:56,middle:58,high:60,lowerPower:'1800',power:'1900',upperPower:'2000'}
+  const load = createMergeSimulation({day:()=>day, regions:async()=>({rows}),publicId,serverLabels:async()=>new Map(),
+    resolve:async(target,asOfDay)=>({
+      target,asOfDay,ratingMonth:'2026-12',catalogVersion:'fixture',scopeKey:'test',currentQuota:null,issues:[],
+      excludedGuilds:0,physicalBounds:{bid:310001,eid:310002,sequenceKey:'fixture'},sourceRegionIds:[101,102],
+      merge:{size:64,local:'A',peer:'B',month:'2027-01',offset:1},populationEvidence:'known-catalog-only',
+      referenceGuilds:[['g0',310001,310002]],
+      guilds:directory.map((g,i)=>({unionId:g.unionId,disposition:i===4?'unavailable' as const:'active' as const,
+        sourceRegionIds:[g.sourceRegionId],homeServerId:null,queriedAt:i===4?null:day,expectedMembers:g.memberCount})),
+      guildLabels:new Map(directory.filter(g=>g.id!=='g4').map(g=>[g.unionId,{peer:g.sourceRegionId===102,
+        regionLabel:'区',unionName:g.name,bounds:[310001,310002] as [number,number]}])),
+    }),
+    read:async scope=>({day,members,estimate:scope.referenceGuilds ? estimate : null}),
+  })
+  const roster = (await load(1,2,signal))!
+  expect(roster.members).toHaveLength(447)
+  expect(roster.analysis).toMatchObject({forecast:true,missingMembers:5,supremeLine:'1900'})
+  expect(Object.values(roster.analysis!.values).filter(m=>m.mergedRate===4)).toHaveLength(69)
+  members[0].rate = null
+  const partial = (await load(1,2,signal))!
+  expect(partial.analysis).toMatchObject({forecast:true,missingMembers:6})
+  expect(partial.analysis!.values[publicId(101,'g0','g0-0')].mergedRate).toBeNull()
+  members.splice(0,6)
+  expect((await load(1,2,signal))?.analysis?.forecast).toBe(false)
+})
+
 it('keeps the free list separate, binds charges to its version and sends no per-player attributes', async () => {
   const {load,raw,signal} = fixture()
   const spend = vi.fn(() => true)
@@ -111,6 +150,22 @@ it('uses the five-minute account window independent of selection order, with no 
   } finally { db.close() }
 })
 
+it('uses one ladder for a merged top 65 instead of keeping 30 peak members from two old planes', () => {
+  const players = Array.from({length:65},(_,i)=>({
+    id:String(i), unionId:i%2?'a':'b', name:'同名', serverLabel:'服', power:String(1000-i),
+  }))
+  const values:Record<string,SimulationValues> = {}
+  players.forEach((m,i)=>{values[m.id]={rate:i<18?4:i<37?3:2,mergedRate:null}})
+  mergedGrades([...players].reverse(),values,'994')
+  const grades = () => players.map(m=>values[m.id].mergedRate)
+  expect([4,3,2,1,0].map(n=>grades().filter(rate=>rate===n).length)).toEqual([7,9,15,15,19])
+  mergedGrades(players,values,'998')
+  expect([4,3,2,1,0].map(n=>grades().filter(rate=>rate===n).length)).toEqual([3,10,15,15,22])
+  players[16].power = players[15].power
+  mergedGrades(players,values,'994')
+  expect(grades().slice(14,18)).toEqual([3,null,null,2])
+})
+
 it('uses full-plane integer order, shared 64-merge threshold and unresolved boundary ties', () => {
   const players: SimulationRoster['members'] = [5,4,3,2,1].map((power,i) => ({
     id:String(i), unionId:'u', name:'同名', serverLabel:'服', power:String(9007199254740992n+BigInt(power)),
@@ -118,8 +173,8 @@ it('uses full-plane integer order, shared 64-merge threshold and unresolved boun
   const values: Record<string,SimulationValues> = {}
   players.forEach((m,i)=>{ values[m.id]={rate:[0,2,3,4,4][i],mergedRate:null} })
   mergedGrades([...players].reverse(),values,'9007199254740997')
-  expect(players.map(m=>values[m.id].mergedRate)).toEqual([4,3,3,2,0])
-  players[3].power=players[2].power
+  expect(players.map(m=>values[m.id].mergedRate)).toEqual([4,3,3,3,3])
+  players[2].power=players[1].power
   mergedGrades(players,values)
-  expect(players.map(m=>values[m.id].mergedRate)).toEqual([4,4,null,null,0])
+  expect(players.map(m=>values[m.id].mergedRate)).toEqual([4,null,null,3,3])
 })
