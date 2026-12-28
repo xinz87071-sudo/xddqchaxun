@@ -114,8 +114,9 @@ it('accepts exact merge dates, normalizes month starts and rejects ambiguous or 
     expect((await f.request('GET',admin,url+value)).status).toBe(400)
   }
 })
-it('keeps mini tokens outside this website-only endpoint', () => {
-  expect(isMiniAllowedLocalDataPath(base, 'GET')).toBe(false)
+it('allows mini readiness reads but not changes', () => {
+  expect(isMiniAllowedLocalDataPath(base, 'GET')).toBe(true)
+  expect(isMiniAllowedLocalDataPath(base, 'POST')).toBe(false)
 })
 it('aborts a live disconnected request and removes listeners', async () => {
   const f = fixture()

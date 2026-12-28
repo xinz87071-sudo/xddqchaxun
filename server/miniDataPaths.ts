@@ -9,6 +9,22 @@ const EXACT_MINI_DATA_PATHS: Record<string, string> = {
   '/api/mini/data/compare': '/local-data/compare',
 }
 
+// Keep new mini business operations separate from review/read-only grants.
+const plannerRoot = '/local-data/alliance-planner'
+const jobRoute = /^\/local-data\/alliance-planner\/jobs\/[0-9a-f-]{36}$/
+export function isMiniPlanningPath(path: string, method: string | undefined) {
+  if (path === '/local-data/cross/merge-simulation') return method === 'GET' || method === 'POST'
+  if (jobRoute.test(path)) return method === 'GET' || method === 'DELETE'
+  if (path === plannerRoot + '/jobs') return method === 'POST'
+  return method === 'GET' && ['readiness','members','saved'].some(key => path === plannerRoot + '/' + key)
+}
+
+export function miniPlanningAlias(pathname: string) {
+  if (!pathname.startsWith('/api/mini/data/')) return null
+  const local = '/local-data/' + pathname.slice('/api/mini/data/'.length)
+  return isMiniPlanningPath(local, 'GET') || isMiniPlanningPath(local, 'POST') ? local : null
+}
+
 const MINI_CROSS_GUILD_PATH = /^\/api\/mini\/data\/cross\/(\d+)\/union\/([^/]+)(\/export)?$/
 const MINI_CROSS_POWER_HISTORY_PATH = /^\/api\/mini\/data\/cross\/(\d+)\/([^/]+)\/power-history$/
 const MINI_CROSS_MEMBER_HISTORY_PATH = /^\/api\/mini\/data\/cross\/(\d+)\/([^/]+)\/member\/([^/]+)\/history$/
@@ -36,6 +52,8 @@ export function isPointsReadPath(pathname: string) {
  * routes so both clients use the same authorization and persistent data path.
  */
 export function miniDatabaseDataPath(pathname: string) {
+  const planning = miniPlanningAlias(pathname)
+  if (planning) return planning
   if (EXACT_MINI_DATA_PATHS[pathname]) return EXACT_MINI_DATA_PATHS[pathname]
 
   const guild = pathname.match(MINI_CROSS_GUILD_PATH)
@@ -78,6 +96,7 @@ export function isMiniReadOnlyLocalDataPath(pathname: string) {
 }
 
 export function isMiniAllowedLocalDataPath(pathname: string, method: string | undefined) {
+  if (isMiniPlanningPath(pathname, method)) return true
   if (method === 'GET') return pathname === '/local-data/guild/trends' || pathname === '/local-data/guild/supreme-lines' || isMiniReadOnlyLocalDataPath(pathname)
   return method === 'POST' && LOCAL_CROSS_RATING_ACCOUNT_PATH.test(pathname)
 }

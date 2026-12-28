@@ -1,6 +1,7 @@
 import { manualCaptchaBroker, spawnWithManualCaptcha as spawn, withGameLoginRequest, withoutManualGameLogin } from './manualCaptchaRuntime.ts'
 import { createManualCaptchaRouteHandler } from './manualCaptchaRoutes.ts'
 import { createAlliancePlannerRouteHandler } from './alliancePlannerRoutes.ts'
+import { mergePreviews } from '../shared/mergePreview.ts'
 import { createMergeSimulation, simulationRequest, simulationResponse } from './crossMergeSimulation.ts'
 import type { PlannerTarget } from '../shared/alliancePlanner.ts'
 import { createPlannerReadinessService, plannerShanghaiDay } from './alliancePlannerReadiness.ts'
@@ -67,7 +68,7 @@ import { createAdminUserPasswordResetRouteHandler } from './adminUserPasswordRes
 import { createAdminPersonalMembershipRouteHandler } from './adminPersonalMembershipRoutes.ts'
 import { submitRegistrationDiscovery } from './registrationDiscoverySubmission.ts'
 import { createManagedAllianceRefresh } from './managedAllianceRefresh.ts'
-import { isMiniAllowedLocalDataPath, isMiniReviewAllowedLocalDataPath, isPointsReadPath, miniDatabaseDataPath } from './miniDataPaths.ts'
+import { isMiniAllowedLocalDataPath, isMiniPlanningPath, isMiniReviewAllowedLocalDataPath, isPointsReadPath, miniDatabaseDataPath } from './miniDataPaths.ts'
 import { exchangeMiniCode } from './miniWechat.ts'
 import {
   enforceRequestRateLimit,
@@ -5026,6 +5027,10 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
           const miniToken = requestMiniBearerToken(req)
           const miniIdentity = miniToken ? siteAuth.authenticateMiniToken(miniToken) : null
           const resolvedLocalDataPath = localDataPath || pathname
+          // Planning aliases never fall back to a web cookie (including expired mini tokens).
+          if (localDataPath && isMiniPlanningPath(localDataPath, req.method) && !miniIdentity) {
+            return sendJson(res,401,{error:'authentication_required'})
+          }
           // Review projections are never real website accounts. Only use their
           // read grant after excluding all admin, export and business writes.
           if (miniIdentity?.reviewAccess && !isMiniReviewAllowedLocalDataPath(resolvedLocalDataPath, req.method)) {
@@ -5088,6 +5093,9 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
 
           const plannerUrl = new URL(url)
           plannerUrl.pathname = resolvedLocalDataPath
+          if (miniIdentity && resolvedLocalDataPath.startsWith('/local-data/alliance-planner/') && !premiumUser) {
+            return sendJson(res,403,{error:'membership_required',message:'请绑定有效会员账号后使用合盟规划'})
+          }
           if (await plannerHandler({ req, res, url: plannerUrl, user: authUser })) return
 
           if (req.method === 'GET' && resolvedLocalDataPath === '/local-data/rankings') {
@@ -5375,7 +5383,8 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               message: '请登录后访问',
             })
           }
-          if (!authUser && !(pointAccess && req.method === 'GET' && isPointsReadPath(resolvedLocalDataPath))) {
+          const miniSimulation = miniIdentity && pointAccess && resolvedLocalDataPath === '/local-data/cross/merge-simulation'
+          if (!authUser && !miniSimulation && !(pointAccess && req.method === 'GET' && isPointsReadPath(resolvedLocalDataPath))) {
             return sendJson(res, 403, {
               ok: false,
               error: 'membership_required',
@@ -5883,7 +5892,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             return sendJson(res, 200, result)
           }
 
-          if (pathname === '/local-data/cross/merge-simulation') {
+          if (resolvedLocalDataPath === '/local-data/cross/merge-simulation') {
             if (!premiumAllowed && !pointAccess) return sendJson(res,403,{message:'需要会员或个人积分权限'})
             if (req.method !== 'GET' && req.method !== 'POST') return sendJson(res,405,{message:'请求方式无效'})
             if (!enforceRateLimit(req,res,REQUEST_RATE_LIMITS.ownGuildTrendRead)) return
@@ -5924,6 +5933,13 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             const offset = Math.max(0, Math.floor(cleanNumber(url.searchParams.get('offset')) ?? 0))
             const limit = Math.min(100, Math.max(1, Math.floor(cleanNumber(url.searchParams.get('limit')) ?? 24)))
             const { rows: allRows, mountains, mergeRegions, projection } = await loadOwnedCrossRegions()
+            // Use the same order as the website before mini pagination or filtering.
+            const pairs = localDataPath ? mergePreviews(allRows) : null
+            if (pairs && url.searchParams.has('pairId')) {
+              const pair = pairs.get(Number(url.searchParams.get('pairId')))
+              if (!pair) return sendJson(res,404,{message:'合区范围已更新，请刷新跨服列表'})
+              return sendPointData(pair)
+            }
             const filteredRows = allRows.filter((row) => {
               if (sidMinRaw != null && (row.maxSid == null || row.maxSid < sidMinRaw)) return false
               if (sidMaxRaw != null && (row.minSid == null || row.minSid > sidMaxRaw)) return false
@@ -5943,7 +5959,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             const rows = returnAll ? filteredRows : filteredRows.slice(offset, offset + limit)
             if (pointAccess && rows.length && url.searchParams.get('search') === '1' && query && !spend(searchActivity(query))) return
             return sendPointData({
-              rows,
+              rows: pairs ? rows.map(row=>({...row,mergePreviewLabel:pairs.get(row.id)?.label})) : rows,
               total: filteredRows.length,
               offset: returnAll ? 0 : offset,
               limit: returnAll ? filteredRows.length : limit,

@@ -128,6 +128,11 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
       [`/local-data/cross/1/union/${guild.unionId}/rating-account`, 'POST'],
       ['/local-admin/daily-update-status', 'GET'],
       ['/api/mini/data/guild/trends', 'GET'],
+      ['/api/mini/data/alliance-planner/members', 'GET'],
+      ['/api/mini/data/alliance-planner/saved', 'GET'],
+      ['/api/mini/data/alliance-planner/jobs', 'POST'],
+      ['/api/mini/data/cross/merge-simulation', 'GET'],
+      ['/api/mini/data/cross/merge-simulation', 'POST'],
       [`/api/mini/data/guild/trends?regionId=1&unionId=${visitingGuild.unionId}`, 'GET'],
       ['/api/mini/data/guild/supreme-lines?regionId=1&unionId=3100019999', 'GET'],
       ['/api/mini/account/membership-history', 'GET'],
@@ -411,7 +416,10 @@ it('reuses one review code through real HTTP handlers, serves reads and denies w
     expect(chartRows).toHaveLength(1)
     expect(chartRows[0]).not.toHaveProperty('extra_attributes')
     const attributeSearch = await webData('/search?q=fixture&scope=members')
-    expect(await attributeSearch.json()).toMatchObject({ members: [{ extraAttributes }] })
+    // Both seeded player names contain "fixture". Check the intended player, not a singleton search result.
+    expect(await attributeSearch.json()).toMatchObject({ members: expect.arrayContaining([
+      expect.objectContaining({name:'fixture成员', extraAttributes}),
+    ]) })
     const visitingTrend = await miniRequest(miniTrendPath, result.token)
     expect(visitingTrend.status, await visitingTrend.clone().text()).toBe(200)
     expect(await visitingTrend.json()).toMatchObject({

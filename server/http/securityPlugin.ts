@@ -1,3 +1,4 @@
+import { isMiniPlanningPath, miniPlanningAlias } from '../miniDataPaths.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   applySecurityHeaders,
@@ -51,7 +52,8 @@ function isMiniBearerPath(req: IncomingMessage, pathname: string) {
       typeof req.headers.authorization === 'string' ? req.headers.authorization : '',
     )
   }
-  if (pathname.startsWith('/api/mini/data/') && req.method === 'GET') {
+  const planning = miniPlanningAlias(pathname)
+  if (pathname.startsWith('/api/mini/data/') && (req.method === 'GET' || (planning && isMiniPlanningPath(planning, req.method)))) {
     return /^Bearer\s+[A-Za-z0-9._~-]{1,512}$/i.test(
       typeof req.headers.authorization === 'string' ? req.headers.authorization : '',
     )

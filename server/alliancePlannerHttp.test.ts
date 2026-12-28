@@ -43,13 +43,14 @@ it('mounts protected readiness without upstream traffic and reaps disconnected a
       id: 102, size: 16, min_sid: 1, max_sid: 1, label: '合成测试山17-32', alliances: [{ union_id: peer }],
     }] })
     await put(artifact, { status: 'complete', results: [{ status: 'success', union_id: union, source_region_id: 101,
-      server_id: 310001, alliance_name: '合成测试盟', member_count: 1, total_power_raw: '100', queried_at: stamp,
+      server_id: 310001, alliance_name: '合成测试盟', member_count: 3, total_power_raw: '240', queried_at: stamp,
       grade_list: [4, 3, 2, 1].map(rate => ({ rate, limit: 1 })) },
       { status: 'success', union_id: peer, source_region_id: 102, server_id: 310017,
         alliance_name: '合成对面盟', member_count: 1, total_power_raw: '300', queried_at: stamp }] })
     execFileSync('python', ['-B', path.resolve('runtime/scripts/history_db.py'), '--db-path', path.join(dir, 'history.sqlite3'),
       'import-full-union-pool', '--artifact', path.join(dir, artifact)], { windowsHide: true })
-    // A complete, synthetic same-day baseline exercises data-ready/model-blocked
+    // Two of three members lack power evidence. Planning must keep their seats
+    // and still reach data-ready/model-blocked, then succeed after model approval
     // through the real HTTP, scope, worker and read-only database chain.
     execFileSync('python', ['-B', '-c', `import sqlite3,sys
 from contextlib import closing
@@ -58,7 +59,11 @@ with closing(sqlite3.connect(db)) as c,c:
  c.execute("INSERT INTO member_union_status(region_id,union_id,player_id,server_id,last_power,first_seen_at,last_seen_at) VALUES(101,?,'synthetic-http-1',310001,'100',?,?)",(union,stamp,stamp))
  c.execute("INSERT INTO member_daily_history(player_id,recorded_day,recorded_at,region_id,union_id,server_id,fight_power) VALUES('synthetic-http-1',?,?,101,?,310001,'100')",(day,stamp,union))
  c.execute("INSERT INTO member_monthly_ratings(rating_month,region_id,union_id,player_id,rate,first_success_at,source) VALUES(?,101,?,'synthetic-http-1',0,?,'full-member')",(day[:7],union,stamp))
- c.execute("INSERT INTO member_union_collection_runs VALUES(101,?,?,1)",(union,stamp))
+ for player in ['no-proof-1','no-proof-2']:
+  c.execute("INSERT INTO member_union_status(region_id,union_id,player_id,server_id,last_power,first_seen_at,last_seen_at) VALUES(101,?,?,310001,'70',?,?)",(union,player,stamp,stamp))
+  c.execute("INSERT INTO member_daily_history(player_id,recorded_day,recorded_at,region_id,union_id,server_id,fight_power) VALUES(?,?,?,101,?,310001,'70')",(player,day,stamp,union))
+  c.execute("INSERT INTO member_monthly_ratings(rating_month,region_id,union_id,player_id,rate,first_success_at,source) VALUES(?,101,?,?,0,?,'full-member')",(day[:7],union,player,stamp))
+ c.execute("INSERT INTO member_union_collection_runs VALUES(101,?,?,3)",(union,stamp))
  c.execute("INSERT INTO member_union_status(region_id,union_id,player_id,player_name,server_id,last_power,first_seen_at,last_seen_at) VALUES(102,'${peer}','31001712345','FixturePlayer',310017,'300',?,?)",(stamp,stamp))
  c.execute("INSERT INTO member_monthly_ratings(rating_month,region_id,union_id,player_id,rate,first_success_at,source) VALUES(?,102,'${peer}','31001712345',4,?,'full-member')",(day[:7],stamp))
  c.execute("INSERT INTO member_latest_attributes(player_id,server_id,region_id,union_id,damage_buff,updated_at) VALUES('31001712345',310017,102,'${peer}','123',?)",(stamp,))
@@ -114,7 +119,8 @@ with closing(sqlite3.connect(db)) as c,c:
     const report = await response.json() as PlannerReadiness
     expect(report.dataState).toBe('ready')
     expect(report.status).toBe('blocked')
-    expect(report.counts).toMatchObject({ activeMembers: 1, ratedMembers: 1, ownMembers: 1 })
+    expect(report.counts).toMatchObject({ activeMembers: 1, ratedMembers: 1, ownMembers: 1,
+      unprovenPoints: 2, missingMembers: 2, reservedOwn: 2 })
     // Unlike task planning, this read-only simulation needs neither a growth model nor an entry quota.
     const simulate = base + '/local-data/cross/merge-simulation?regionId=101&peerId=102'
     expect((await fetch(simulate)).status).toBe(401)
@@ -122,7 +128,7 @@ with closing(sqlite3.connect(db)) as c,c:
     expect(simulation.status).toBe(200)
     expect(simulation.headers.get('cache-control')).toContain('no-store')
     const team = await simulation.json() as SimulationRoster
-    expect(team.members).toHaveLength(2)
+    expect(team.members).toHaveLength(4) // simulation only requires same-day member status
     expect(JSON.stringify(team)).not.toMatch(/synthetic-http-|31001712345/)
     expect(team.analysis?.values[team.members.find(m=>m.unionId===peer)!.id]).toMatchObject({rate:4,damageBuff:123})
     expect(team.analysis?.forecast).toBe(true)
@@ -132,6 +138,7 @@ with closing(sqlite3.connect(db)) as c,c:
     expect(result.headers.get('x-wendingtai-points')).toBeNull()
     expect(await result.json()).toMatchObject({averages:expect.arrayContaining([{key:'damageBuff',count:1,mean:12.3}])})
     const fixtureAuth = new SiteAuthService({authDbPath:path.join(dir,'auth.sqlite3'), historyDbPath:path.join(dir,'history.sqlite3')})
+    let memberCookie = '', memberBearer = ''
     try {
       const username = 'fixture_points'
       const pass = 'Test' + randomBytes(10).toString('hex') + '9'
@@ -143,7 +150,29 @@ with closing(sqlite3.connect(db)) as c,c:
       const account = {Cookie:signedIn.headers.get('set-cookie')!.split(';')[0],Origin:base}
       expect((await fetch(simulate,{headers:account})).status).toBe(403)
       const guest = fixtureAuth.issueMiniToken('simulation-fixture')
-      fixtureAuth.loginMiniAccount(guest.token,username,pass)
+      const mini = base + '/api/mini/data'
+      const miniHeaders = {Authorization:'Bearer '+guest.token, 'Content-Type':'application/json'}
+      const miniPlan = mini + '/alliance-planner'
+      const miniSim = mini + '/cross/merge-simulation?regionId=101&peerId=102'
+      expect((await fetch(miniPlan+'/members', {headers})).status).toBe(401)
+      expect((await fetch(miniPlan+'/members', {headers:miniHeaders})).status).toBe(403)
+      const pairList = await fetch(mini+'/cross/regions?limit=1',{headers:miniHeaders})
+      expect(await pairList.json()).toMatchObject({rows:[{mergePreviewLabel:'32合预览 · 01'}]})
+      const board = await fetch(mini+'/cross/regions?pairId=102',{headers:miniHeaders})
+      expect(board.headers.has('x-wendingtai-points')).toBe(false)
+      expect(await board.json()).toMatchObject({label:'32合预览 · 01',sides:[{id:101},{id:102}]})
+      const freeList = await fetch(miniSim,{headers:miniHeaders})
+      expect(freeList.status).toBe(200)
+      expect(await freeList.json()).toEqual({members:team.members,version:team.version,day:team.day})
+      const miniPost = await fetch(miniSim,{method:'POST',headers:{...miniHeaders,'x-wendingtai-visit':randomBytes(12).toString('hex')},
+        body:JSON.stringify({version:team.version,ids:[team.members[0].id]})})
+      expect(miniPost.status).toBe(200)
+      expect(miniPost.headers.get('x-wendingtai-points')).toBe('charged')
+      const boundSession = fixtureAuth.loginMiniAccount(guest.token,username,pass)
+      miniHeaders.Authorization = 'Bearer '+boundSession.token
+      memberCookie = account.Cookie
+      memberBearer = miniHeaders.Authorization
+      expect((await fetch(miniPlan+'/members',{headers:miniHeaders})).status).toBe(403)
       const free = await fetch(simulate,{headers:account})
       expect(free.status).toBe(200)
       expect(free.headers.has('x-wendingtai-points')).toBe(false)
@@ -156,7 +185,11 @@ with closing(sqlite3.connect(db)) as c,c:
       const charged = await simulationPost(ids)
       expect(charged.status).toBe(200)
       expect(charged.headers.get('x-wendingtai-points')).toBe('charged')
-      expect(charged.headers.get('x-wendingtai-points-remaining')).toBe('4')
+      expect(charged.headers.get('x-wendingtai-points-remaining')).toBe('3') // two different selections
+      const replay = await fetch(miniSim,{method:'POST',headers:{...miniHeaders,'x-wendingtai-visit':randomBytes(12).toString('hex')},
+        body:JSON.stringify({version:team.version,ids:[...ids].reverse()})})
+      expect(replay.status).toBe(200)
+      expect(replay.headers.has('x-wendingtai-points')).toBe(false)
       const repeat = await simulationPost([...ids].reverse())
       expect(repeat.headers.has('x-wendingtai-points')).toBe(false)
       expect(await repeat.json()).toEqual(await charged.json())
@@ -176,6 +209,19 @@ with closing(sqlite3.connect(db)) as c,c:
       const saved = await fetch(planner + '/saved', {headers:account})
       expect(saved.status).toBe(200)
       expect(await saved.json()).toEqual({job:null})
+      const miniRoster = await fetch(miniPlan+'/members'+memberTarget, {headers:miniHeaders})
+      expect(miniRoster.status).toBe(200)
+      expect(await miniRoster.json()).toMatchObject({members:[{unionId:union,own:true}],
+        readiness:{counts:{unprovenPoints:2,reservedOwn:2}}})
+      const posted = await fetch(miniPlan+'/jobs'+memberTarget, {method:'POST',headers:miniHeaders,body:JSON.stringify({
+        snapshotVersion:report.snapshotVersion,mode:'counts',counts:[0,0,0,0,1],namedIds:[],protectedIds:[],capacity:65,currentQuota:null,
+      })})
+      expect(posted.status).toBe(202)
+      const task = await posted.json() as {id:string}
+      const path = miniPlan+'/jobs/'+task.id+memberTarget
+      expect((await fetch(path,{headers:miniHeaders})).status).toBe(200)
+      expect((await fetch(path,{headers:miniHeaders,method:'DELETE'})).status).toBe(200)
+      expect((await fetch(miniPlan+'/saved',{headers:miniHeaders})).status).toBe(200)
     } finally { fixtureAuth.close() }
     expect(report.issues.map((i: { code: string }) => i.code)).toContain('growth_unavailable')
     expect(JSON.stringify(report)).not.toMatch(/player_id|dbPath|source_path|合成测试盟|synthetic-http-1/)
@@ -258,20 +304,22 @@ runpy.run_path(${JSON.stringify(path.join(scripts, 'planner_original.py'))},run_
     } finally {
       await rm(proofFile)
     }
-    const positive = await fetch(`${base}/local-data/alliance-planner/jobs?regionId=101&unionId=${union}`, { method:'POST',
-      headers:{...headers,Origin:base,'Content-Type':'application/json'},body:JSON.stringify({snapshotVersion:approved.snapshotVersion,
+    // A real mini member task must be visible on the same account on the web.
+    const positive = await fetch(`${base}/api/mini/data/alliance-planner/jobs?regionId=101&unionId=${union}`, { method:'POST',
+      headers:{Authorization:memberBearer,'Content-Type':'application/json'},body:JSON.stringify({snapshotVersion:approved.snapshotVersion,
         mode:'counts',counts:[0,0,0,0,1],namedIds:[],protectedIds:[],capacity:65,currentQuota:null}) })
     expect(positive.status).toBe(202)
     const positiveJob=await positive.json() as {id:string}
     let finished: {status:string;result?:{verification:Record<string,boolean>}} = {status:'running'}
     for(let n=0;n<15 && finished.status==='running';n++) {
       await new Promise(r=>setTimeout(r,1000))
-      const poll=await fetch(`${base}/local-data/alliance-planner/jobs/${positiveJob.id}?regionId=101&unionId=${union}`,{headers})
+      const poll=await fetch(`${base}/api/mini/data/alliance-planner/jobs/${positiveJob.id}?regionId=101&unionId=${union}`,{headers:{Authorization:memberBearer}})
       expect(poll.status).toBe(200);finished=await poll.json() as typeof finished
     }
     expect(finished.status).toBe('succeeded')
     expect(finished.result?.verification.admissionsAndSlotsChecked).toBe(true)
-    const saved = await fetch(`${base}/local-data/alliance-planner/saved?regionId=101&unionId=${union}`,{headers})
+    expect(finished.result).toMatchObject({ advice:{ coverage:{ missingMembers:2, reservedOwn:2 } } })
+    const saved = await fetch(`${base}/local-data/alliance-planner/saved?regionId=101&unionId=${union}`,{headers:{Cookie:memberCookie}})
     expect(saved.status).toBe(200)
     expect(saved.headers.get('cache-control')).toContain('no-store')
     const restored = await saved.json() as {job:{id:string;result:unknown}}
@@ -294,7 +342,7 @@ with closing(sqlite3.connect(sys.argv[1])) as c,c:
     expect(unrated.readiness.dataState).toBe('blocked')
     expect(unrated.members).toEqual([])
     const rejectedStart = await fetch(`${base}/local-data/alliance-planner/jobs?regionId=101&unionId=${union}`, { method: 'POST',
-      headers: { ...headers, Origin: base, 'Content-Type': 'application/json' },
+      headers: { Cookie:memberCookie, Origin: base, 'Content-Type': 'application/json' },
       body: JSON.stringify({ snapshotVersion: approved.snapshotVersion, mode: 'counts', counts: [0,0,0,0,1],
         namedIds: [], protectedIds: [], capacity: 65, currentQuota: [1,1,1,1] }) })
     expect(rejectedStart.status).toBe(202)
@@ -302,14 +350,14 @@ with closing(sqlite3.connect(sys.argv[1])) as c,c:
     let rejected: { status: string; result?: unknown; error?: string } = { status: 'running' }
     for (let n = 0; n < 15 && rejected.status === 'running'; n++) {
       await new Promise(r => setTimeout(r, 1000))
-      const poll = await fetch(`${base}/local-data/alliance-planner/jobs/${rejectedJob.id}?regionId=101&unionId=${union}`, { headers })
+      const poll = await fetch(`${base}/local-data/alliance-planner/jobs/${rejectedJob.id}?regionId=101&unionId=${union}`, { headers:{Cookie:memberCookie} })
       expect(poll.status).toBe(200)
       rejected = await poll.json() as typeof rejected
     }
     expect(rejected.status).toBe('failed')
     expect(rejected.error).toBe('planner_snapshot_changed')
     expect(rejected.result).toBeUndefined()
-    const preserved = await fetch(base + '/local-data/alliance-planner/saved',{headers})
+    const preserved = await fetch(base + '/api/mini/data/alliance-planner/saved',{headers:{Authorization:memberBearer}})
     expect(preserved.status).toBe(200)
     expect(await preserved.json()).toMatchObject({job:{id:positiveJob.id,status:'succeeded'}})
     // Revoking the disposable approved fixture restores fail-closed behavior.
