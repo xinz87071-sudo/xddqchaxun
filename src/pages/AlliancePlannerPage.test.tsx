@@ -53,7 +53,7 @@ const input = async (id: string, value: string) => act(async () => {
 })
 it('keeps partial rosters selectable but does not offer unknown own seats as vacancies', async () => {
   const data = response()
-  data.readiness.counts = {...data.readiness.counts,missingMembers:3,reservedOwn:1}
+  data.readiness.counts = {...data.readiness.counts,missingMembers:3,unprovenPoints:2,reservedOwn:1}
   h.members.mockResolvedValue(data)
   await act(async () => root.render(<AlliancePlannerPage />))
   await chooseGuilds('test-b')
@@ -135,11 +135,11 @@ it('shows a future roster retry and lets the user recover without starting a pla
   expect(container.textContent).not.toContain('预检超时')
   expect(h.start).not.toHaveBeenCalled()
 })
-it('distinguishes missing observation evidence from a task that needs a new preflight', async () => {
+it('does not blame individual missing powers when the roster itself is unavailable', async () => {
   h.members.mockResolvedValue({readiness:{...ready(),status:'blocked',dataState:'blocked',
     counts:{...ready().counts,unprovenPoints:3},issues:[{code:'roster_mismatch',message:'来源不符'}]},members:[],currentQuota:null})
   await act(async () => root.render(<AlliancePlannerPage />))
-  expect(container.querySelector('#ap-start-reason')?.textContent).toContain('3 名成员的战力尚未核实')
+  expect(container.querySelector('#ap-start-reason')?.textContent).toContain('名册暂不可用')
   expect(button('开始规划').disabled).toBe(true)
 })
 it('does not trap the user in empty manual quotas when a roster is pending', async () => {

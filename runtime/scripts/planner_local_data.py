@@ -549,25 +549,36 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
                 if last_day != scope['asOfDay']:
                     block('stale_snapshot')
                 power = member['last_power']
-                if (not isinstance(power, str) or not re.fullmatch(r'0|[1-9][0-9]*', power)
-                        or player == '' or not integer(member['server_id'], 1) or not bounds
+                if (player == '' or not integer(member['server_id'], 1) or not bounds
                         or not bounds['bid'] <= member['server_id'] <= bounds['eid']
-                        or daily is None or daily['fight_power'] != power
                         or daily['region_id'] != member['region_id'] or daily['union_id'] != union
                         or daily['server_id'] != member['server_id']):
+                    block('roster_mismatch')
+                # The importer uses "0" for a missing measurement. This is
+                # different from two conflicting positive observations.
+                if power in (None, '', '0') or daily['fight_power'] in (None, '', '0'):
+                    counts['unprovenPoints'] += 1
+                    skipped.add('roster_mismatch')
+                    version_rows.append(['missing-power', dict(daily)])
+                    continue
+                if (not isinstance(power, str) or not re.fullmatch(r'[1-9][0-9]{0,79}', power)
+                        or daily['fight_power'] != power):
                     block('roster_mismatch')
                 candidate_rates = {rated[(alias, union, player)] for alias in ids if (alias, union, player) in rated}
                 effective_rate = next(iter(candidate_rates)) if len(candidate_rates) == 1 else None
                 if len(candidate_rates) > 1:
                     block('roster_mismatch')
-                version_rows.append([dict(daily) if daily else None, effective_rate])
+                version_rows.append([dict(daily), effective_rate])
                 source_key = (player, scope['asOfDay'])
                 source = classify_point(backfilled=source_key in backfilled, projected=source_key in projected,
-                                        observed=daily is not None and point_key(daily) in proofs)
+                                        observed=point_key(daily) in proofs)
+                version_rows.append(source)
                 if source != 'observed':
                     counts[{'backfill': 'backfillPoints', 'projection': 'projectedPoints', 'unproven': 'unprovenPoints'}[source]] += 1
-                    block('roster_mismatch')
-                version_rows.append(source)
+                    # An unverified power is not a rankable observation. Exclude this
+                    # member, not the rest of the roster; reserve home seats below.
+                    skipped.add('roster_mismatch')
+                    continue
                 if effective_rate is not None:
                     counts['ratedMembers'] += 1
                     snapshot_rows.append({'playerId': player, 'regionId': member['region_id'],

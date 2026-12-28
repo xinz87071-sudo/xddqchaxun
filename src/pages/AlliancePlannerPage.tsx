@@ -219,9 +219,6 @@ function PlannerWorkspace() {
     if (busy) return '规划任务处理中…'
     if (loading) return '正在读取成员和名额…'
     if (!quotaDirty && readiness?.status === 'blocked' && readiness.issues.length) {
-      if (readiness.counts.unprovenPoints && readiness.issues.some(issue => issue.code === 'roster_mismatch')) {
-        return `有 ${readiness.counts.unprovenPoints} 名成员的战力尚未核实，请等待采集数据更新。`
-      }
       return readiness.issues.find(issue => !['pool_incomplete','stale_snapshot','roster_mismatch'].includes(issue.code))?.message
         ?? '名册暂不可用，请稍后重新预检。'
     }

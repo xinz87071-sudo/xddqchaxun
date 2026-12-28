@@ -256,6 +256,33 @@ class PlannerReadonlyTests(unittest.TestCase):
                 self.assertEqual(result['audit']['counts']['reservedOwn'], 1)
                 self.assertEqual({m['playerId'] for m in result['snapshot']['members']}, {'synthetic-2', 'synthetic-3'})
 
+    def test_skip_two_unproven_points_preserve_real_players_and_protect_own_seats(self):
+        with planner_fixture() as f:
+            self.large_roster(f)
+            file = next(f.evidence_root.glob('*.json'))
+            proof = json.loads(file.read_text(encoding='utf-8'))
+            missing = {'extra-1', 'extra-2'}
+            proof['members'] = [row for row in proof['members'] if row['player_id'] not in missing]
+            file.write_text(json.dumps(proof), encoding='utf-8')
+            result = audit_scope(f.db_path, f.scope, f.evidence_root, include_snapshot=True)
+            counts = result['audit']['counts']
+            self.assertEqual(result['audit']['dataState'], 'ready')
+            self.assertEqual((counts['unprovenPoints'], counts['missingMembers'], counts['reservedOwn']), (2, 2, 2))
+            self.assertEqual(len(result['snapshot']['members']), 64)
+            self.assertFalse(missing & {m['playerId'] for m in result['snapshot']['members']})
+
+    def test_empty_and_placeholder_powers_skip_only_the_affected_players(self):
+        with planner_fixture() as f:
+            seed_current_scope(f)
+            self.change(f, "UPDATE member_daily_history SET fight_power='0' WHERE player_id='synthetic-1'")
+            self.change(f, "UPDATE member_union_status SET last_power='' WHERE player_id='synthetic-3'")
+            result = audit_scope(f.db_path, f.scope, f.evidence_root, include_snapshot=True)
+            self.assertEqual(result['audit']['dataState'], 'ready')
+            self.assertEqual(result['audit']['counts']['reservedOwn'], 1)
+            self.assertEqual(result['audit']['counts']['unprovenPoints'], 2)
+            self.assertEqual([(m['playerId'],m['power'],m['rate']) for m in result['snapshot']['members']],
+                             [('synthetic-2','200',0)])
+
     def test_conflicts_and_missing_day_are_not_zero_filled(self):
         for sql, code in [
             ("UPDATE member_daily_history SET fight_power='1' WHERE player_id='synthetic-1'", 'roster_mismatch'),
@@ -395,7 +422,7 @@ class PlannerProvenanceTests(unittest.TestCase):
                             VALUES ('synthetic-1',101,'test-a',310001,'2026-11-03 12:00:00')""")
             def audit():
                 return audit_scope(f.db_path,f.scope,f.evidence_root,include_snapshot=True)
-            self.assertIsNone(audit()['snapshot'])  # A late update alone is not a collection.
+            self.assertEqual({m['playerId'] for m in audit()['snapshot']['members']}, {'synthetic-2', 'synthetic-3'})  # A late update alone is not a collection.
             retry = f.evidence_root / 'full_member_proof_20261103_115500.json'
             retry.write_text(json.dumps(dict(mode='only-pending-today', status='partial', members=[],
                 startedAt='2026-11-03T11:55:00+08:00', completedAt='2026-11-03T12:05:00+08:00')))
@@ -404,7 +431,7 @@ class PlannerProvenanceTests(unittest.TestCase):
             self.assertEqual(result['snapshot']['estimate']['observed'], 3)
             with closing(sqlite3.connect(f.db_path)) as db, db:
                 db.execute("UPDATE member_latest_attributes SET updated_at='2026-11-03 12:00:01'")
-            self.assertIsNone(audit()['snapshot'])
+            self.assertEqual({m['playerId'] for m in audit()['snapshot']['members']}, {'synthetic-2', 'synthetic-3'})
 
     def test_cannot_match_by_same_day_alone_or_rescue_ambiguous_incomplete_batches(self):
         for change in ('second_run','wrong_seen','wrong_power','missing_row','split_roster','after_run',
@@ -430,8 +457,11 @@ class PlannerProvenanceTests(unittest.TestCase):
                 if change=='no_observation': data['members'][0].pop('recorded_at')
                 file.write_text(json.dumps(data), encoding='utf-8')
                 result = audit_scope(f.db_path, f.scope, f.evidence_root, include_snapshot=True)
-                self.assertIsNone(result['snapshot'])
-                self.assertIn('roster_mismatch', {i['code'] for i in result['audit']['issues']})
+                if result['snapshot'] is not None:
+                    self.assertNotIn('synthetic-1', {m['playerId'] for m in result['snapshot']['members']})
+                    self.assertGreater(result['audit']['counts']['reservedOwn'], 0)
+                else:
+                    self.assertIn('roster_mismatch', {i['code'] for i in result['audit']['issues']})
 
     def test_proof_filter_preserves_versions_and_skips_inflating_oversize_gzip(self):
         with planner_fixture() as f:
@@ -479,7 +509,9 @@ class PlannerProvenanceTests(unittest.TestCase):
                     conn.execute(f'INSERT INTO {table} VALUES ({insert})')
                 report = audit_scope(f.db_path, f.scope, f.evidence_root)
                 self.assertEqual(report['counts'][field], 1)
-                self.assertEqual(report['dataState'], 'blocked')
+                self.assertEqual(report['dataState'], 'ready')
+                self.assertEqual(report['counts']['ratedMembers'], 2)
+                self.assertEqual(report['counts']['reservedOwn'], 1)
 
     def test_no_network_needed_for_positive_scope(self):
         with planner_fixture() as f:
@@ -503,7 +535,7 @@ class PlannerProvenanceTests(unittest.TestCase):
                 ])
             audit = audit_scope(f.db_path, f.scope, f.evidence_root, include_snapshot=True)
             self.assertEqual(audit['audit']['counts']['projectedPoints'], 1)
-            self.assertIsNone(audit['snapshot'])
+            self.assertEqual({m['playerId'] for m in audit['snapshot']['members']}, {'synthetic-1', 'synthetic-3'})
 
     def test_adjacent_derived_point_is_not_skipped_to_make_growth_pair(self):
         points = [{'playerId': 'x', 'at': f'2026-08-{day}T12:00:00+08:00', 'power': power,
