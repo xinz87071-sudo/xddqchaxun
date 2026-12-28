@@ -5908,7 +5908,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             try {
               const roster = await loadSimulation(Number(ids[0][0]),Number(ids[1][0]),controller.signal,premiumAllowed || Boolean(selection))
               if (controller.signal.aborted || res.destroyed) return
-              if (!roster) return sendJson(res,409,{message:'合区范围或名册已更新，请刷新跨服页。'})
+              if (!roster) return sendJson(res,409,{message:'暂时无法核对两个位面的范围或名册，请稍后重新载入。'})
               const result = simulationResponse(roster,premiumAllowed,selection,spend)
               if (result === false) return
               if (result === 'empty') return sendJson(res,422,{message:'所选成员暂无评级和属性数据，本次未扣积分。'})
@@ -9152,11 +9152,11 @@ export function createWendingtaiApplication(): WendingtaiApplication {
   const plannerRunner = createPlannerDataRunner({ python: PYTHON_COMMAND,
     scriptPath: path.join(LOCAL_SCRIPTS_ROOT, 'planner_local_data.py'), dbPath: LOCAL_HISTORY_DB,
     evidenceRoot, cwd: PROJECT_ROOT })
-  async function resolvePlannerData(target:PlannerTarget, asOfDay:string) {
+  async function resolvePlannerData(target:PlannerTarget, asOfDay:string, expectedPair?:readonly [number,number]) {
     const projection = await getCrossProjectionCache().read()
     const version = await readCrossProjectionVersion(plannerPaths)
     const fullUnionPool = await readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {})
-    const scope = resolvePlannerScope({ target, asOfDay, catalog: projection.snapshot.catalog, displayRows: projection.snapshot.rows,
+    const scope = resolvePlannerScope({ target, asOfDay, expectedPair, catalog: projection.snapshot.catalog, displayRows: projection.snapshot.rows,
       catalogVersion: createHash('sha256').update(version.key).digest('hex'), fullUnionPool,
       mountains: target.mergeMonth ? (await readJson<ReferenceUnionIndex>(plannerPaths.mountains, {})).mountains : undefined,
       excludedUnionIds: siteAuth.excludedAllianceIds() })
@@ -9242,6 +9242,10 @@ export function createWendingtaiApplication(): WendingtaiApplication {
     },
     allowStart: (req, res) => enforceRateLimit(req, res, REQUEST_RATE_LIMITS.alliancePlannerStart),
     allowRead: (req, res) => enforceRateLimit(req, res, REQUEST_RATE_LIMITS.alliancePlannerReadiness),
+    allowProgress: (req,res,owner) => {
+      const policy = REQUEST_RATE_LIMITS.alliancePlannerProgress
+      return enforceRateLimit(req,res,{...policy,bucket:policy.bucket + ':' + owner})
+    },
     audit: (req, user, detail) => auditRequest(req, 'alliance_planner_readiness', detail.status !== 'failed', detail, user),
     resolveTarget: async (user, url) => {
       // Premium members and administrators can select any serviced guild once its data readiness

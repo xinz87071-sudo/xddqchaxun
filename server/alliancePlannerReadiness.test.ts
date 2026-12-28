@@ -41,7 +41,7 @@ it('cannot discard scope gaps when the reader reports ready', async () => {
   expect(result.issues.map(i => i.code)).toContain('pool_incomplete')
   expect(JSON.stringify(result)).not.toContain('internal path')
 })
-it('waits for live cancellation, rejects concurrency and stays closed', async () => {
+it('waits for live cancellation, rejects queued work on shutdown and stays closed', async () => {
   const deps = fixture()
   let started!: () => void
   let ended = false
@@ -50,14 +50,81 @@ it('waits for live cancellation, rejects concurrency and stays closed', async ()
     audit: (_scope, signal) => new Promise((_resolve, reject) => {
       signal!.addEventListener('abort', () => { ended = true; reject(new Error('cancelled')) }, { once: true })
       started()
-    }) })
+    }) },1)
   const task = service.inspect(scope.target).catch(error => error)
   await active
-  await expect(service.inspect(scope.target)).rejects.toMatchObject({ code: 'planner_busy' })
+  const queued = service.inspect(scope.target).catch(error => error)
   await service.close()
+  expect(await queued).toMatchObject({code:'planner_cancelled'})
   expect(ended).toBe(true)
   await task
   await expect(service.inspect(scope.target)).rejects.toMatchObject({ code: 'planner_closed' })
+  await service.close()
+})
+it('allows sixteen independent preflights, then admits the next one as a slot frees', async () => {
+  const releases: Array<()=>void> = []
+  const service=createPlannerReadinessService({...fixture(),audit:async()=>{
+    await new Promise<void>(resolve=>{releases.push(resolve)})
+    return data
+  }})
+  const reads=Array.from({length:17},()=>service.inspect(scope.target))
+  await vi.waitFor(()=>expect(releases).toHaveLength(16))
+  releases[0]()
+  await vi.waitFor(()=>expect(releases).toHaveLength(17))
+  releases.forEach(release=>release())
+  expect(await Promise.all(reads)).toHaveLength(17)
+  await service.close()
+})
+it('shares identical public roster work only, with independent subscriber cancellation and separate quota/date/job reads', async () => {
+  const deps=fixture()
+  const releases:Array<()=>void>=[]
+  const signals:AbortSignal[]=[]
+  const service=createPlannerReadinessService({...deps,audit:async(_scope,signal)=>{
+    signals.push(signal!)
+    await new Promise<void>(resolve=>releases.push(resolve))
+    return data
+  }})
+  const c=new AbortController()
+  const first=service.loadRoster(scope.target,c.signal).catch(e=>e)
+  const shared=service.loadRoster({...scope.target})
+  const distinct=[
+    service.loadRoster(scope.target,undefined,[1,2,3,4]),
+    service.loadRoster({...scope.target,mergeMonth:'2026-12'}),
+    service.loadRoster({...scope.target,mergeMonth:'2026-12',mergeDate:'2026-12-15'}),
+    service.load(scope.target),service.inspect(scope.target),
+  ]
+  await vi.waitFor(()=>expect(releases).toHaveLength(6))
+  c.abort()
+  expect(await first).toMatchObject({code:'planner_cancelled'})
+  expect(signals.some(s=>s.aborted)).toBe(false)
+  releases.forEach(release=>release())
+  expect((await shared).readiness.dataState).toBe('ready')
+  await Promise.all(distinct)
+  await service.close()
+})
+it('drops cancelled queued reads and does not reuse an abandoned in-flight roster',async()=>{
+  const releases:Array<()=>void>=[]
+  const signals:AbortSignal[]=[]
+  const service=createPlannerReadinessService({...fixture(),audit:async(_s,signal)=>{
+    signals.push(signal!)
+    await new Promise<void>(resolve=>releases.push(resolve))
+    return data
+  }},1)
+  const a=new AbortController(), b=new AbortController()
+  const running=service.loadRoster(scope.target,a.signal).catch(e=>e)
+  await vi.waitFor(()=>expect(signals).toHaveLength(1))
+  const queued=service.inspect(scope.target,b.signal).catch(e=>e)
+  b.abort()
+  expect(await queued).toMatchObject({code:'planner_cancelled'})
+  a.abort()
+  expect(signals[0].aborted).toBe(true)
+  const replacement=service.loadRoster(scope.target)
+  expect(signals).toHaveLength(1)
+  releases[0]()
+  expect(await running).toMatchObject({code:'planner_cancelled'})
+  await vi.waitFor(()=>expect(signals).toHaveLength(2))
+  releases[1]()
+  expect((await replacement).readiness.dataState).toBe('ready')
   await service.close()
 })
 it('sanitizes internal errors and recovers its occupancy', async () => {

@@ -47,13 +47,14 @@ Page({
     const identity=auth.readStoredIdentity()
     if (!api.member(identity) || identity.siteUser.id!==this._uid) {
       this._dead=true
+      this._preflight?.abort()
       this.setData({allowed:false,result:null,picker:null})
       return wx.switchTab({url:'/pages/profile/index'})
     }
     this.schedule()
   },
   onHide(){this._hidden=true;clearTimeout(this._timer)},
-  onUnload(){this._dead=true;this._seq++;this._search++;clearTimeout(this._timer);clearTimeout(this._searchTimer)},
+  onUnload(){this._dead=true;this._seq++;this._search++;this._preflight?.abort();clearTimeout(this._timer);clearTimeout(this._searchTimer)},
   profile(){wx.switchTab({url:'/pages/profile/index'})},
   update(patch){
     if (this._dead) return
@@ -127,8 +128,13 @@ Page({
     const target=this.data.target
     if(!target) return
     const seq=++this._seq, valid=()=>!this._dead && seq===this._seq
+    this._preflight?.abort()
     this.update({loading:true,error:'',jobStatus:'',ready:null,retrying:false})
     const quota=manual?this.data.quota.map(Number):undefined
+    const read=()=>{
+      this._preflight=api.members(target,quota)
+      return this._preflight.promise
+    }
     if (last===undefined && !this._saved) api.saved(target).then(job=>{
       if(valid() && job && !this._job) this.restore(job)
     }).catch(()=>{})
@@ -136,13 +142,13 @@ Page({
     try {
       let data
       try {
-        data=await api.members(target,quota)
+        data=await read()
       } catch(error) {
         if(!valid()) return
         const timeout=error.response?.data?.error==='planner_timeout' || /timeout/i.test(error.errMsg || '')
         if(!target.mergeMonth || !timeout) throw error
         this.update({retrying:true})
-        data=await api.members(target,quota)
+        data=await read()
       }
       if(!valid()) return
       const ready=data.readiness
@@ -159,6 +165,7 @@ Page({
         result:this._saved?model.planResult(this._saved,this._members):this.data.result})
       this.schedule()
     } catch(error) {if(valid()) this.update({loading:false,error:api.message(error)})}
+    finally {if(valid()) this._preflight=null}
   },
   restore(job) {
     const t=this.data.target
@@ -192,7 +199,8 @@ Page({
   receive(job){
     this._job=job
     const busy=job.status==='running'
-    let status=busy?'正在推演…':job.status==='cancelled'?'已取消本次规划':job.result?.reason || job.issues?.[0]?.message || ''
+    const progress=job.queuePosition?'正在排队，第 '+job.queuePosition+' 位，轮到后自动开始':'正在推演…'
+    let status=busy?progress:job.status==='cancelled'?'已取消本次规划':job.result?.reason || job.issues?.[0]?.message || ''
     if (job.error) status=api.message(job)
     if (!status && !job.result?.complete) status='本次未找到完整方案，请调整招募人数或名额。'
     const patch={busy,jobStatus:status,error:'',canCancel:busy}

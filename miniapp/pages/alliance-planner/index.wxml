@@ -95,6 +95,7 @@
         <button class="{{view==='list'?'is-on':''}}" data-view="list" bindtap="changeView">最终名单</button>
       </view>
       <block wx:if="{{view==='plan'}}">
+        <planner-grade-trend wx:if="{{result.gradeTrend.length && !picker}}" points="{{result.gradeTrend}}" />
         <view wx:for="{{result.timeline}}" wx:key="date" wx:for-item="step" class="ap-step">
           <view class="ap-date">{{step.date}} · {{step.label}}</view>
           <view wx:if="{{!step.rows.length}}" class="mp-note">本期无需调整</view>
@@ -102,8 +103,12 @@
           <block wx:if="{{details}}">
             <view class="mp-note">名额</view>
             <view class="mp-pills"><text wx:for="{{step.quota}}" wx:key="label" class="mp-badge player-rating--{{item.rate}}">{{item.label}} {{item.change}}</text></view>
-            <view wx:if="{{step.grades.length}}" class="mp-note">本期结束后</view>
+            <view class="mp-note">本期结束后 · {{step.total}} 人</view>
+            <view wx:if="{{!step.note && step.total}}" class="ap-grade-bar" aria-hidden="true">
+              <view wx:for="{{step.grades}}" wx:key="rate" wx:if="{{item.count}}" style="flex-grow:{{item.count}};background:{{item.color}}"></view>
+            </view>
             <view class="mp-pills"><text wx:for="{{step.grades}}" wx:key="rate" class="mp-badge player-rating--{{item.rate}}">{{item.label}} {{item.count}}</text></view>
+            <view wx:if="{{step.note}}" class="mp-note">{{step.note}}</view>
           </block>
         </view>
         <button class="mp-link" bindtap="toggleDetail">{{details?'收起':'展开'}}明细</button>

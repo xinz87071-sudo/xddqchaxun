@@ -8,7 +8,7 @@ import { PlannerProcessError } from './plannerJsonProcess.ts'
 
 const errorStatus: Record<string, number> = { admin_required: 403, invalid_guild_target: 400,
   guild_target_required: 403, guild_not_found: 404, own_guild_required: 403, planner_busy: 409, planner_closed: 503, planner_job_not_found: 404,
-  planner_cancelled: 409, planner_unavailable: 503, planner_invalid_input: 400, planner_input_limit: 413, planner_timeout: 408 }
+  planner_user_busy: 409, planner_cancelled: 409, planner_unavailable: 503, planner_invalid_input: 400, planner_input_limit: 413, planner_timeout: 408 }
 
 /** This reader owns and removes all listeners, including disconnect and timeout. */
 async function readBody(req: IncomingMessage): Promise<unknown> {
@@ -38,6 +38,7 @@ export function createAlliancePlannerRouteHandler(options: {
   resolveTarget(user: GuildAccessUser, url: URL): Promise<PlannerTarget>
   sendJson(res: ServerResponse, status: number, value: unknown): void
   allowRead(req: IncomingMessage, res: ServerResponse): boolean
+  allowProgress?(req: IncomingMessage, res: ServerResponse, owner: number): boolean
   allowStart?(req: IncomingMessage, res: ServerResponse): boolean
   audit(req: IncomingMessage, user: GuildAccessUser, detail: Record<string, unknown>): void
 }) {
@@ -73,8 +74,12 @@ export function createAlliancePlannerRouteHandler(options: {
       quota = value.split(',').map(Number)
       if (quota.some(n => n > 200)) return send(400, 'planner_invalid_input')
     }
-    const allow = req.method === 'GET' ? options.allowRead : options.allowStart ?? options.allowRead
-    if (!allow(req, res)) return true
+    if (jobId && req.method === 'GET' && options.allowProgress && user.id) {
+      if (!options.allowProgress(req,res,user.id)) return true
+    } else {
+      const allow = req.method === 'GET' ? options.allowRead : options.allowStart ?? options.allowRead
+      if (!allow(req, res)) return true
+    }
     const controller = new AbortController()
     let disconnected = false
     const abort = () => { disconnected = true; controller.abort() }

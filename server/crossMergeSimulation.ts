@@ -9,7 +9,7 @@ import { isMemberPublicId } from './memberPublicId.ts'
 type Inputs = {
   day: () => string
   regions: () => Promise<{rows:OwnedCrossRegion[]}>
-  resolve: (target:PlannerTarget, day:string) => Promise<ReturnType<typeof resolvePlannerScope>>
+  resolve: (target:PlannerTarget, day:string, expectedPair:readonly [number,number]) => Promise<ReturnType<typeof resolvePlannerScope>>
   read: (scope:PlannerScopeEnvelope, signal:AbortSignal, includeAnalysis:boolean) => Promise<Record<string,unknown>>
   serverLabels: () => Promise<Map<number, string>>
   publicId: (region:number, union:string, player:string) => string
@@ -48,7 +48,7 @@ export function createMergeSimulation(inputs:Inputs) {
     // This preview uses current powers only, not a projected growth curve.
     const target = {regionId:anchor.sourceRegionId, unionId:anchor.unionId,
       mergeMonth:new Date(Date.UTC(year,month,1)).toISOString().slice(0,7)}
-    const {guildLabels, merge, excludedGuilds: _excluded, ...scope} = await inputs.resolve(target,day)
+    const {guildLabels, merge, excludedGuilds: _excluded, ...scope} = await inputs.resolve(target,day,[left,right])
     if (!merge || !scope.physicalBounds || merge.size !== a.size*2 || scope.issues.some(i=>i.code==='roster_mismatch')) return null
     const visible = new Map([a,b].flatMap((side,i)=>side.alliances.map(g=>[g.unionId,i===1] as const)))
     if (visible.size!==a.alliances.length+b.alliances.length) return null

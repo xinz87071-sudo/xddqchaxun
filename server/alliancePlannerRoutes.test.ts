@@ -14,7 +14,8 @@ const base = '/local-data/alliance-planner/readiness'
 function fixture(jobs?: ReturnType<typeof createPlannerJobs>) {
   const inspect = vi.fn(async (_target: PlannerTarget, _signal?: AbortSignal): Promise<PlannerReadiness> => { throw Object.assign(new Error('private-path'), { code: 'planner_unavailable' }) })
   const sendJson = vi.fn(), audit = vi.fn(), allowRead = vi.fn(() => true)
-  const handler = createAlliancePlannerRouteHandler({ inspect, sendJson, audit, allowRead, jobs,
+  const allowProgress = vi.fn(() => true)
+  const handler = createAlliancePlannerRouteHandler({ inspect, sendJson, audit, allowRead, allowProgress, jobs,
     resolveTarget: async (user, url) => {
       const requestedRegionId = String(url.searchParams.get('regionId') ?? '').trim()
       const requestedUnionId = String(url.searchParams.get('unionId') ?? '').trim()
@@ -38,7 +39,7 @@ function fixture(jobs?: ReturnType<typeof createPlannerJobs>) {
     const handled = await handler({ req, res, user, url: new URL('http://127.0.0.1' + pathname) })
     return { handled, status: sendJson.mock.calls.at(-1)?.[1], body: sendJson.mock.calls.at(-1)?.[2], req, res }
   }
-  return { request, inspect, sendJson, audit, allowRead, handler }
+  return { request, inspect, sendJson, audit, allowRead, allowProgress, handler }
 }
 it('authorizes members and administrators before touching planner data', async () => {
   const f = fixture()
@@ -64,6 +65,8 @@ it('audits only a public error code for a failed asynchronous job', async () => 
   await vi.waitFor(() => expect(jobs.get(1,job.id)?.status).toBe('failed'))
   const f = fixture(jobs)
   await f.request('GET', { ...admin, id:1 }, '/local-data/alliance-planner/jobs/' + job.id)
+  expect(f.allowProgress).toHaveBeenCalledWith(expect.anything(),expect.anything(),1)
+  expect(f.allowRead).not.toHaveBeenCalled()
   expect(f.audit.mock.calls.at(-1)?.[2]).toEqual({action:'GET',regionId:101,unionId:'test-a',
     status:'failed',code:'planner_invalid_result'})
   await jobs.close()

@@ -1,1 +1,7 @@
-{"navigationBarTitleText":"合盟规划","disableScroll":false}
+{
+  "navigationBarTitleText": "合盟规划",
+  "disableScroll": false,
+  "usingComponents": {
+    "planner-grade-trend": "/components/planner-grade-trend/index"
+  }
+}

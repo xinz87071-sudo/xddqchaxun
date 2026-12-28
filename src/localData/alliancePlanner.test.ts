@@ -82,7 +82,7 @@ it('does not retry a cancelled or blocked roster', async () => {
     .mockImplementationOnce(async () => { controller.abort(); throw new DOMException('timeout','TimeoutError') })
   vi.stubGlobal('fetch',fetcher)
   const target = {regionId:407,unionId:'test',mergeMonth:'2027-01'}
-  await expect(readPlannerMembers(target)).rejects.toThrow('已有预检')
+  await expect(readPlannerMembers(target)).rejects.toThrow('队列已满')
   await expect(readPlannerMembers(target,undefined,controller.signal)).rejects.toMatchObject({name:'TimeoutError'})
   expect(fetcher).toHaveBeenCalledTimes(2)
 })

@@ -133,7 +133,7 @@ function serverOrdinal(value: unknown, prefix: string): number | null {
   return Number.isSafeInteger(ordinal) && ordinal > 0 ? ordinal : null
 }
 
-function indexedServerRange(region: CurrentRegionDefinition): IndexedServerRange | null {
+export function indexedServerRange(region: CurrentRegionDefinition): IndexedServerRange | null {
   const metadata = region.exportServerSequence
   if (!metadata || typeof metadata !== 'object') return null
   const { prefix, origin, start, end, sequenceKey } = metadata

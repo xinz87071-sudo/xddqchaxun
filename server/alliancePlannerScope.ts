@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { mergeSettlementOffset, type PlannerIssue, type PlannerReadiness, type PlannerTarget, type PlannerMerge } from '../shared/alliancePlanner.ts'
 import type { CurrentRegionCatalog, CurrentRegionDefinition, FullUnionPoolArtifact, ReferenceMountain } from '../src/localData/types.ts'
 import type { OwnedCrossRegion } from '../src/localData/ownedCrossRegions.ts'
+import { indexedServerRange } from '../src/localData/exportScope.ts'
 import { createCurrentRegionGuildResolver } from './regionMergeProjection.ts'
 import { futureMergePeer } from './futureMerge.ts'
 import { selectSupremeScope } from './supremeLinesService.ts'
@@ -78,7 +79,24 @@ export function resolvePlannerScope(input: Parameters<typeof buildPlannerScope>[
   return prior.issues.length ? current : prior
 }
 
+function observedRange(region: CurrentRegionDefinition) {
+  return !region.exportBoundarySource && region.sequenceKey && region.bid != null && region.eid != null
+    && Number.isSafeInteger(region.bid) && Number.isSafeInteger(region.eid) && region.bid > 0 && region.eid >= region.bid
+}
+
+// futureMergePeer already verified the fixed window in both directions. Only
+// allow completed boundaries when BOTH sides prove the same physical sequence.
+// A 64-merge also needs the original shared supreme segment; keep its rules.
+function indexedPairKey(region: CurrentRegionDefinition, peer: CurrentRegionDefinition) {
+  if (region.size >= 32 || region.size !== peer.size) return
+  const a = indexedServerRange(region), b = indexedServerRange(peer)
+  if (!a || !b || a.sequenceKey !== b.sequenceKey || (a.end+1 !== b.start && b.end+1 !== a.start)) return
+  if (![region.bid,region.eid,peer.bid,peer.eid].every(Number.isSafeInteger)) return
+  return a.sequenceKey
+}
+
 export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: string; catalog: CurrentRegionCatalog
+  expectedPair?: readonly [number, number]
   displayRows?: Pick<OwnedCrossRegion,'id'|'alliances'>[]
   catalogVersion: string; fullUnionPool: FullUnionPoolArtifact; excludedUnionIds?: ReadonlySet<string>; mountains?: ReferenceMountain[] }) {
   const guildLabels: PlannerGuildLabels = new Map()
@@ -86,11 +104,10 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
   const region = resolver(input.target.regionId, input.target.unionId)
   const offset = mergeSettlementOffset(input.asOfDay, input.target.mergeMonth ?? '', input.target.mergeDate)
   const peer = region && offset ? futureMergePeer(region, input.catalog.regions) : undefined
-  const valid = region && !region.exportBoundarySource && region.bid != null && region.eid != null
-    && region.sequenceKey && Number.isSafeInteger(region.bid) && Number.isSafeInteger(region.eid)
-    && region.bid > 0 && region.eid >= region.bid
-    && (!input.target.mergeMonth || (peer && !peer.exportBoundarySource && peer.sequenceKey
-      && peer.bid != null && peer.eid != null && peer.bid > 0 && peer.eid >= peer.bid))
+  const observed = region && observedRange(region) && (!input.target.mergeMonth || (peer && observedRange(peer)))
+  const indexedKey = !observed && region && peer ? indexedPairKey(region,peer) : undefined
+  const valid = region && (observed || indexedKey) && (!input.expectedPair ||
+    (region.id === input.expectedPair[0] && peer?.id === input.expectedPair[1]))
   const merge: PlannerMerge | undefined = valid && peer ? {
     month:input.target.mergeMonth!, offset, size:region.size*2, local:region.displayName || region.name,
     peer:peer.displayName || peer.name, ...(input.target.mergeDate ? {date:input.target.mergeDate} : {}),
@@ -105,8 +122,8 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
     // daily data version.  Model approvals bind to this stable identity; the
     // catalogVersion stays on the envelope for snapshot/version diagnostics.
     scopeKey: createHash('sha256').update(JSON.stringify(['planner-scope-v1',
-      valid ? peer ? ['next', ...pair.map(r=>[r.sequenceKey,r.bid,r.eid]).sort()] : [region.sequenceKey, region.bid, region.eid] : input.target])).digest('hex'),
-    physicalBounds: valid ? { sequenceKey: region.sequenceKey!, bid: Math.min(...pair.map(r=>r.bid!)), eid: Math.max(...pair.map(r=>r.eid!)) } : null,
+      valid ? peer ? ['next', ...pair.map(r=>[indexedKey ?? r.sequenceKey,r.bid,r.eid]).sort()] : [region.sequenceKey, region.bid, region.eid] : input.target])).digest('hex'),
+    physicalBounds: valid ? { sequenceKey: indexedKey ?? region.sequenceKey!, bid: Math.min(...pair.map(r=>r.bid!)), eid: Math.max(...pair.map(r=>r.eid!)) } : null,
     sourceRegionIds: [...new Set(pair.flatMap(r=>r.sourceRegionIds))].sort((a,b)=>a-b),
     guilds: [], currentQuota: null, populationEvidence: valid ? 'known-catalog-only' : 'unresolved', issues: [],
   }

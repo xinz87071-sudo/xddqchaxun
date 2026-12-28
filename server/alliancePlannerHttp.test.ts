@@ -34,13 +34,14 @@ it('mounts protected readiness without upstream traffic and reaps disconnected a
     const artifact = 'runtime/outputs/full_union_pool/full_union_data_latest.json'
     await put('regions.json', [{ id: 101, name: '合成测试山1-16', bid: 310001, eid: 310016,
       min_sid: 1, max_sid: 1, size: 16, band_label: '16合区', sort_order: 1 },
-      { id: 102, name: '合成测试山17-32', bid: 310017, eid: 310032,
+      // The second plane only has a reference-index boundary, not native bid/eid.
+      { id: 102, name: '合成测试山17-32',
         min_sid: 1, max_sid: 1, size: 16, band_label: '16合区', sort_order: 2 }])
     await put('mountains.json', { mountains: [{ sid: 1, name: '合成测试山', bid: 310001, eid: 310032, serverCount: 32 }] })
     await put('runtime/outputs/reference_union_index/reference_union_index_latest.json', { regions: [{
       id: 101, size: 16, min_sid: 1, max_sid: 1, label: '合成测试山1-16', alliances: [{ union_id: union }],
     }, {
-      id: 102, size: 16, min_sid: 1, max_sid: 1, label: '合成测试山17-32', alliances: [{ union_id: peer }],
+      id: 102, size: 16, min_sid: 1, max_sid: 1, label: '合成测试山17-合成测试山32', alliances: [{ union_id: peer }],
     }] })
     await put(artifact, { status: 'complete', results: [{ status: 'success', union_id: union, source_region_id: 101,
       server_id: 310001, alliance_name: '合成测试盟', member_count: 3, total_power_raw: '240', queried_at: stamp,
@@ -231,8 +232,7 @@ with closing(sqlite3.connect(db)) as c,c:
     expect(jobStart.status).toBe(202)
     const started = await jobStart.json() as { id: string }
     let jobStatus = 'running'
-    // Respect the real 40-reads/minute bucket instead of letting fixture
-    // timing decide whether a 25ms polling loop is rate-limited under load.
+    // Match the browser's active polling interval.
     for (let n=0;n<15 && jobStatus==='running';n++) {
       await new Promise(r=>setTimeout(r,1000))
       const poll = await fetch(`${base}/local-data/alliance-planner/jobs/${started.id}?regionId=101&unionId=${union}`, { headers })
@@ -295,7 +295,16 @@ runpy.run_path(${JSON.stringify(path.join(scripts, 'planner_original.py'))},run_
       expect(response.status).toBe(200)
       return await response.json() as { readiness: PlannerReadiness; members: unknown[] }
     }
-    const beforeProof = await displayRoster()
+    // Same public roster, two authorized sessions, simultaneous independent audit.
+    const [beforeProof,miniRead,parallelAudit] = await Promise.all([
+      displayRoster(),
+      fetch(`${base}/api/mini/data/alliance-planner/members?regionId=101&unionId=${union}`,{headers:{Authorization:memberBearer}}),
+      fetch(`${base}${route}?regionId=101&unionId=${union}`,{headers}),
+    ])
+    expect(miniRead.status).toBe(200)
+    expect(await miniRead.json()).toEqual(beforeProof)
+    expect(parallelAudit.status).toBe(200)
+    expect(await parallelAudit.json()).toMatchObject({status:'ready'})
     expect(beforeProof.readiness.status).toBe('ready')
     const proofFile = path.join(dir, 'runtime/outputs/full_member_pool/full_member_proof_latest.json')
     await writeFile(proofFile, JSON.stringify({ status: 'complete', members: [] }))
@@ -400,15 +409,9 @@ time.sleep(60)
     }
     expect(alive(disconnectedPid)).toBe(false)
     plannerPids.delete(disconnectedPid)
-    // A subsequent real audit proves the single-worker slot was released.
+    // A disconnected worker no longer prevents another real audit from starting.
     await copyFile(path.resolve('runtime/scripts/planner_local_data.py'), path.join(scripts, 'planner_local_data.py'))
-    let recovered = await fetch(`${base}${route}?regionId=101&unionId=${union}`, { headers, signal: AbortSignal.timeout(25000) })
-    // OS PID disappearance can precede delivery of Node's child close event.
-    // Occupancy must remain held until that event, then become reusable.
-    for (let n = 0; recovered.status === 409 && n < 20; n++) {
-      await recovered.arrayBuffer(); await new Promise(r => setTimeout(r, 25))
-      recovered = await fetch(`${base}${route}?regionId=101&unionId=${union}`, { headers, signal: AbortSignal.timeout(25000) })
-    }
+    const recovered = await fetch(`${base}${route}?regionId=101&unionId=${union}`, { headers, signal: AbortSignal.timeout(25000) })
     expect(recovered.status).toBe(200)
     expect((await recovered.json() as PlannerReadiness).status).toBe('blocked')
     await rm(pidFile)

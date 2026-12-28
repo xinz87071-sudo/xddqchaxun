@@ -13,7 +13,8 @@ function query(target?: PlannerTarget, quota?: number[]) {
 const messages: Record<string, string> = {
   authentication_required: '请先登录', membership_required: '此功能仅向会员开放', admin_required: '只能规划自己的妖盟',
   guild_target_required: '请先绑定妖盟，或从妖盟详情进入', invalid_guild_target: '请填写完整的区服和妖盟编号', guild_not_found: '没有找到所选妖盟',
-  own_guild_required: '只能规划自己绑定的妖盟', planner_busy: '已有预检或规划任务运行，请稍后重试',
+  own_guild_required: '只能规划自己绑定的妖盟', planner_busy: '合盟规划队列已满，请稍后重试',
+  planner_user_busy: '当前账号还有一份规划在处理，请等它完成或先取消。',
   planner_invalid_input: '参数无效，请检查人数、容量和名额', planner_snapshot_changed: '数据或模型已更新，请重新预检',
   planner_timeout: '任务超时，请缩小目标后重试', planner_unavailable: '规划服务暂不可用，请稍后重试',
   planner_input_limit: '请求过大，请减少选中成员', planner_output_limit: '结果超出限制，请缩小目标',

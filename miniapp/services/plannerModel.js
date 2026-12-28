@@ -1,5 +1,7 @@
 const { formatPower } = require('./format')
 const tiers = ['至尊','巅峰','精锐','逍遥','云游']
+// Same order and fill colors as the website's PlannerResultView.
+const gradeColors = ['#ff4d6a','#f0b429','#c084fc','#5cc8ff','#22c55e']
 const byPower = (a,b) => {
   const x = BigInt(a.power), y = BigInt(b.power)
   return x === y ? a.id.localeCompare(b.id) : x > y ? -1 : 1
@@ -10,7 +12,7 @@ function tagged(m,rate=m.rate) {
     powerText:formatPower(m.power),rate:rate == null ? -1 : rate,grade:tiers[4-rate] && rate!=null ? tiers[4-rate] : '未定'}
 }
 function distribution(counts) {
-  return tiers.map((label,i)=>({label,rate:4-i,count:counts?.[i] ?? 0}))
+  return tiers.map((label,i)=>({label,rate:4-i,count:counts?.[i] ?? 0,color:gradeColors[i]}))
 }
 function dateChoices(day) {
   const now = day || new Date(Date.now()+8*3600000).toISOString().slice(0,10)
@@ -84,6 +86,22 @@ function planResult(job,members) {
     const sum=counts.reduce((a,b)=>a+b,0)
     return sum>total?'评级未定的成员可能计入多个档位。':sum<total?'评级数据不完整。':''
   }
+  // Events change the roster. An uncertain rating can count in several tiers,
+  // so neither a sum of grade counts nor the admission quotas is a headcount.
+  const longHorizon=steps.length>12
+  let total=original
+  const trend=steps.map(s=>{
+    for(const e of s.events) total+=e.type==='arrival'?1:e.type==='retire'?-1:0
+    const axis=longHorizon ? s.date.slice(2,7).replace('-','.') : s.date.slice(5).replace('-','/')
+    return {date:s.date,label:stepLabel(s.month),axis,
+      merge:merge?.offset===s.month,total,grades:s.countsAfter?distribution(s.countsAfter):[],
+      note:gradeNote(s.countsAfter,total)}
+  })
+  const before=steps[0].countsBefore
+  const changed=before && before.some((n,i)=>n!==steps[0].countsAfter?.[i])
+  // When day zero already includes moves, distinguish before and after on that date.
+  const points=changed?[{date:steps[0].date,label:'规划前',axis:'规划前',total:original,
+    grades:distribution(before),note:gradeNote(before,original)},...trend]:trend
   const limits = (result.advice?.limits || []).map(row=>{
     const previous = steps.find(step=>step.month===row.month-1)?.date || result.asOfDay
     const real = tracking && tracking.day>=previous && tracking.day<row.date ? tracking.powers?.[row.id] : null
@@ -96,6 +114,7 @@ function planResult(job,members) {
     id:job.id, date:result.month===0?'当前即可完成':'预计 '+final.date+' 完成', power:formatPower(String(tally(roster))),
     released:steps.some(s=>Object.keys(s.reserveReleases || {}).length),
     arrivals,retires,original,asOfDay:result.asOfDay || steps[0].date,
+    gradeTrend:points.filter(p=>p.grades.length).length>=2 ? points : [],
     holds:result.holderCount, before:steps[0].countsBefore?distribution(steps[0].countsBefore):[],
     after:final.countsAfter?distribution(final.countsAfter):[],
     beforeNote:gradeNote(steps[0].countsBefore,original),afterNote:gradeNote(final.countsAfter,roster.length),
@@ -128,8 +147,7 @@ function planResult(job,members) {
         else rows.push({type,text,rate:e.tier==null?-1:4-e.tier})
       }
       for (const [id,power] of Object.entries(s.reserveReleases || {})) rows.push({type:'释放',text:name(id)+' +'+formatPower(power)})
-      return {date:s.date,rows:rows.map((row,i)=>({...row,index:i})),label:stepLabel(s.month),
-        grades:s!==final && s.countsAfter?distribution(s.countsAfter):[],
+      return {...trend[index],rows:rows.map((row,i)=>({...row,index:i})),
         quota:distribution(s.quotaAfter).slice(0,4).map((q,i)=>({...q,
           change:s.quotaBefore && s.quotaBefore[i]!==q.count?s.quotaBefore[i]+' → '+q.count:String(q.count)}))}
     }),

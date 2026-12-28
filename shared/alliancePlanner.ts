@@ -132,6 +132,8 @@ export interface PlannerResult {
 }
 export type PlannerJobStatus = 'running' | 'succeeded' | 'blocked' | 'limited' | 'incomplete' | 'cancelled' | 'failed'
 export interface PlannerJob {
+  /** Queued jobs stay 'running' so older clients keep polling. First in line is 1. */
+  queuePosition?: number
   tracking?: PlannerDayCheck
   saveFailed?: boolean
   id: string; status: PlannerJobStatus; target: PlannerTarget; createdAt: string; completedAt?: string

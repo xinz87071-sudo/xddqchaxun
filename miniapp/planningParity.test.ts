@@ -14,7 +14,9 @@ const finished={id:'last',status:'succeeded',target:own,result:{complete:true,mo
   finalRoster:members.slice(0,2),timeline:[{date:'2026-12-28',month:0,holds:[members[0].id],events:[
     {type:'arrival',id:members[1].id,tier:2}],quotaAfter:[1,2,3,4],countsBefore:[0,0,0,0,1],countsAfter:[0,0,1,0,1]}]}}
 function harness(route:string, current:object=identity) {
-  const api={get:vi.fn(),post:vi.fn(),request:vi.fn(),newVisit:()=> 'fixture-visit',token:()=> 'test',pointsError:()=>''}
+  const get=vi.fn()
+  const api={get,getCancelable:vi.fn((...args:unknown[])=>({promise:get(...args),abort:vi.fn()})),
+    post:vi.fn(),request:vi.fn(),newVisit:()=> 'fixture-visit',token:()=> 'test',pointsError:()=>''}
   const wx={showToast:vi.fn(),switchTab:vi.fn(),navigateTo:vi.fn()}
   const modules: Record<string,any>={api,auth:{ensureLogin:async()=>current,readStoredIdentity:()=>current},share:{createShareMessage:()=>({})}}
   const read=(file:string)=>fs.readFileSync(new URL(file,import.meta.url),'utf8')
@@ -62,14 +64,19 @@ describe('mini planning and simulation',()=>{
       page.field({...tap({key:'capacity'}),detail:{value:'6'}})
       expect(page.data.form.reason).toBe('')
       expect(page.data.result.id).toBe('last')
-      api.post.mockResolvedValue({id:'abc',status:'running'})
+      api.post.mockResolvedValue({id:'abc',status:'running',queuePosition:3})
       await page.start()
+      expect(page.data.jobStatus).toContain('第 3 位')
+      expect(page.data.canCancel).toBe(true)
+      api.request.mockResolvedValueOnce({id:'abc',status:'running'})
+      await page.poll(false)
+      expect(page.data.jobStatus).toContain('正在推演')
       expect(api.post).toHaveBeenCalledTimes(1)
       expect(api.post.mock.calls[0][1]).toEqual({snapshotVersion:roster.readiness.snapshotVersion,mode:'named',counts:[0,0,0,0,0],
         namedIds:[members[5].id,members[2].id],protectedIds:[members[0].id],capacity:6,currentQuota:null,holdGrowthPercent:1.5})
       api.request.mockResolvedValue({id:'abc',status:'cancelled'})
       await page.poll(true)
-      expect(api.request.mock.calls[0][1].method).toBe('DELETE')
+      expect(api.request.mock.calls.at(-1)?.[1].method).toBe('DELETE')
       expect(page.data.result.id).toBe('last')
     } finally {page.onUnload()}
   })
@@ -127,6 +134,81 @@ describe('mini planning and simulation',()=>{
     expect(result.roster).toHaveLength(2)
     expect(result.coverage.reservedOwn).toBe(2)
   })
+  it('plots end-of-period ratings in tier order, not quotas or reserved seats, even across a mid-month merge',()=>{
+    const {modules}=harness('alliance-planner')
+    const step=finished.result.timeline[0]
+    const timeline=[
+      {...step,events:[],countsBefore:[0,0,0,1,1],countsAfter:[0,0,0,1,1]},
+      {...step,month:1,date:'2027-01-01',events:[{type:'quota',from:0,to:1}],countsAfter:[0,0,1,0,1]},
+      {...step,month:2,date:'2027-01-16',events:[{type:'retire',id:members[0].id}],countsAfter:[0,1,0,0,0]},
+      {...step,month:3,date:'2027-02-01',countsAfter:[1,1,0,0,0]},
+    ]
+    const result=modules.plannerModel.planResult({result:{...finished.result,timeline,month:3,
+      merge:{offset:2,date:'2027-01-16'},advice:{coverage:{reservedOwn:2}}}},members)
+    expect(result.gradeTrend.map((s:any)=>[s.label,s.total])).toEqual([
+      ['当前',2],['第 1 次月初',2],['合区重评',1],['第 2 次月初',2]])
+    expect(result.gradeTrend[2]).toMatchObject({merge:true,date:'2027-01-16',note:''})
+    expect(result.gradeTrend[0].grades.map((g:any)=>[g.label,g.rate,g.count])).toEqual([
+      ['至尊',4,0],['巅峰',3,0],['精锐',2,0],['逍遥',1,1],['云游',0,1]])
+    expect(result.timeline.at(-1).grades).toEqual(result.after)
+    expect(result.gradeTrend.at(-1).grades).toEqual(result.after)
+  })
+  it('distinguishes before and after on day zero and keeps gaps and overlapping estimates separate from zero',()=>{
+    const {modules}=harness('alliance-planner')
+    const step=finished.result.timeline[0]
+    const plan=(timeline:object[])=>modules.plannerModel.planResult({result:{...finished.result,timeline}},members)
+    expect(plan([step]).gradeTrend.map((p:any)=>[p.label,p.total])).toEqual([['规划前',1],['当前',2]])
+    expect(plan([{...step,countsBefore:null}]).gradeTrend).toEqual([])
+    const result=plan([step,{...step,date:'2027-01-01',month:1,countsAfter:null,events:[]},
+      {...step,date:'2027-02-01',month:2,countsAfter:[1,1,0,0,1],events:[]}])
+    expect(result.gradeTrend[2]).toMatchObject({grades:[],note:'暂无评级数据'})
+    expect(result.timeline[2].total).toBe(2)
+    expect(result.gradeTrend[3].note).toContain('多个档位')
+    expect(result.timeline[2].note).toBe(result.gradeTrend[3].note)
+    const missingStart=plan([{...step,countsAfter:null},{...step,date:'2027-01-01',month:1,events:[]}])
+    expect(missingStart.gradeTrend.map((p:any)=>p.grades.length)).toEqual([5,0,5])
+    const year=plan(Array.from({length:13},(_,month)=>({...step,month,events:[],countsBefore:step.countsAfter,
+      date:new Date(Date.UTC(2026,11+month,1)).toISOString().slice(0,10)})))
+    expect(year.gradeTrend[0].axis).toBe('26.12')
+    expect(year.gradeTrend.at(-1).axis).toBe('27.12')
+  })
+  it('draws the five lines without bridging a missing period, selects dates by touch or picker and focuses a tier',()=>{
+    const {modules}=harness('alliance-planner')
+    const step=finished.result.timeline[0]
+    const timeline=[step,{...step,date:'2027-01-01',month:1,countsAfter:null,events:[]},
+      {...step,date:'2027-02-01',month:2,countsAfter:[1,0,0,1,0],events:[]}]
+    const points=modules.plannerModel.planResult({result:{...finished.result,timeline}},members).gradeTrend
+    const lines:string[]=[]
+    const ctx:any={scale:vi.fn(),clearRect:vi.fn(),fillText:vi.fn(),beginPath:vi.fn(),moveTo:vi.fn(),
+      lineTo:()=>lines.push(ctx.strokeStyle),stroke:vi.fn(),setLineDash:vi.fn(),arc:vi.fn(),fill:vi.fn()}
+    const node={getContext:()=>ctx}
+    const query={in:()=>query,select:()=>query,fields:()=>query,
+      exec:(cb:Function)=>cb([{node,width:280,height:165,left:24}])}
+    const wx={createSelectorQuery:()=>query,getWindowInfo:()=>({pixelRatio:2})}
+    let spec:any
+    vm.runInNewContext(fs.readFileSync(new URL('./components/planner-grade-trend/index.js',import.meta.url),'utf8'),
+      {Component:(c:any)=>{spec=c},wx})
+    const chart:any={...spec.methods,data:{...spec.data,points},
+      setData(patch:object,cb?:()=>void){Object.assign(this.data,patch);cb?.()}}
+    spec.lifetimes.ready.call(chart)
+    expect(node).toMatchObject({width:560,height:330})
+    expect(chart.data.selected).toBe(3)
+    for(const g of points[0].grades) expect(lines.filter(c=>c===g.color)).toHaveLength(1)
+    chart.onTouch({touches:[{clientX:25}]})
+    expect(chart.data.selected).toBe(0)
+    chart.onTouch({touches:[{x:278}]})
+    expect(chart.data.selected).toBe(3)
+    chart.onPick({detail:{value:'2'}})
+    expect(chart.data.selected).toBe(2)
+    chart.onFocus(tap({index:0}))
+    expect(chart.data.focus).toBe(0)
+    chart.onFocus(tap({index:0}))
+    expect(chart.data.focus).toBe(-1)
+    chart.data.points=points.slice(0,2)
+    chart.refresh()
+    expect(chart.data.selected).toBe(1)
+    spec.lifetimes.detached.call(chart)
+  })
   it('does not allow a delayed response to replace a more recent guild',async()=>{
     const {page,api}=harness('alliance-planner')
     let release!:(r:unknown)=>void
@@ -135,6 +217,7 @@ describe('mini planning and simulation',()=>{
     const first=page.onLoad(own)
     await vi.waitFor(()=>expect(api.get).toHaveBeenCalled())
     await page.choose({regionId:102,unionId:'1020'},'新盟','')
+    expect(api.getCancelable.mock.results[0].value.abort).toHaveBeenCalledOnce()
     release({...roster,members:[]})
     await first
     expect(page.data.target.unionId).toBe('1020')

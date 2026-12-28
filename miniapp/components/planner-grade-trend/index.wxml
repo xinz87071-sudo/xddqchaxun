@@ -1,0 +1,18 @@
+<view class="trend" wx:if="{{points.length}}">
+  <view class="heading">
+    <text>评级人数趋势</text>
+    <picker mode="selector" range="{{dates}}" value="{{selected}}" bindchange="onPick">
+      <view class="date">{{dates[selected]}}<view class="chevron"></view></view>
+    </picker>
+  </view>
+  <canvas type="2d" id="gradeTrend" class="plot" bindtouchstart="onTouch" bindtouchmove="onTouch"
+    aria-label="各期评级人数折线图，点选日期查看人数"></canvas>
+  <view class="legend">
+    <view wx:for="{{legend}}" wx:key="rate" class="tier {{focus===index?'active':''}}"
+      data-index="{{index}}" bindtap="onFocus" aria-role="button" aria-pressed="{{focus===index}}">
+      <view class="label"><view class="dot" style="background:{{item.color}}"></view>{{item.label}}</view>
+      <text class="count">{{points[selected].grades.length ? points[selected].grades[index].count : '—'}}</text>
+    </view>
+  </view>
+  <view class="note" wx:if="{{points[selected].note}}">{{points[selected].note}}</view>
+</view>

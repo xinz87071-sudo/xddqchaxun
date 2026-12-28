@@ -26,6 +26,7 @@ const emptyQuotas = ['', '', '', '']
 const jobLabels: Record<PlannerJob['status'], string> = { running: '计算中', succeeded: '合盟方案', blocked: '预检未通过',
   limited: '限时内未找到完整方案', incomplete: '尚无完整方案', cancelled: '已取消', failed: '任务失败' }
 const jobErrors: Record<string, string> = {
+  planner_busy: '成员预检队列已满，请稍后重试。',
   planner_snapshot_changed: '成员数据或模型已更新，请重新预检。',
   planner_invalid_input: '规划参数无效，请检查所选成员、名额和容量。',
   planner_invalid_result: '计算结果未通过校验，未生成方案。请联系管理员排查。',
@@ -199,7 +200,10 @@ function PlannerWorkspace() {
     const poll = async () => {
       try {
         const next = await readPlannerJob(job.id, target, c.signal)
-        if (!c.signal.aborted) { setJob(next); if (next.status === 'running') timer = setTimeout(poll, 1000) }
+        if (!c.signal.aborted) {
+          setJob(next); setError('')
+          if (next.status === 'running') timer = setTimeout(poll, next.queuePosition ? 2500 : 1000)
+        }
       } catch (e) {
         if (!c.signal.aborted) { setError(e instanceof Error ? e.message : '任务读取失败'); timer = setTimeout(poll, 4000) }
       }
@@ -216,8 +220,8 @@ function PlannerWorkspace() {
   const toFree = Math.max(0, ownMembers.length + reservedOwn + recruitCount - Number(capacity))
   const available = ownMembers.filter(m => m.rate === 0 && !protectedIds.includes(m.id)).length
   const startReason = (() => {
-    if (busy) return '规划任务处理中…'
-    if (loading) return '正在读取成员和名额…'
+    if (busy) return job?.queuePosition ? '已加入规划队列，无需重复提交。' : '规划任务处理中…'
+    if (loading) return '正在预检成员和名额，请稍候…'
     if (!quotaDirty && readiness?.status === 'blocked' && readiness.issues.length) {
       return readiness.issues.find(issue => !['pool_incomplete','stale_snapshot','roster_mismatch'].includes(issue.code))?.message
         ?? '名册暂不可用，请稍后重新预检。'
@@ -382,10 +386,12 @@ function PlannerWorkspace() {
         <button className="btn btn-primary" disabled={Boolean(startReason)} aria-describedby={startReason ? 'ap-start-reason' : undefined} onClick={() => void run()}>开始规划</button>
       </div>
     </section>
-    {displayJob && <section className="ap-panel ap-result" aria-live="polite"><div className="ap-section-title"><h2>{!job ? '上次合盟方案' : jobLabels[displayJob.status]}{result?.hypotheticalTargets && <small>模拟招募</small>}</h2>
+    {displayJob && <section className="ap-panel ap-result" aria-live="polite"><div className="ap-section-title"><h2>{!job ? '上次合盟方案' : displayJob.queuePosition ? '排队中' : jobLabels[displayJob.status]}{result?.hypotheticalTargets && <small>模拟招募</small>}</h2>
       {displayJob.status === 'running' && <button className="btn btn-ghost" disabled={acting} onClick={() => void cancel()}>取消任务</button>}
     </div>
-      {displayJob.status === 'running' && <p>正在核对成员数据并计算合盟方案，最多需要 30 秒。</p>}
+      {displayJob.status === 'running' && <p>{displayJob.queuePosition
+        ? `当前排在第 ${displayJob.queuePosition} 位，轮到后自动开始规划。`
+        : '正在核对成员数据并计算合盟方案，最多需要 30 秒。'}</p>}
       {displayJob.issues?.map(i => <p key={i.code}>{i.message}</p>)}
       {displayJob.error && <p className="ap-error">{jobErrors[displayJob.error] ?? jobErrors.planner_unavailable}</p>}
       {displayJob.saveFailed && <p role="alert">此次方案未能保存，离开页面前请先截图留存。</p>}

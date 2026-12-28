@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { CurrentRegionCatalog, CurrentRegionDefinition, FullUnionPoolArtifact } from '../src/localData/types.ts'
 import { buildPlannerScope, previousPlannerDay, resolvePlannerScope } from './alliancePlannerScope.ts'
+import { createMergeSimulation } from './crossMergeSimulation.ts'
+import { markFutureMerges } from './futureMerge.ts'
 
 const region: CurrentRegionDefinition = { id: 101, sourceRegionIds: [101], unionIds: ['test-a', 'test-b'],
   name: '合成测试', displayName: '合成测试', sortOrder: 1, bid: 310001, eid: 310016,
@@ -23,6 +25,66 @@ function build(fullUnionPool = pool, current = catalog()) {
     catalog: current, catalogVersion: 'synthetic', fullUnionPool })
 }
 describe('planner scope', () => {
+  function indexedPair() {
+    const regions: CurrentRegionDefinition[] = [0,1].map(i => ({
+      ...region, id:1192+i, sourceRegionIds:[1192+i], unionIds:['guild-'+i],
+      displayName:i ? '幻雨山13-瀚海山8' : '辰龙山17服-幻雨山12服',
+      bid:3116737+16*i, eid:3116752+16*i, minSid:837+i, maxSid:838+i,
+      sequenceKey:undefined, exportBoundarySource:i ? 'reference_range' : 'member_span',
+      exportServerSequence:{prefix:'31', origin:1, start:16737+16*i, end:16752+16*i, sequenceKey:'server-order:31:1'},
+    }))
+    const input = { target:{regionId:1192,unionId:'guild-0',mergeMonth:'2026-12'}, asOfDay:'2026-11-03',
+      catalog:catalog(regions), catalogVersion:'fixture',
+      fullUnionPool:{results:regions.map(r=>({...pool.results![0],source_region_id:r.id,union_id:r.unionIds![0],
+        server_id:r.bid!, member_count:1}))} }
+    return {regions,input}
+  }
+  it('loads both rosters of an indexed 16+16 preview even without legacy sequence keys', async () => {
+    const {regions,input} = indexedPair()
+    const rows = markFutureMerges(regions.map(r=>({
+      id:r.id, sourceRegionIds:r.sourceRegionIds, size:r.size, label:r.displayName, bandLabel:r.bandLabel,
+      minSid:r.minSid, maxSid:r.maxSid, collectedAt:null,
+      alliances:[{id:String(r.id),unionId:r.unionIds![0],name:r.name,sourceRegionId:r.id,totalPower:'123',
+        rank:1,memberCount:1,allianceTag:null}],
+    })),regions)
+    expect(rows.map(r=>r.nextRegionId)).toEqual([1193,1192])
+    const scope = resolvePlannerScope(input)
+    expect(scope.issues).toEqual([])
+    expect(scope.physicalBounds).toEqual({sequenceKey:'server-order:31:1',bid:3116737,eid:3116768})
+    expect(scope.merge?.size).toBe(32)
+    const reverse = resolvePlannerScope({...input,target:{...input.target,regionId:1193,unionId:'guild-1'}})
+    expect(reverse.scopeKey).toBe(scope.scopeKey)
+    expect(reverse.guildLabels.get('guild-0')?.peer).toBe(true)
+    const load = createMergeSimulation({
+      day:()=>input.asOfDay, regions:async()=>({rows}), serverLabels:async()=>new Map(),
+      publicId:(_r,_g,id)=>'member_'+id,
+      resolve:async (target,asOfDay,expectedPair)=>resolvePlannerScope({...input,target,asOfDay,expectedPair}),
+      read:async scope=>({day:scope.asOfDay,members:regions.map((r,i)=>({regionId:r.id,serverId:r.bid,
+        unionId:r.unionIds![0],name:r.name,playerId:String(i),power:String(123+i),rate:2}))}),
+    })
+    const signal = new AbortController().signal
+    const preview = await load(1192,1193,signal,false)
+    expect(preview?.members.map(m=>m.unionId)).toEqual(['guild-0','guild-1'])
+    expect(preview?.analysis).toBeUndefined()
+    const ranked = await load(1192,1193,signal)
+    expect(ranked?.version).toBe(preview?.version)
+    expect(ranked?.analysis?.forecast).toBe(true)
+    rows[1].id = 1200
+    rows[0].nextRegionId = 1200
+    expect(await load(1192,1200,signal)).toBeNull()
+  })
+  it('rejects unverified, overlapping, gapped or unrelated indexed peers and keeps single-plane checks', () => {
+    const {regions:[a,b],input} = indexedPair()
+    const marker = b.exportServerSequence!
+    for (const definitions of [
+      [a,{...b,exportServerSequence:undefined}],
+      [a,{...b,exportServerSequence:{...marker,start:marker.start+1}}],
+      [a,{...b,exportServerSequence:{...marker,origin:17,sequenceKey:'server-order:31:17'}}],
+      [a,{...b,bid:b.bid!+1,eid:b.eid!+1,exportServerSequence:{...marker,start:marker.start+1,end:marker.end+1}}],
+      [a,b,{...b,id:1210,sourceRegionIds:[1210],unionIds:['unrelated']}],
+    ]) expect(resolvePlannerScope({...input,catalog:catalog(definitions)}).physicalBounds).toBeNull()
+    expect(resolvePlannerScope({...input,target:{regionId:a.id,unionId:'guild-0'}}).physicalBounds).toBeNull()
+  })
   it('does not fall back into an old rating month', () => {
     expect(previousPlannerDay('2026-12-01')).toBeNull()
     expect(previousPlannerDay('2027-01-01')).toBeNull()

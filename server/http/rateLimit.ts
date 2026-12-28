@@ -23,6 +23,7 @@ export const REQUEST_RATE_LIMITS = {
   ownGuildTrendRead: { bucket: 'own-guild-trend-read', limit: 40, windowMs: 60_000 },
   alliancePlannerStart: { bucket: 'alliance-planner-start', limit: 10, windowMs: 60_000 },
   alliancePlannerReadiness: { bucket: 'alliance-planner-readiness', limit: 40, windowMs: 60_000 },
+  alliancePlannerProgress: { bucket: 'alliance-planner-progress', limit: 90, windowMs: 60_000 },
   crossRegionsFull: { bucket: 'cross-regions-full', limit: 12, windowMs: 60_000 },
   crossMemberExport: { bucket: 'cross-member-export', limit: 4, windowMs: 10 * 60_000 },
   jiuyouPrediction: { bucket: 'jiuyou-prediction', limit: 15, windowMs: 10 * 60_000 },
