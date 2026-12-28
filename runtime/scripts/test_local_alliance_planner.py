@@ -191,6 +191,14 @@ class WorkerTests(unittest.TestCase):
         env = worker.prepare(worker._planner_input(s, r, b))
         self.assertEqual(admit(env, initial_state(env), 0, env.currentRates)['remaining'], r['namedIds'])
 
+    def test_more_than_five_unverified_occupants_keep_their_seats(self):
+        worker = self.module()
+        s, r, b = snapshot(), request(), bundle()
+        s['reservedOwn'] = 12
+        r.update(mode='named', counts=[0]*5, namedIds=[s['members'][2]['id']], capacity=14,
+                 protectedIds=[s['members'][1]['id']])
+        self.assertIn('还差 1 个位置', worker.run_plan(s, r, b)['reason'])
+
     def test_merge_day_is_an_extra_rating_before_peer_admission(self):
         worker = self.module()
         from xddq_planner.planner import prepare, verify_sequential

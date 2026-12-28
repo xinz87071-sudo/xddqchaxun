@@ -80,7 +80,7 @@ export default function App() {
               <Route path="/register"><RegisterPage /></Route>
               <Route path="/rankings"><RankingsPage /></Route>
               <Route path="/search"><RequireMember allowPoints><SearchPage /></RequireMember></Route>
-              <Route path="/alliance-planner"><RequireAdmin><AlliancePlannerPage /></RequireAdmin></Route>
+              <Route path="/alliance-planner"><RequireMember><AlliancePlannerPage /></RequireMember></Route>
               <Route path="/player-compare"><RequireMember allowPoints><PlayerComparePage /></RequireMember></Route>
               <Route path="/cross-servers"><RequireMember allowPoints><CrossServersPage /></RequireMember></Route>
               <Route path="/cross-servers/:id"><RequireMember allowPoints><CrossServersPage /></RequireMember></Route>

@@ -42,7 +42,7 @@ def _planner_input(snapshot, request, bundle):
         power_int(m['power']); seen.add(m['id'])
     own = [m for m in members if m['own']]
     reserved = snapshot.get('reservedOwn', 0)
-    if not own or type(reserved) is not int or not 0 <= reserved <= 5 or len(own) + reserved > 200:
+    if not own or type(reserved) is not int or reserved < 0 or len(own) + reserved > 200:
         raise ValueError('planner_invalid_input')
     for key in ('namedIds','protectedIds'):
         ids=request[key]

@@ -4,10 +4,17 @@ import path from 'node:path'
 import os from 'node:os'
 import { expect, it } from 'vitest'
 import type { PlannerScopeEnvelope } from './alliancePlannerScope.ts'
-import { createPlannerDataRunner } from './alliancePlannerDataRunner.ts'
+import { createPlannerDataRunner, parseSupremeEstimate } from './alliancePlannerDataRunner.ts'
 import { createPlannerReadinessService } from './alliancePlannerReadiness.ts'
 import { createPlannerRunner } from './alliancePlannerRunner.ts'
 import { mergeSettlementOffset } from '../shared/alliancePlanner.ts'
+
+it('accepts a single confirmed supreme without relaxing the estimate contract', () => {
+  const one = {observed:1, low:1, middle:1, high:1, lowerPower:'100', power:'100', upperPower:'100'}
+  expect(parseSupremeEstimate(one)).toEqual(one)
+  expect(() => parseSupremeEstimate({...one,observed:0})).toThrow()
+  expect(() => parseSupremeEstimate({...one,middle:2})).toThrow()
+})
 
 it('uses verified powers from both planes for a month-specific simulation, not a fixed population or extra quota', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'planner-future-'))
@@ -96,10 +103,11 @@ with planner_fixture() as template:
       }},new AbortController().signal)
       expect(exact.target).toEqual(dated)
       expect(exact.timeline.map(step=>step.date)).toEqual([planningDay,'2026-12-01','2027-01-01','2027-01-16'])
-      scope.guilds[1].expectedMembers = 2
+      scope.guilds[1].expectedMembers = 65
       const partial = await service.loadRoster(target)
-      expect(partial.readiness.status).toBe('blocked')
-      expect(partial.roster).toBeUndefined()
+      expect(partial.readiness).toMatchObject({status:'ready',counts:{missingMembers:64,reservedOwn:0}})
+      expect(partial.roster).toHaveLength(3)
+      expect(partial.roster?.filter(m=>m.peer)).toHaveLength(1)
     } finally { await service.close() }
   } finally { await rm(dir,{recursive:true,force:true}) }
 }, 30000)
@@ -130,6 +138,14 @@ with planner_fixture() as template:
     expect(loaded.snapshot?.members).toHaveLength(3)
     expect(loaded.snapshot?.snapshotVersion).toBe(report.snapshotVersion)
     expect(loaded.snapshot?.members.filter(m => m.own)).toHaveLength(2)
+    const incomplete = structuredClone(scope)
+    const own = incomplete.guilds.find(g => g.unionId === incomplete.target.unionId)!
+    own.expectedMembers = 15
+    own.queriedAt = incomplete.asOfDay + ' 20:00:00'
+    const partial = await createPlannerDataRunner(config).snapshot(incomplete)
+    expect(partial.audit.dataState).toBe('ready')
+    expect(partial.snapshot?.reservedOwn).toBe(13)
+    expect(partial.snapshot?.members).toHaveLength(3)
     await expect(createPlannerDataRunner({ ...config, dbPath: path.join(dir, 'missing.sqlite3') }).audit(scope))
       .rejects.toMatchObject({ code: 'planner_unavailable' })
     const wrong = path.join(dir, 'wrong.py')

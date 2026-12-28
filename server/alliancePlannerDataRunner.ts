@@ -27,7 +27,7 @@ export function parseSupremeEstimate(raw: unknown): PlannerSupremeEstimate {
     typeof n === 'number' && Number.isSafeInteger(n) && n > 0 && n <= 1_000_000 ? n : 0)
   const [lowerPower,power,upperPower] = [value.lowerPower,value.power,value.upperPower].map(n =>
     typeof n === 'string' && /^[1-9]\d{0,79}$/.test(n) ? n : '')
-  if (observed < 2 || low !== Math.round(observed*7/15) || middle !== Math.round(observed*29/60)
+  if (observed < 1 || low !== Math.max(1,Math.round(observed*7/15)) || middle !== Math.max(1,Math.round(observed*29/60))
       || high !== Math.round(observed/2) || !lowerPower || !power || !upperPower
       || BigInt(lowerPower)>BigInt(power) || BigInt(power)>BigInt(upperPower)) throw new PlannerProcessError('planner_invalid_result')
   return {observed,low,middle,high,lowerPower,power,upperPower}
@@ -127,7 +127,7 @@ export function createPlannerDataRunner(config: { python: string; scriptPath: st
           ...(m.growthBps !== undefined ? { growthBps: Number(m.growthBps) } : {}) }
       })
       if (!audit.counts.ownMembers || members.filter(m => m.own).length !== audit.counts.ownMembers
-          || members.length !== audit.counts.ratedMembers || (audit.counts.reservedOwn ?? 0) > 5) throw new PlannerProcessError('planner_invalid_result')
+          || members.length !== audit.counts.ratedMembers || audit.counts.ownMembers + (audit.counts.reservedOwn ?? 0) > 200) throw new PlannerProcessError('planner_invalid_result')
       return { audit, snapshot: { asOfDay: scope.asOfDay, ratingMonth: scope.ratingMonth, scopeKey: scope.scopeKey,
         ...(audit.counts.reservedOwn ? {reservedOwn:audit.counts.reservedOwn} : {}),
         catalogVersion: scope.catalogVersion, target: { ...scope.target }, currentQuota: [...scope.currentQuota!],

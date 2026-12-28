@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { OwnedCrossRegion } from '../src/localData/ownedCrossRegions.ts'
 import { mergedRankLimits, type PlannerTarget } from '../shared/alliancePlanner.ts'
 import { simulationAverages, simulationLimit, type SimulationRoster, type SimulationValues } from '../shared/mergeSimulation.ts'
-import { maxGuildGap, minRosterPercent, type PlannerScopeEnvelope, type resolvePlannerScope } from './alliancePlannerScope.ts'
+import type { PlannerScopeEnvelope, resolvePlannerScope } from './alliancePlannerScope.ts'
 import { parseSupremeEstimate } from './alliancePlannerDataRunner.ts'
 import { isMemberPublicId } from './memberPublicId.ts'
 
@@ -52,18 +52,18 @@ export function createMergeSimulation(inputs:Inputs) {
     if (!merge || !scope.physicalBounds || merge.size !== a.size*2 || scope.issues.some(i=>i.code==='roster_mismatch')) return null
     const visible = new Map([a,b].flatMap((side,i)=>side.alliances.map(g=>[g.unionId,i===1] as const)))
     if (visible.size!==a.alliances.length+b.alliances.length) return null
-    const directory = scope.guilds
-    const knownPair = !scope.issues.length && visible.size===directory.length && directory.every(g =>
-      visible.has(g.unionId) && g.expectedMembers !== null && (g.disposition === 'unavailable'
-        ? g.expectedMembers > 0 && g.expectedMembers <= maxGuildGap
-        : g.disposition === 'active' && guildLabels.get(g.unionId)?.peer === visible.get(g.unionId)))
+    // Coverage is descriptive. A missing neighbor must not discard the shared
+    // 64-merge reference. Only rank current members of verified, visible guilds.
+    const canRank = scope.issues.every(issue => issue.code === 'pool_incomplete')
+    const sizes = new Map(scope.guilds.map(g => [g.unionId,g.expectedMembers]))
+    const directory = [...a.alliances,...b.alliances]
     scope.guilds = scope.guilds.filter(g=>g.disposition==='active' && visible.has(g.unionId)
       && guildLabels.get(g.unionId)?.peer === visible.get(g.unionId))
     if (!scope.guilds.length) {
       // The pair still exists, but neither side has a current collection.
       return {day:scope.asOfDay, version:digest([scope.asOfDay,left,right,[]]), members:[]}
     }
-    if (!includeAnalysis || !knownPair) delete scope.referenceGuilds
+    if (!includeAnalysis || !canRank) delete scope.referenceGuilds
     const [data,labels] = await Promise.all([inputs.read(scope,signal,includeAnalysis), inputs.serverLabels()])
     if (data.day!==scope.asOfDay || !Array.isArray(data.members) || data.members.length>10000 || inputs.day()!==day) return null
     const allowed = new Map(scope.guilds.map(g=>[g.unionId,g]))
@@ -98,12 +98,11 @@ export function createMergeSimulation(inputs:Inputs) {
     const rated = members.filter(m => values[m.id].rate != null)
     const actual = new Map<string,number>()
     for (const m of members) actual.set(m.unionId,(actual.get(m.unionId) ?? 0)+1)
-    const gaps = directory.map(g => Math.max(g.expectedMembers ?? 0, actual.get(g.unionId) ?? 0) - (counts.get(g.unionId) ?? 0))
-    const missingMembers = gaps.reduce((sum,n)=>sum+n,0)
-    const forecast = knownPair && (merge.size !== 64 || Boolean(supremeLine))
-      && new Set(rated.map(m => visible.get(m.unionId))).size === 2
-      && gaps.every(n => n <= maxGuildGap)
-      && rated.length * 100 >= (rated.length + missingMembers) * minRosterPercent
+    const missingMembers = directory.reduce((sum,g) => {
+      const expected = sizes.get(g.unionId) ?? g.memberCount
+      return sum + Math.max(expected,actual.get(g.unionId) ?? 0) - (counts.get(g.unionId) ?? 0)
+    },0)
+    const forecast = canRank && rated.length > 0 && (merge.size !== 64 || Boolean(supremeLine))
     if (forecast) mergedGrades(rated,values,supremeLine)
     return {day:scope.asOfDay, version, members, analysis:{values,forecast,
       ...(forecast && missingMembers ? {missingMembers} : {}), ...(forecast && supremeLine ? {supremeLine} : {})}}

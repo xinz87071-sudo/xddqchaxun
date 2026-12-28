@@ -26,11 +26,6 @@ export interface PlannerScopeEnvelope {
 
 export type PlannerGuildLabels = Map<string, { unionName: string; regionLabel: string; peer?: boolean; bounds?: [number,number] }>
 
-// Mirrored in planner_local_data.py. A directory entry may bound a gap,
-// but cannot supply members, powers or ratings to either calculation.
-export const maxGuildGap = 5
-export const minRosterPercent = 90
-
 // Keep the current shared 32-tier segment, not one separate threshold per pair.
 // Same origin, physical midpoint and 13*tier/4 windows as supreme_segment_model._key.
 export function sharedSupremeRegions(regions: CurrentRegionDefinition[], a: number, b: number, mountains: ReferenceMountain[]) {
@@ -187,7 +182,9 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
       if (seen.has(g.unionId) || excluded?.has(g.unionId) || g.unionId === input.target.unionId
           || !side.sourceRegionIds.includes(g.sourceRegionId)) continue
       const size = unsigned(g.memberCount)
-      if (size && size <= maxGuildGap) {
+      // A directory-only neighbor counts towards reported gaps, never supplies
+      // stale players or a target. Its size is not a readiness criterion.
+      if (size !== null) {
         guilds.set(g.unionId, { unionId:g.unionId, sourceRegionIds:side.sourceRegionIds,
           homeServerId:null, expectedMembers:size, disposition:'unavailable', queriedAt:null })
       } else block('pool_incomplete', '外盟缺少当前采集数据')

@@ -40,18 +40,15 @@ function fixture(jobs?: ReturnType<typeof createPlannerJobs>) {
   }
   return { request, inspect, sendJson, audit, allowRead, handler }
 }
-it('authorizes administrators before touching planner data', async () => {
+it('authorizes members and administrators before touching planner data', async () => {
   const f = fixture()
   expect((await f.request('GET', null)).status).toBe(401)
-  for (const role of ['user', 'member'] as const) {
-    const denied = await f.request('GET', { ...member, role })
-    expect(denied.status).toBe(403)
-    expect(denied.body).toEqual({ error: 'admin_required' })
-    expect((await f.request('GET', { ...member, role }, base + '?regionId=102&unionId=foreign')).status).toBe(403)
-  }
+  expect((await f.request('GET', { ...member, role:'user' }, base + '?regionId=102&unionId=foreign')).status).toBe(403)
   expect(f.inspect).not.toHaveBeenCalled()
   expect((await f.request('GET', admin)).status).toBe(503)
   expect(f.inspect.mock.calls[0][0]).toEqual({ regionId: 101, unionId: 'test-a' })
+  await f.request('GET', member, base + '?regionId=102&unionId=other')
+  expect(f.inspect.mock.calls[1][0]).toEqual({ regionId: 102, unionId: 'other' })
   expect((await f.request('GET', { ...admin, region_id: 0, union_id: '' })).status).toBe(403)
   expect(f.sendJson.mock.calls.at(-1)?.[2]).toEqual({ error: 'guild_target_required' })
 })
@@ -138,14 +135,12 @@ it('aborts a live disconnected request and removes listeners', async () => {
   expect(res.listenerCount('close')).toBe(0)
   expect(req.listenerCount('aborted')).toBe(0)
 })
-it('rejects all non-admin reads and writes before rate limits, target resolution or planner work', async () => {
+it('rejects all non-member reads and writes before rate limits, target resolution or planner work', async () => {
   const f = fixture()
-  for (const role of ['user', 'member'] as const) {
-    for (const [method, route] of [['GET', '/readiness'], ['GET', '/members'], ['POST', '/jobs'], ['GET', '/jobs/00000000-0000-0000-0000-000000000000'], ['DELETE', '/jobs/00000000-0000-0000-0000-000000000000']]) {
-      const response = await f.request(method, { ...member, role }, '/local-data/alliance-planner' + route)
-      expect(response.status).toBe(403)
-      expect(response.body).toEqual({ error: 'admin_required' })
-    }
+  for (const [method, route] of [['GET', '/saved'], ['GET', '/readiness'], ['GET', '/members'], ['POST', '/jobs'], ['GET', '/jobs/00000000-0000-0000-0000-000000000000'], ['DELETE', '/jobs/00000000-0000-0000-0000-000000000000']]) {
+    const response = await f.request(method, { ...member, role:'user' }, '/local-data/alliance-planner' + route)
+    expect(response.status).toBe(403)
+    expect(response.body).toEqual({ error: 'membership_required' })
   }
   expect(f.inspect).not.toHaveBeenCalled()
   expect(f.allowRead).not.toHaveBeenCalled()

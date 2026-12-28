@@ -83,7 +83,7 @@ describe('planner scope', () => {
     expect(build({ results: [pool.results![0]] }).guilds.map(g => g.unionId)).toEqual(['test-a', 'test-b'])
     expect(scope.populationEvidence).toBe('known-catalog-only')
   })
-  it('bounds a small directory-only neighbor without ever supplying historical people or a target', () => {
+  it('counts directory-only neighbors of any size without using historical players or accepting them as the target', () => {
     const probe = (size:number, unionId='test-a') => buildPlannerScope({
       target:{regionId:101,unionId},asOfDay:'2026-11-03',catalog:catalog(),catalogVersion:'fixture',
       fullUnionPool:{results:[pool.results![0]]}, displayRows:[{id:101,alliances:[
@@ -94,7 +94,11 @@ describe('planner scope', () => {
     expect(scope.issues).toEqual([])
     expect(scope.guilds[1]).toMatchObject({expectedMembers:5,disposition:'unavailable',queriedAt:null})
     expect(scope.guildLabels.has('test-b')).toBe(false)
-    expect(probe(6).issues.map(i=>i.code)).toContain('pool_incomplete')
+    for (const size of [0,6,65]) {
+      const partial = probe(size)
+      expect(partial.issues).toEqual([])
+      expect(partial.guilds[1]).toMatchObject({expectedMembers:size,disposition:'unavailable'})
+    }
     expect(probe(5,'test-b').issues.map(i=>i.code)).toContain('pool_incomplete')
   })
   it('reads limit in 4,3,2,1 order, not current', () => {

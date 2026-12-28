@@ -59,12 +59,21 @@ it('does not query simulations when viewing the board and hides the entry withou
 })
 
 it('keeps the forecast switch for incomplete reference rosters and labels estimates', async () => {
-  vi.stubGlobal('fetch',vi.fn(async()=>Response.json({...roster,analysis:{...analysis,missingMembers:5}})))
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json({...roster,analysis:{...analysis,missingMembers:75}})))
   await render()
   await click('模拟妖盟')
   await click('合区预估')
-  expect(host.textContent).toContain('缺 5 人，按双位面已核实成员估算')
+  expect(host.textContent).toContain('缺 75 人，按已核实成员估算')
   expect(host.textContent).not.toContain('仅显示本月实采评级')
+})
+
+it('does not show the generic insufficient-data warning when no grade can be estimated', async () => {
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json({...roster,analysis:{...analysis,forecast:false}})))
+  await render()
+  await click('模拟妖盟')
+  expect(host.textContent).not.toContain('合区参考数据不足')
+  expect(host.querySelector('.ms-grades')).not.toBeNull()
+  expect(find('合区预估')).toBeUndefined()
 })
 
 it('uses the clicked B plane, exact top N and full merged order; unlimited accounts never post', async () => {

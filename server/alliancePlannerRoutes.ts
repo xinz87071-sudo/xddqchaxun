@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { plannerMergeFields, validMergeDate } from '../shared/alliancePlanner.ts'
 import type { PlannerJob, PlannerRosterMember, PlannerReadiness, PlannerTarget } from '../shared/alliancePlanner.ts'
+import { hasPremiumAccess } from '../src/auth/access.ts'
 import type { GuildAccessUser } from './guildAccess.ts'
 import { createPlannerJobs, parsePlannerRequest, plannerFailureCode } from './alliancePlannerJobs.ts'
 import { PlannerProcessError } from './plannerJsonProcess.ts'
@@ -45,7 +46,7 @@ export function createAlliancePlannerRouteHandler(options: {
     if (url.pathname !== root && !url.pathname.startsWith(root + '/')) return false
     const send = (status: number, error: string) => { options.sendJson(res, status, { error }); return true }
     if (!user) return send(401, 'authentication_required')
-    if (user.role !== 'admin') return send(403, 'admin_required')
+    if (!hasPremiumAccess(user.role)) return send(403, 'membership_required')
     const readiness = url.pathname === root + '/readiness'
     const members = url.pathname === root + '/members' && Boolean(options.members)
     const start = url.pathname === root + '/jobs' && Boolean(options.jobs)

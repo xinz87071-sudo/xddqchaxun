@@ -90,7 +90,8 @@ class PlannerReadonlyTests(unittest.TestCase):
 
     def test_shared_64_anchor_uses_actual_population_and_integer_order_statistics(self):
         from planner_local_data import shared_supreme_estimate
-        self.assertIsNone(shared_supreme_estimate([100], 1))
+        self.assertIsNone(shared_supreme_estimate([100], 0))
+        self.assertEqual(shared_supreme_estimate([100], 1)['power'], '100')
         for observed, expected in [(300,(140,145,150)), (120,(56,58,60)), (61,(28,29,31))]:
             values = [10**25+i for i in range(observed)]
             estimate = shared_supreme_estimate(values, observed)
@@ -110,6 +111,9 @@ class PlannerReadonlyTests(unittest.TestCase):
             self.assertEqual(len(result['snapshot']['members']), 3)
             self.assertEqual(hashlib.sha256(f.db_path.read_bytes()).hexdigest(), before)
             f.scope['referenceGuilds'] = [['test-b',310001,310032]]
+            single = audit_scope(f.db_path, f.scope, f.evidence_root, include_snapshot=True)
+            self.assertEqual(single['snapshot']['estimate']['observed'], 1)
+            self.change(f, "UPDATE member_monthly_ratings SET rate=3 WHERE union_id='test-b'")
             self.assertIn('rating_model_unavailable',{i['code'] for i in self.audit(f)['issues']})
 
     def test_shared_ratings_batch_only_rescues_unresolved_guilds_and_preserves_cutoffs(self):
@@ -137,7 +141,7 @@ class PlannerReadonlyTests(unittest.TestCase):
             self.assertEqual(len(reads), 1)
             self.assertNotIn('test-a', reads[0])
             self.change(f, "INSERT INTO rating_merge_server_invalidations VALUES(310001,'2026-11-02 10:00:00','merge')")
-            self.assertIsNone(run()[0])
+            self.assertEqual(run()[0]['observed'], 1)  # Only the other server remains eligible.
             self.change(f, "UPDATE member_monthly_ratings SET first_success_at='2026-11-03 01:00:00'")
             self.assertEqual(run()[0]['observed'], 3)
             self.change(f, "UPDATE member_monthly_ratings SET source='manual' WHERE player_id='synthetic-1'")
@@ -145,6 +149,8 @@ class PlannerReadonlyTests(unittest.TestCase):
                 ('manual',1,101,'test-a','synthetic-1',4,'2026-11-03 02:00:00')""")
             self.assertEqual(run()[0]['observed'], 2)
             proofs = {proof for proof in proofs if proof[4] != 'test-b'}
+            self.assertEqual(run()[0]['observed'], 1)
+            proofs.clear()
             self.assertIsNone(run()[0])
 
     def audit(self, fixture):
@@ -224,7 +230,7 @@ class PlannerReadonlyTests(unittest.TestCase):
             self.change(f, "UPDATE member_daily_history SET fight_power='1' WHERE player_id='synthetic-1'")
             self.assertEqual(self.audit(f)['dataState'], 'blocked')
 
-    def test_small_historical_alliance_is_counted_as_a_gap_never_as_current_members(self):
+    def test_historical_alliance_of_any_size_is_counted_as_a_gap_never_as_current_members(self):
         with planner_fixture() as f:
             self.large_roster(f)
             f.scope['guilds'].append(dict(f.scope['guilds'][1], unionId='retired', disposition='unavailable',
@@ -234,14 +240,25 @@ class PlannerReadonlyTests(unittest.TestCase):
             self.assertEqual(result['counts']['missingMembers'], 5)
             self.assertEqual(result['counts']['activeMembers'], 66)
             self.assertEqual(result['counts']['completeGuilds'], 2)
-            f.scope['guilds'][-1]['expectedMembers'] = 6
-            self.assertEqual(self.audit(f)['dataState'], 'blocked')
+            f.scope['guilds'][-1]['expectedMembers'] = 65
+            result = self.audit(f)
+            self.assertEqual(result['dataState'], 'ready')
+            self.assertEqual(result['counts']['missingMembers'], 65)
+            self.assertEqual(result['counts']['activeMembers'], 66)
 
-    def test_roster_gaps_conflicts_and_missing_rating_are_not_zero_filled(self):
+    def test_missing_players_are_skipped_even_below_ninety_percent(self):
+        for table in ('member_union_status', 'member_daily_history', 'member_monthly_ratings'):
+            with self.subTest(table=table), planner_fixture() as f:
+                seed_current_scope(f)
+                self.change(f, f"DELETE FROM {table} WHERE player_id='synthetic-1'")
+                result = audit_scope(f.db_path, f.scope, f.evidence_root, include_snapshot=True)
+                self.assertEqual(result['audit']['dataState'], 'ready')
+                self.assertEqual(result['audit']['counts']['reservedOwn'], 1)
+                self.assertEqual({m['playerId'] for m in result['snapshot']['members']}, {'synthetic-2', 'synthetic-3'})
+
+    def test_conflicts_and_missing_day_are_not_zero_filled(self):
         for sql, code in [
-            ("DELETE FROM member_union_status WHERE player_id='synthetic-1'", 'roster_mismatch'),
             ("UPDATE member_daily_history SET fight_power='1' WHERE player_id='synthetic-1'", 'roster_mismatch'),
-            ("DELETE FROM member_monthly_ratings WHERE player_id='synthetic-1'", 'rating_missing'),
             ("UPDATE member_daily_history SET recorded_day='2026-11-02'", 'stale_snapshot'),
             ("UPDATE member_union_status SET server_id=320001 WHERE player_id='synthetic-1'", 'roster_mismatch'),
         ]:

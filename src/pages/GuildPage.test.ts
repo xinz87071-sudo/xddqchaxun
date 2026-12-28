@@ -79,7 +79,7 @@ describe('guild activity overview entry', () => {
 
 describe('guild alliance planner entry', () => {
   it('does not offer the planner entry for a guild without any displayed rating', () => {
-    expect(source).toContain("{user?.role === 'admin' && canViewGuildTrend && guild.has_rating === true && (")
+    expect(source).toContain("{memberAccess && canViewGuildTrend && guild.has_rating === true && (")
   })
 })
 

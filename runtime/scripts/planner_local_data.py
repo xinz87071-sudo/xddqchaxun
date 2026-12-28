@@ -18,9 +18,6 @@ from history_db import query_monthly_rated_members
 from rating_merge_epochs import get_rating_cutoff
 
 SHANGHAI = dt.timezone(dt.timedelta(hours=8))
-# Same coverage policy as server/alliancePlannerScope.ts.
-MAX_GUILD_GAP = 5
-MIN_ROSTER_PERCENT = 90
 MESSAGES = {
     'stale_snapshot': '所选范围缺少当天完整快照',
     'scope_unresolved': '实际服范围尚无法唯一确认',
@@ -401,7 +398,7 @@ def had_invalidated_game_rating(conn, aliases, union, player, month, server):
 
 def shared_supreme_estimate(powers, observed):
     """First 64-merge scenario: retain 7/15 to 1/2 of the actual shared sample."""
-    if observed < 2 or observed > len(powers):
+    if observed < 1 or observed > len(powers):
         return None
     ordered = sorted(powers, reverse=True)
     low = max(1, (observed * 7 + 7) // 15)
@@ -475,7 +472,6 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
         block('pool_incomplete')
     days, version_rows, seen, snapshot_rows = [], [], set(), []
     missing, reserved_own = 0, 0
-    gap_codes = set()
     batches = {}
     estimate = None
     try:
@@ -505,10 +501,9 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
             ids, union = guild['sourceRegionIds'], guild['unionId']
             own = union == scope['target']['unionId']
             expected = guild['expectedMembers']
-            if guild['disposition'] == 'unavailable' and not own and 0 < (expected or 0) <= MAX_GUILD_GAP:
-                # Catalog-only alliance. Do not load any older roster as a substitute.
+            if guild['disposition'] == 'unavailable' and not own and expected is not None:
+                # Missing counts are informational, never a minimum coverage threshold.
                 missing += expected
-                gap_codes.add('pool_incomplete')
                 continue
             if not ids:
                 block('pool_incomplete')
@@ -534,6 +529,7 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
                 block('pool_incomplete')
                 continue
             start = len(snapshot_rows)
+            skipped = set()
             counts['activeMembers'] += len(members)
             if own:
                 counts['ownMembers'] += len(members)
@@ -547,7 +543,7 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
                 last_day = timestamp(member['last_seen_at']).date().isoformat()
                 days.append(last_day)
                 if last_day < scope['asOfDay'] or daily is None:
-                    gap_codes.add('stale_snapshot')
+                    skipped.add('stale_snapshot')
                     version_rows.append(['missing-day', player, last_day])
                     continue
                 if last_day != scope['asOfDay']:
@@ -579,20 +575,15 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
                         'power': power, 'rate': effective_rate,
                         'own': union == scope['target']['unionId']})
                 else:
-                    gap_codes.add('rating_missing')
+                    skipped.add('rating_missing')
                     if had_invalidated_game_rating(conn, ids, union, player, scope['ratingMonth'], member['server_id']):
                         block('rating_invalidated')
             available = len(snapshot_rows) - start
             reported = max(run['member_count'], len(members))
             gap = max(expected, reported) - available
             missing += gap
-            if gap:
-                gap_codes.update(('pool_incomplete', 'roster_mismatch'))
-            else:
+            if not gap:
                 counts['completeGuilds'] += 1
-            if gap > MAX_GUILD_GAP or abs(expected - reported) > MAX_GUILD_GAP:
-                block('pool_incomplete')
-                block('roster_mismatch')
             if own:
                 # A later full roster supersedes the earlier directory headcount.
                 # Otherwise unknown occupants keep their seats and are not selectable.
@@ -600,10 +591,10 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
                     reported = max(expected, reported)
                 reserved_own = reported - available
                 if not available:
+                    # No target roster is different from a partial one.
                     block('pool_incomplete')
-        if missing and len(snapshot_rows) * 100 < (len(snapshot_rows) + missing) * MIN_ROSTER_PERCENT:
-            for code in sorted(gap_codes):
-                block(code)
+                    for code in sorted(skipped):
+                        block(code)
         if missing:
             counts.update(missingMembers=missing, reservedOwn=reserved_own)
             if not issues:

@@ -54,7 +54,19 @@ it('requires reciprocal, equal-tier visible planes and excludes hidden or out-of
   rows[1].alliances=[]
   const partial = await load(1,2,signal)
   expect(partial?.members.map(m=>m.unionId)).toEqual(['1'])
-  expect(partial?.analysis?.forecast).toBe(false)
+  expect(partial?.analysis?.forecast).toBe(true)
+  expect(partial?.analysis?.missingMembers).toBeUndefined() // no counts from hidden guilds
+})
+
+it('uses even one verified member without projecting missing members into the roster', async () => {
+  const {load,rows,raw,signal} = fixture()
+  raw.splice(1)
+  const partial = (await load(1,2,signal))!
+  expect(partial.analysis).toMatchObject({forecast:true,missingMembers:1})
+  expect(partial.members).toHaveLength(1)
+  expect(partial.analysis?.values[partial.members[0].id]).toMatchObject({rate:4,mergedRate:4})
+  delete rows[0].nextRegionId
+  expect(await load(1,2,signal)).toBeNull()
 })
 
 it('forecasts a 447/452 pair using the shared line and keeps incomplete ratings out of the grade pool', async () => {
@@ -70,10 +82,12 @@ it('forecasts a 447/452 pair using the shared line and keeps incomplete ratings 
     unionId:g.unionId, regionId:g.sourceRegionId, serverId:310000+g.sourceRegionId-100,
     playerId:g.id+'-'+j,name:'成员',power:String(2000-i*100-j),rate:(j%5) as number|null,
   })))
+  let directoryIncomplete = false
   const estimate = {observed:120,low:56,middle:58,high:60,lowerPower:'1800',power:'1900',upperPower:'2000'}
   const load = createMergeSimulation({day:()=>day, regions:async()=>({rows}),publicId,serverLabels:async()=>new Map(),
     resolve:async(target,asOfDay)=>({
-      target,asOfDay,ratingMonth:'2026-12',catalogVersion:'fixture',scopeKey:'test',currentQuota:null,issues:[],
+      target,asOfDay,ratingMonth:'2026-12',catalogVersion:'fixture',scopeKey:'test',currentQuota:null,
+      issues:directoryIncomplete ? [{code:'pool_incomplete',message:'目录不完整'}] : [],
       excludedGuilds:0,physicalBounds:{bid:310001,eid:310002,sequenceKey:'fixture'},sourceRegionIds:[101,102],
       merge:{size:64,local:'A',peer:'B',month:'2027-01',offset:1},populationEvidence:'known-catalog-only',
       referenceGuilds:[['g0',310001,310002]],
@@ -93,7 +107,13 @@ it('forecasts a 447/452 pair using the shared line and keeps incomplete ratings 
   expect(partial.analysis).toMatchObject({forecast:true,missingMembers:6})
   expect(partial.analysis!.values[publicId(101,'g0','g0-0')].mergedRate).toBeNull()
   members.splice(0,6)
-  expect((await load(1,2,signal))?.analysis?.forecast).toBe(false)
+  expect((await load(1,2,signal))?.analysis).toMatchObject({forecast:true,missingMembers:11,supremeLine:'1900'})
+  directoryIncomplete = true
+  directory[4].memberCount = 65
+  members.splice(0,100)
+  const sparse = await load(1,2,signal)
+  expect(sparse?.analysis).toMatchObject({forecast:true,missingMembers:171,supremeLine:'1900'})
+  expect(Object.values(sparse!.analysis!.values).some(v=>v.mergedRate!==null)).toBe(true)
 })
 
 it('keeps the free list separate, binds charges to its version and sends no per-player attributes', async () => {

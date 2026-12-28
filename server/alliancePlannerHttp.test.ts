@@ -135,7 +135,7 @@ with closing(sqlite3.connect(db)) as c,c:
     try {
       const username = 'fixture_points'
       const pass = 'Test' + randomBytes(10).toString('hex') + '9'
-      fixtureAuth.register({username, password:pass, gameRoleId:'31001712345', gameRoleName:'FixturePlayer',
+      const registered = fixtureAuth.register({username, password:pass, gameRoleId:'31001712345', gameRoleName:'FixturePlayer',
         alliance:{allianceId:102,allianceName:'合成对面盟',regionId:102,regionName:'合成测试山17-32',unionId:peer}})
       const signedIn = await fetch(base+'/api/user/login',{method:'POST',headers:{Origin:base,'Content-Type':'application/json'},
         body:JSON.stringify({username,password:pass})})
@@ -160,6 +160,22 @@ with closing(sqlite3.connect(db)) as c,c:
       const repeat = await simulationPost([...ids].reverse())
       expect(repeat.headers.has('x-wendingtai-points')).toBe(false)
       expect(await repeat.json()).toEqual(await charged.json())
+      // Reuse the same points-enabled cookie before and after a membership change.
+      const planner = base + '/local-data/alliance-planner'
+      const memberTarget = '?regionId=101&unionId=' + union
+      const denied = await fetch(planner + '/members' + memberTarget, {headers:account})
+      expect(denied.status).toBe(403)
+      expect(denied.headers.has('x-wendingtai-points')).toBe(false)
+      expect(await denied.json()).toEqual({error:'membership_required'})
+      const actor = fixtureAuth.login('fixtureadmin', password).user
+      fixtureAuth.renewPersonalMembership(actor, registered.user.id, {kind:'week'})
+      const granted = await fetch(planner + '/members' + memberTarget, {headers:account})
+      expect(granted.status).toBe(200)
+      expect(granted.headers.has('x-wendingtai-points')).toBe(false)
+      expect(await granted.json()).toMatchObject({members:[{unionId:union,own:true}]})
+      const saved = await fetch(planner + '/saved', {headers:account})
+      expect(saved.status).toBe(200)
+      expect(await saved.json()).toEqual({job:null})
     } finally { fixtureAuth.close() }
     expect(report.issues.map((i: { code: string }) => i.code)).toContain('growth_unavailable')
     expect(JSON.stringify(report)).not.toMatch(/player_id|dbPath|source_path|合成测试盟|synthetic-http-1/)

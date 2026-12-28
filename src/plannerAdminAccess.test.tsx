@@ -36,24 +36,25 @@ beforeEach(() => {
 })
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.unstubAllGlobals() })
 
-it('shows the real navigation planner link only for administrators, including denying premium members', () => {
+it('shows the planner navigation only to members and administrators', () => {
   for (const role of [null, 'user', 'member', 'admin'] as const) {
-    state.user = role ? user(role) : null
+    state.user = role ? { ...user(role), personalPointsAvailable: true } : null
     const html = renderToStaticMarkup(<Layout><span>内容</span></Layout>)
     const rendered = document.createElement('div'); rendered.innerHTML = html
-    expect(Boolean(rendered.querySelector('a[href="/alliance-planner"]'))).toBe(role === 'admin')
+    expect(Boolean(rendered.querySelector('a[href="/admin"]'))).toBe(role === 'admin')
+    expect(Boolean(rendered.querySelector('a[href="/alliance-planner"]'))).toBe(role === 'member' || role === 'admin')
   }
 })
-it.each([['user', '/me'], ['member', '/me'], [null, '/login']] as const)('blocks direct planner URLs for %s without any planner API call', async (role, redirect) => {
-  state.user = role ? user(role) : null
+it.each([['user', '/rankings'], [null, '/login']] as const)('blocks direct planner URLs for %s without any planner API call', async (role, redirect) => {
+  state.user = role ? { ...user(role), personalPointsAvailable: true } : null
   window.history.replaceState({}, '', '/alliance-planner?regionId=101&unionId=test-a')
   await act(async () => { root.render(<App />); await new Promise(resolve => setTimeout(resolve, 50)) })
   expect(window.location.pathname).toBe(redirect)
   expect(container.querySelector('.alliance-planner')).toBeNull()
   expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/local-data/alliance-planner'))).toBe(false)
 })
-it('opens the planner page for administrators to search and select any guild', async () => {
-  state.user = user('admin')
+it.each(['member', 'admin'] as const)('opens the planner page for %s to search and select any guild', async role => {
+  state.user = user(role)
   window.history.replaceState({}, '', '/alliance-planner?regionId=101&unionId=test-a')
   await act(async () => { root.render(<App />); await new Promise(resolve => setTimeout(resolve, 50)) })
   for (let i = 0; i < 40 && !container.querySelector('.alliance-planner'); i++) {
@@ -64,12 +65,12 @@ it('opens the planner page for administrators to search and select any guild', a
   expect(container.querySelector('#ap-guild-search')).not.toBeNull()
   expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/local-data/alliance-planner/members'))).toBe(true)
 })
-it.each(['member', 'admin'] as const)('limits the real rated-guild planner action for %s', async role => {
+it.each(['member', 'admin'] as const)('shows the rated-guild planner action for %s', async role => {
   state.user = user(role)
   window.history.replaceState({}, '', '/guild/cross/101/test-a')
   await act(async () => { root.render(<BrowserRouter><Route path="/guild/cross/:regionId/:unionId"><GuildPage /></Route></BrowserRouter>); await new Promise(resolve => setTimeout(resolve, 20)) })
   expect(container.textContent).toContain('测试盟')
-  expect(Boolean(container.querySelector('a[href^="/alliance-planner"]'))).toBe(role === 'admin')
+  expect(container.querySelector('a[href^="/alliance-planner"]')?.getAttribute('href')).toBe('/alliance-planner?regionId=101&unionId=test-a')
 })
 
 it.each([
@@ -86,5 +87,5 @@ it.each([
   expect(container.textContent).toContain('测试盟')
   const trendLinks = [...container.querySelectorAll('a[href^="/guild/trends"]')]
   expect(trendLinks.map(link => [link.getAttribute('href'), link.textContent?.trim()])).toEqual(href ? [[href, '妖盟趋势']] : [])
-  expect(Boolean(container.querySelector('a[href^="/alliance-planner"]'))).toBe(role === 'admin')
+  expect(Boolean(container.querySelector('a[href^="/alliance-planner"]'))).toBe(role === 'member' || role === 'admin')
 })

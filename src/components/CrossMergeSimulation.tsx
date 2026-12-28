@@ -154,8 +154,7 @@ function SimulationTeam({ pair, initialSide, roster, reload }: Props & { roster:
           {[4,3,2,1,0].map(n => <span className={'badge badge-' + rateTone(n)} key={n}>{rateLabel(n)} {summary.grades[n]}</span>)}
           {summary.unknown > 0 && <span>未定 {summary.unknown}</span>}
         </div>
-        {merged && <p>{analysis.missingMembers ? `缺 ${analysis.missingMembers} 人，按双位面已核实成员估算。` : '按两个位面当前战力重新排名，不计未来增长。'}{analysis.supremeLine && '预计至尊线 ' + formatPower(analysis.supremeLine)}</p>}
-        {!analysis.forecast && <p>合区参考数据不足，仅显示本月实采评级。</p>}
+        {merged && <p>{analysis.missingMembers ? `缺 ${analysis.missingMembers} 人，按已核实成员估算。` : '按两个位面当前战力重新排名，不计未来增长。'}{analysis.supremeLine && '预计至尊线 ' + formatPower(analysis.supremeLine)}</p>}
       </>}
       <div className="ms-roster" aria-label="模拟妖盟成员">
         <div className="ms-heading"><strong>阵容 · {team.length} 人</strong>
