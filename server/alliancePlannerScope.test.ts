@@ -73,6 +73,18 @@ describe('planner scope', () => {
     rows[0].nextRegionId = 1200
     expect(await load(1192,1200,signal)).toBeNull()
   })
+  it('keeps historical source-region aliases observed on paired guilds inside the scope', () => {
+    const {input} = indexedPair()
+    const aliased = { ...input, fullUnionPool: { ...input.fullUnionPool,
+      results: input.fullUnionPool.results!.map((row, i) => i === 1 ? { ...row, source_region_id: 756 } : row) } }
+    const scope = resolvePlannerScope(aliased)
+    expect(scope.issues).toEqual([])
+    expect(scope.guilds.find(g => g.unionId === 'guild-1')?.sourceRegionIds).toEqual([756, 1193])
+    expect(scope.sourceRegionIds).toEqual([756, 1192, 1193])
+    for (const guild of scope.guilds) {
+      expect(guild.sourceRegionIds.every(id => scope.sourceRegionIds.includes(id))).toBe(true)
+    }
+  })
   it('rejects unverified, overlapping, gapped or unrelated indexed peers and keeps single-plane checks', () => {
     const {regions:[a,b],input} = indexedPair()
     const marker = b.exportServerSequence!

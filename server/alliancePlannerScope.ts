@@ -208,6 +208,11 @@ export function buildPlannerScope(input: { target: PlannerTarget; asOfDay: strin
     }
   }
   scope.guilds = [...guilds.values()].sort((a, b) => a.unionId.localeCompare(b.unionId))
+  // A guild may still have rows under an older source-region alias that the
+  // current definition no longer lists. Keep those observed aliases inside
+  // the frozen scope so workers can find the roster and validate the subset.
+  scope.sourceRegionIds = [...new Set([...scope.sourceRegionIds, ...scope.guilds.flatMap(g => g.sourceRegionIds)])]
+    .sort((a, b) => a - b)
   if (!scope.guilds.length || scope.guilds.some(g => g.disposition === 'failed' || g.expectedMembers === null)
       || (input.fullUnionPool.total != null && (input.fullUnionPool.results?.length ?? 0) < input.fullUnionPool.total)) {
     block('pool_incomplete', '已知妖盟目录或成员列表尚不完整')
