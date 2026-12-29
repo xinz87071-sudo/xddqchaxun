@@ -2,7 +2,7 @@
   <img src="public/images/wendingtai-avatar-256.webp" width="88" height="88" alt="问鼎台">
 </p>
 
-<h1 align="center">问鼎台 · 寻道大千</h1>
+<h1 align="center">问鼎台</h1>
 
 <p align="center">妖盟数据分析与合区推演平台，支持 Web 和微信小程序。</p>
 
