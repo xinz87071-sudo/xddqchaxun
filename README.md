@@ -1,88 +1,98 @@
 <p align="center">
-  <img src="public/images/wendingtai-avatar-256.webp" width="96" height="96" alt="问鼎台">
+  <img src="public/images/wendingtai-avatar-256.webp" width="88" height="88" alt="问鼎台">
 </p>
 
 <h1 align="center">问鼎台 · 寻道大千</h1>
 
-<p align="center">查妖盟与成员数据，看九幽分组，推演合区后的阵容与入盟安排。</p>
+<p align="center">妖盟数据分析与合区推演平台，支持 Web 和微信小程序。</p>
 
 <p align="center">
-  <a href="https://xddqhub.xyz/">进入网站</a> ·
-  <a href="https://xddqhub.xyz/cross-servers">跨服查询</a> ·
-  <a href="https://xddqhub.xyz/jiuyou">九幽战场</a> ·
+  <a href="https://xddqhub.xyz/">访问网站</a> ·
+  <a href="#系统架构">系统架构</a> ·
+  <a href="#本地开发">本地开发</a> ·
   <a href="miniapp/README.md">微信小程序</a> ·
   <a href="docs/README.md">开发文档</a>
 </p>
 
-## 从哪里开始
+问鼎台将分散的妖盟名册、成员属性和赛季记录整理为可查询的历史数据。Web 与小程序共用查询和计算服务，提供[排行榜](https://xddqhub.xyz/rankings)、[属性对比](https://xddqhub.xyz/player-compare)、[九幽战场](https://xddqhub.xyz/jiuyou)、[跨服预览](https://xddqhub.xyz/cross-servers)与[合盟规划](https://xddqhub.xyz/alliance-planner)。
 
-| 想解决的问题 | 入口 | 可以看到什么 |
+## 系统架构
+
+Node.js 处理 HTTP 请求、权限和任务调度。常规查询直接读取 SQLite，跨服目录由 Worker 线程构建，规划求解在独立的 Python 进程中执行。
+
+```mermaid
+flowchart TB
+    Web["React Web"] -->|"/local-data/*"| API["Node.js HTTP"]
+    Mini["微信小程序"] -->|"/api/mini/data/*"| API
+    API --> Query["数据查询"]
+    API --> Worker["跨服目录 Worker"]
+    API --> Queue["规划任务队列"]
+    Query --> DB[("SQLite")]
+    Worker --> DB
+    Worker --> Index["山头与区服索引"]
+    Queue -->|JSON| Solver["Python 求解器"]
+```
+
+| 模块 | 技术与职责 | 源码入口 |
 | --- | --- | --- |
-| 这周哪些妖盟进步最快？ | [排行榜](https://xddqhub.xyz/rankings) | 按山头和统计周期筛选，比较妖盟战力、平均属性和属性增幅 |
-| 一名成员最近提升了多少？ | [搜索](https://xddqhub.xyz/search) → 妖盟详情 | 点击成员查看战力与属性历史；进入妖盟趋势，比较同一时段内各成员的提升 |
-| 两名玩家的差距在哪里？ | [玩家属性对比](https://xddqhub.xyz/player-compare) | 跨妖盟选择 2–4 人，或对比同一玩家的两个日期；可对比 54 项属性，并导出数据或图片 |
-| 下次合区可能遇到谁？ | [跨服](https://xddqhub.xyz/cross-servers) → 合区预览 | 对照两个位面的妖盟战力榜，自选成员组成模拟妖盟 |
-| 新成员什么时候能入盟？ | [合盟规划](https://xddqhub.xyz/alliance-planner) | 按成员点名，设置本盟保护、容量与合区日期，查看分期安排、评级人数变化和预计总战力 |
-| 九幽这周打谁？ | [九幽战场](https://xddqhub.xyz/jiuyou) | 查本周分组、月度积分、战区战力榜和已发布的下周分组预测 |
+| [Web](src/) | React 19、TypeScript、Vite。wouter 管理路由，页面按需加载，Recharts 绘制趋势图。 | [路由](src/App.tsx) · [数据客户端](src/localData/client.ts) |
+| [微信小程序](miniapp/) | 原生 JS、WXML、WXSS。独立渲染页面，服务端将允许的小程序请求映射到共用业务路由。 | [页面配置](miniapp/app.json) · [请求层](miniapp/services/api.js) · [接口映射](server/miniDataPaths.ts) |
+| [服务端](server/) | Node.js 原生 HTTP 与 Connect 风格中间件。开发环境由 Vite 挂载，生产环境独立运行，两者复用 `createWendingtaiApplication`。 | [开发入口](vite.config.ts) · [生产入口](server/index.ts) · [应用装配](server/application.ts) |
+| [共享模块](shared/) | Web 和服务端共用 TypeScript 类型与计算函数；小程序通过契约测试校验关键行为。 | [规划契约](shared/alliancePlanner.ts) · [统计函数](shared/mergeSimulation.ts) · [双端测试](miniapp/planningParity.test.ts) |
+| [数据与计算](runtime/scripts/) | Python 负责历史入库、数据准备与规划求解。Node 通过 `node:sqlite` 查询持久化记录。 | [历史库](runtime/scripts/history_db.py) · [数据准备](runtime/scripts/planner_local_data.py) · [规划引擎](runtime/scripts/alliance_planner/xddq_planner/) |
 
-### 模拟妖盟和合盟规划有什么区别？
+## 关键设计
 
-**模拟妖盟看阵容，合盟规划看入盟顺序和时间。** 例如，两个 16 合位面准备升到 32 合：
+### 流式搜索
 
-1. 在跨服页打开两边对应的「32 合预览」。模拟妖盟默认选择当前位面战力前 65 人，也可以切换到对面、双位面合榜，或按妖盟点名。
-2. 比较几套阵容的总战力、人均战力、平均增减伤、强弱疗和评级分布。预估合区评级时，先对两个位面中有有效评级的成员统一排名，再看选中的 65 人分别落在哪一档。
-3. 确定想招募的人后，在合盟规划里选定本盟和合区日期，点名外盟成员并保护本盟成员。规划会按各期名额安排腾位和入盟，对面成员最早在合区当日重新评级后入盟。
+[服务端](server/http/jsonLineStream.ts)通过 NDJSON 逐行发送搜索结果。写入缓冲区满时等待 `drain`，连接断开时通过 `AbortSignal` 取消后续工作。[Web 客户端](src/localData/searchProgress.ts)用 `TextDecoder` 增量解码 UTF-8，保留尚未收齐的行，因此中文字符和 JSON 记录可以跨多个网络分块传输。
 
-> 预估结果不会改写游戏数据。缺失的属性不按零计算，未确认的评级不当作云游。至尊线和九幽分组预测供参考，最终以游戏内结果为准。
+### 跨服目录缓存
 
-## 网页与微信小程序
+[目录构建器](server/crossProjectionEngine.ts)将区服索引、成员归属和历史记录合并成可直接查询的目录。[缓存层](server/crossProjectionCache.ts)合并并发重算请求，并把工作交给 [Worker 线程](server/crossProjectionRunner.ts)。[版本标识](server/crossProjectionVersion.ts)区分数据变化和区服拓扑变化：前者允许后台刷新，后者使旧目录失效。构建完成后再次核对拓扑版本，避免过期任务覆盖新结果。
 
-网站「问鼎台」和微信小程序「云数推演」共用后端。绑定同一网站账号后，个人积分、趋势显示偏好和已保存的合盟方案可以跨端使用。
+### 精确数值计算
 
-- **跨服浏览**：微信登录后可免费浏览跨服列表。打开合区预览不扣分，查看模拟阵容分析沿用属性对比的积分规则。
-- **积分访问**：同一账号对同一内容首次扣分后，5 分钟内重复查看免扣。完整合盟规划面向会员和管理员。
-- **管理端**：网站管理员可维护妖盟目录、评级、九幽分组和公告，查看数据更新与任务进度。
+[合区模拟](server/crossMergeSimulation.ts)用十进制字符串传输战力，排序时用 `BigInt` 比较，避免超出 JavaScript 安全整数范围后丢失精度。[属性榜单](server/localRankings.ts)将十进制数拆为整数系数和小数位数，[比较均值](server/combatRankingDecimals.ts)时统一精度并交叉相乘，排序不受展示舍入影响。
 
-## 仓库地图
+### 异步规划
 
-| 目录 | 职责 | 从这里读起 |
-| --- | --- | --- |
-| [src/](src/) | React、TypeScript 网页端 | [页面路由](src/App.tsx) · [业务页面](src/pages/) · [属性对比](src/features/playerCompare/) |
-| [miniapp/](miniapp/) | 原生微信小程序，独立上传和审核 | [页面清单](miniapp/app.json) · [导入与联调](miniapp/README.md) |
-| [server/](server/) | Node.js API、权限、数据查询与任务调度 | [生产入口](server/index.ts) · [应用装配](server/application.ts) |
-| [shared/](shared/) | 网页与服务端共用的类型和业务规则 | [合盟规划](shared/alliancePlanner.ts) · [合区预览](shared/mergePreview.ts) |
-| [runtime/scripts/](runtime/scripts/) | Python 数据处理、历史入库与规划计算 | [历史库](runtime/scripts/history_db.py) · [规划计算](runtime/scripts/local_alliance_planner.py) |
-| [samples/](samples/) | 维护中的山头与区服索引 | [山头](samples/mountains.json) · [区服](samples/regions.json) |
-| [deploy/](deploy/) | 服务配置、代码同步与发布 | [部署与恢复](docs/DEPLOYMENT_AND_RECOVERY_HANDOFF.md) |
+同一用户重复提交相同请求时，[任务管理器](server/alliancePlannerJobs.ts)返回仍在处理的任务 ID。[有界队列](server/alliancePlannerQueue.ts)控制并发，任务取消后要等子进程退出才释放名额。
+
+执行前，服务端核对输入版本。Node 与 Python 通过[标准输入输出](server/plannerJsonProcess.ts)交换 JSON，并限制处理时间和报文大小。[求解器](runtime/scripts/local_alliance_planner.py)对完整候选方案独立回放。服务端[校验结果](server/alliancePlannerRunner.ts)后才[保存方案](server/alliancePlannerSaved.ts)，未完成或取消的任务不会覆盖上一次成功结果。
 
 ## 本地开发
 
-建议使用 **Node.js 24 LTS**、npm 和 **Python 3.12+**。在仓库根目录打开 PowerShell，激活项目的 Python 虚拟环境后执行：
+推荐 **Node.js 24 LTS**、npm 与 **Python 3.12+**。在仓库根目录执行以下命令。首组测试使用本地测试数据，无需业务数据库。
 
-```powershell
-git status -sb
+```sh
 npm ci
-python -m pip install -r requirements.txt
-
-# 快速检查合区预览、合盟规划和小程序，再构建网站与服务端
-npm test -- --run server/alliancePlannerScope.test.ts server/crossMergeSimulation.test.ts miniapp/planningParity.test.ts
-npm run build
+npm test -- --run server/crossProjectionCache.test.ts src/localData/searchProgress.test.ts miniapp/planningParity.test.ts
 ```
 
-**运行网站**：在已安装依赖并配置数据的本地运行副本中执行 `npm run dev`，打开 [127.0.0.1:5199](http://127.0.0.1:5199/)。开发服务器复用网站 API；`npm run preview` 只预览静态构建，不能代替后端联调。
+Python 环境与规划测试（PowerShell）：
 
-**运行小程序**：用微信开发者工具导入仓库中的 [miniapp/](miniapp/) 目录，不要导入仓库根目录或 5199 副本。首页、原生页面和接口域名见[小程序说明](miniapp/README.md)。
+```powershell
+python -m venv .venv
+$env:XDDQ_PYTHON = (Resolve-Path .\.venv\Scripts\python.exe).Path
+& $env:XDDQ_PYTHON -m pip install -r requirements.txt
+& $env:XDDQ_PYTHON -m unittest discover -s runtime/scripts -p "test_local_alliance_planner.py"
+```
 
-> Git 只分发源码、测试和维护用索引。克隆仓库不会得到线上名册、数据库或账号配置。请勿把本地运行副本的 `runtime/` 整体复制到仓库，也不要用源码目录覆盖运行数据。
+> 仓库内的[基础索引](samples/)只提供山头与区服对照。业务数据库、模型配置和账号资料保留在独立运行环境。`XDDQ_RUNTIME_ROOT` 指定运行目录；若脚本与数据分开存放，另设 `XDDQ_SCRIPTS_ROOT` 指向 [runtime/scripts/](runtime/scripts/)。
 
-## 分支与发布
+### 常用命令
 
-| 分支 | 用途 |
+| 命令 | 用途 |
 | --- | --- |
-| [main](https://github.com/xinz87071-sudo/xddqchaxun/tree/main) | 默认分支，保存通过验收的发布基线 |
-| [dev](https://github.com/xinz87071-sudo/xddqchaxun/tree/dev) | 网站、后端和小程序的日常开发分支 |
-| [rollback-jiuyou-patches](https://github.com/xinz87071-sudo/xddqchaxun/tree/rollback-jiuyou-patches) | 保留九幽历史补丁，供追溯，不作为日常开发或发布入口 |
+| `npm run dev` | 在已配置数据的本地副本启动 Web 和 API，访问 [127.0.0.1:5199](http://127.0.0.1:5199/)。 |
+| `npm test -- --run miniapp` | 运行小程序逻辑与接口契约测试。真机联调请用微信开发者工具导入 [miniapp/](miniapp/)。 |
+| `npm run build` | `tsc -b` 检查类型，Vite 构建 `dist/`，esbuild 将 Node 服务与 Worker 打包到 `dist-server/`。 |
+| `npm run preview` | 在 4199 端口预览静态构建，不启动业务 API。 |
+| `npm run start:server` | 运行构建后的 Node API，默认监听 `127.0.0.1:5199`，与开发服务择一启动。 |
 
-在 `dev` 修改并测试，按需同步到本地 5199 验收，再合入 `main`。**推送 GitHub、部署网站和上传微信小程序是三件独立的事。** 线上版本以运行中的发布记录为准，微信版本以公众平台发布记录为准。
+## 维护与发布
 
-[文档导航](docs/README.md) · [系统架构](SYSTEM_ARCHITECTURE.md) · [安全说明](SECURITY.md) · [部署与恢复](docs/DEPLOYMENT_AND_RECOVERY_HANDOFF.md)
+日常开发使用 [dev](https://github.com/xinz87071-sudo/xddqchaxun/tree/dev)，验收后合入 [main](https://github.com/xinz87071-sudo/xddqchaxun/tree/main)。网站由[发布工具](deploy/README.md)独立部署，微信小程序通过开发者工具单独上传。
+
+[文档与测试索引](docs/README.md) · [架构详解](SYSTEM_ARCHITECTURE.md) · [安全说明](SECURITY.md) · [部署与恢复](docs/DEPLOYMENT_AND_RECOVERY_HANDOFF.md)
