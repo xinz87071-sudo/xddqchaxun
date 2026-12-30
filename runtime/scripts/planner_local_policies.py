@@ -15,6 +15,37 @@ def power_int(value):
     return int(value)
 
 
+def personal_prediction(base, power, bps, days):
+    return (base + power + power * bps * days // 300000) // 2
+
+
+def approved_personal(bundle, approved_day):
+    """Only an explicitly enabled report inside the approved hash-bound bundle.
+    Two consecutive full calendar months, each improving on the same cases.
+    """
+    config = bundle.get('personalGrowth')
+    if not isinstance(config, dict) or config.get('enabled') is not True:
+        return False
+    from planner_local_data import digest
+    try:
+        if (config['kind'] != 'personal-half-v1' or config['growthSha256'] != digest(bundle['growth']['bands'])
+                or not isinstance(config['periods'], list) or len(config['periods']) < 2):
+            return False
+        previous = None
+        for row in config['periods']:
+            left, right = date.fromisoformat(row['start']), date.fromisoformat(row['end'])
+            if (left.day != 1 or left <= date.fromisoformat(bundle['validation']['testEnd'])
+                    or (previous and left != previous) or right > approved_day
+                    or right != (left + timedelta(days=32)).replace(day=1)
+                    or any(type(row[k]) is not int for k in ('samples','baselinePpm','personalPpm'))
+                    or row['samples'] < 100 or not 0 <= row['personalPpm'] < row['baselinePpm']):
+                return False
+            previous = right
+        return True
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return False
+
+
 class LocalPolicies:
     def __init__(self, bundle, as_of_day, scope_key, hold_percent):
         try:
@@ -42,6 +73,7 @@ class LocalPolicies:
             if type(hold_percent) not in (int, float) or not 0 <= hold_percent <= 100:
                 raise ValueError('planner_invalid_input')
             self.hold_percent = Fraction(str(hold_percent))
+            self.personal = approved_personal(bundle, approved_day)
             self.version = bundle['version']
             rules = bundle['rules']
             self.base = rules['baseQuotas']
@@ -109,7 +141,7 @@ class LocalPolicies:
         values = [(m['id'], power_int(m['power'])) for m in members]
         if len({mid for mid, _ in values}) != len(values):
             raise ValueError('planner_duplicate_member')
-        grades = {}
+        grades, ties, slots_by_member = {}, {}, {}
         ordered = sorted(power for _, power in values)
         for mid, power in values:
             low = 1 + len(ordered) - bisect_right(ordered, power)
@@ -119,4 +151,12 @@ class LocalPolicies:
             possible.update(4 - sum((prefix + 1) > p for p in prefixes)
                             for prefix in prefixes if low <= prefix + 1 <= high)
             grades[mid] = sorted(possible)
-        return {'byMember': grades, 'line': {'kind': 'local-explicit-rank-prefixes', 'version': self.version}}
+            if len(possible) > 1 and low not in ties:
+                # Joint capacity of the tied rank interval; no ID-based tiebreak.
+                bounds = [0, *prefixes, len(ordered)]
+                ties[low] = [max(0, min(high, b) - max(low - 1, a))
+                             for a, b in zip(bounds, bounds[1:])]
+            if low in ties:
+                slots_by_member[mid] = (low, ties[low])
+        return {'byMember': grades, 'tieSlots': slots_by_member,
+                'line': {'kind': 'local-explicit-rank-prefixes', 'version': self.version}}

@@ -38,8 +38,9 @@ def replay(p, plan, **changes):
             elif event['type'] == 'retire':
                 team.discard(event['id'])
         following = plan['timeline'][index+1] if index+1 < len(plan['timeline']) else None
-        pending, paid = reserve.settle(pending, team, set(following['holds']) if following else set())
-        steps.append({**step, 'powers': powers.copy(), 'reserveReleases': paid})
+        pending, paid = reserve.settle(pending, team, set(following['holds']) if following else set(),
+                                       env.release_percent(index))
+        steps.append({**step, 'powers': powers.copy(), 'reserveReleases': paid, 'reserveBalance': reserve.available(pending, team)})
         powers = reserve.after(powers, paid)
         previous = day
     verify_sequential(env, {**plan, 'timeline': steps})
@@ -93,16 +94,16 @@ def assess(p, plan, members, env):
                 population, prefixes = ranking(mid)
                 prefix = prefixes[tier - 1]
                 boundary = population[-prefix] if 0 < prefix < len(population) else None
-                if tier == 1 and p.get('estimate') and month >= env.merge_month:
+                if tier == 1 and month >= env.merge_month and env.supreme_line(month):
                     # Even when neither plane currently has a supreme member,
                     # a peak member can cross the shared cutoff.
-                    boundary = int(env.projected_estimate(month)['power'])
+                    boundary = int(env.supreme_line(month))
                 if boundary is not None:
                     # Stop halfway to the higher tier, never target a tie.
                     gap = boundary - 1 - planned
                     if gap > 1:
                         try:
-                            natural = int(policy.grow(previous[mid], (day - prior_day).days))
+                            natural = int(step_power(previous[mid], (day - prior_day).days, member_id=mid, cohorts=p['cohorts']))
                             ceiling = max(planned, min(natural, planned + gap // 2))
                         except ValueError:
                             pass
@@ -120,7 +121,7 @@ def assess(p, plan, members, env):
     scenarios = {}
     if plan['month']:
         scenarios['faster'] = trial(p, plan, extraGrowthBps=200)
-        if hints:
+        if hints and not policy.personal:
             scenarios['personal'] = trial(p, plan, personalBps=hints)
         if limits:
             scenarios['slip'] = trial(p, plan, holdSlipBps=100)

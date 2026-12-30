@@ -62,7 +62,8 @@
     "alliance_planner/xddq_planner/growth.py": {
       "role": "library-or-research",
       "dependencies": [
-        "alliance_planner/xddq_planner/model.py"
+        "alliance_planner/xddq_planner/model.py",
+        "planner_local_policies.py"
       ]
     },
     "alliance_planner/xddq_planner/model.py": {
@@ -111,7 +112,8 @@
     "alliance_planner/xddq_planner/special.py": {
       "role": "library-or-research",
       "dependencies": [
-        "alliance_planner/xddq_planner/growth.py"
+        "alliance_planner/xddq_planner/growth.py",
+        "alliance_planner/xddq_planner/model.py"
       ]
     },
     "alliance_planner/xddq_planner/validation.py": {
@@ -626,6 +628,13 @@
         "runtime_paths.py"
       ]
     },
+    "planner_growth_backtest.py": {
+      "role": "cli-or-maintenance",
+      "dependencies": [
+        "planner_local_data.py",
+        "planner_local_policies.py"
+      ]
+    },
     "planner_local_data.py": {
       "role": "web-entry",
       "dependencies": [
@@ -635,11 +644,15 @@
     },
     "planner_local_policies.py": {
       "role": "web-support",
-      "dependencies": []
+      "dependencies": [
+        "planner_local_data.py"
+      ]
     },
     "planner_rank_audit.py": {
       "role": "library-or-research",
-      "dependencies": []
+      "dependencies": [
+        "alliance_planner/xddq_planner/model.py"
+      ]
     },
     "planner_test_support.py": {
       "role": "library-or-research",

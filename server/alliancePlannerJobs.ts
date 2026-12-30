@@ -1,3 +1,4 @@
+import { validMergeDate } from '../shared/alliancePlanner.ts'
 import { randomUUID } from 'node:crypto'
 import type { PlannerJob, PlannerReadiness, PlannerRequest, PlannerResult, PlannerTarget } from '../shared/alliancePlanner.ts'
 import { PlannerProcessError } from './plannerJsonProcess.ts'
@@ -15,7 +16,7 @@ export function plannerFailureCode(code: unknown): string {
 export function parsePlannerRequest(raw: unknown): PlannerRequest {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return invalid()
   const p = raw as Record<string, unknown>
-  const keys = ['snapshotVersion','mode','counts','namedIds','protectedIds','capacity','currentQuota','holdGrowthPercent','budgetMs']
+  const keys = ['snapshotVersion','mode','counts','namedIds','protectedIds','capacity','currentQuota','holdGrowthPercent','budgetMs','releaseByDate']
   if (Object.keys(p).some(key => !keys.includes(key))) return invalid()
   const ints = (value: unknown, count: number) => Array.isArray(value) && value.length === count
     && value.every(x => Number.isSafeInteger(x) && x >= 0 && x <= 200)
@@ -29,10 +30,15 @@ export function parsePlannerRequest(raw: unknown): PlannerRequest {
   const total = counts.reduce((a,b) => a+b,0)
   if ((p.mode === 'counts' && (total<1 || total>200 || namedIds.length))
       || (p.mode === 'named' && (total!==0 || !namedIds.length))) return invalid()
+  const releases = p.releaseByDate
+  if (releases !== undefined && (!releases || typeof releases !== 'object' || Array.isArray(releases)
+      || Object.keys(releases).length > 38 || Object.entries(releases).some(([day, percent]) =>
+        !validMergeDate(day) || !Number.isInteger(percent) || percent < 0 || percent > 100))) return invalid()
   const hold = p.holdGrowthPercent ?? 1.5, budget = p.budgetMs ?? 5000
   if (typeof hold !== 'number' || !Number.isFinite(hold) || hold<0 || hold>100
       || !Number.isSafeInteger(budget) || Number(budget)<100 || Number(budget)>10000) return invalid()
   return { snapshotVersion:p.snapshotVersion, mode:p.mode as PlannerRequest['mode'],counts:[...counts],
+    ...(releases ? {releaseByDate:{...releases as Record<string,number>}} : {}),
     namedIds:[...namedIds],protectedIds:[...(p.protectedIds as string[])],capacity:Number(p.capacity),
     currentQuota:p.currentQuota === null ? null : [...p.currentQuota as number[]],holdGrowthPercent:hold,budgetMs:Number(budget) }
 }

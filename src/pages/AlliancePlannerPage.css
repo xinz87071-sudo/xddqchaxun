@@ -91,3 +91,10 @@
   .ap-actions .btn { flex: 1; }
   .ap-start-reason { flex-basis: 100%; }
 }
+
+.ap-release { margin-top: 12px; font-size: 13px; }
+.ap-release summary { cursor: pointer; }
+.ap-release-grid { display: grid; gap: 6px; margin: 10px 0; }
+.ap-release-grid label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ap-release-grid input { width: 80px; padding: 5px 8px; }
+.ap-release .ap-text-action { margin-right: 12px; }

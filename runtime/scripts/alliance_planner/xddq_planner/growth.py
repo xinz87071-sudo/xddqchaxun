@@ -98,8 +98,8 @@ def step_power(power: Any, days: int, *, hold: bool = False, percent: float | No
         base = int(cohorts["_localPolicy"].grow(str(p), days))
         bps = cohorts.get("personalBps", {}).get(member_id)
         if bps is not None:
-            personal = p + p * bps * days // 300000
-            return str((base + personal) // 2)
+            from planner_local_policies import personal_prediction
+            base = personal_prediction(base, p, bps, days)
         extra = cohorts.get("extraGrowthBps", 0)
         return str(base + p * extra * days // 300000)
     gain = _whole(cohort_for(power, cohorts)["effectiveDailyGain"])

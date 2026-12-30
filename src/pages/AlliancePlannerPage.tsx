@@ -88,6 +88,13 @@ function PlannerWorkspace() {
   const [mode, setMode] = useState<'counts' | 'named'>('named'), [counts, setCounts] = useState(['0','0','0','0','0'])
   const [named, setNamed] = useState<string[]>([]), [protectedIds, setProtected] = useState<string[]>([])
   const [capacity, setCapacity] = useState('65'), [hold, setHold] = useState('1.5')
+  const [release, setRelease] = useState<Record<string,string>>({})
+  const [releaseLimit, setReleaseLimit] = useState(3)
+  const [year, month] = dates.initial.split('-').map(Number)
+  const releaseDates = Array.from({length:38}, (_,i) => new Date(Date.UTC(year,month-1+i,1)).toISOString().slice(0,10))
+  if (mergeDate && !mergeDate.endsWith('-01')) releaseDates.push(mergeDate)
+  const schedule = releaseDates.sort().slice(0,38)
+  const overrides = schedule.filter(date=>release[date])
   const [job, setJob] = useState<PlannerJob | null>(null)
   const [saved, setSaved] = useState<{ key: string; job: PlannerJob } | null>(null)
   const [restoreError, setRestoreError] = useState(false)
@@ -134,7 +141,7 @@ function PlannerWorkspace() {
     const scope = JSON.stringify([targetKey, future])
     // A date change alone keeps selections; load() rechecks them against the fresh roster.
     if (previousScope.current !== scope) {
-      setNamed([]); setProtected([])
+      setNamed([]); setProtected([]); setRelease({}); setReleaseLimit(3)
     }
     previousScope.current = scope
     setActing(false); setJob(null); setManualQuotas(null); setQuotaDirty(false)
@@ -238,6 +245,7 @@ function PlannerWorkspace() {
       const maximum = Math.max(0, Number(capacity) - retained)
       return `还差 ${toFree - available} 个位置。当前容量最多招募 ${maximum} 人，接齐所选成员至少需要 ${retained + recruitCount} 个位置。`
     }
+    if (overrides.some(day=>!/^\d{1,3}$/.test(release[day]) || Number(release[day]) > 100)) return '储备释放比例应为 0–100 的整数。'
     if (!hold.trim() || !Number.isFinite(Number(hold)) || Number(hold) < 0 || Number(hold) > 100) return '卡增长比例应在 0–100% 之间。'
     return ''
   })()
@@ -248,6 +256,7 @@ function PlannerWorkspace() {
     try {
       const next = await startPlannerJob({ snapshotVersion: readiness.snapshotVersion, mode, counts: mode === 'counts' ? counts.map(Number) : [0,0,0,0,0],
         namedIds: mode === 'named' ? named : [], protectedIds, capacity: Number(capacity), currentQuota: manualQuota ? quotas.map(Number) : null,
+        ...(overrides.length ? {releaseByDate:Object.fromEntries(overrides.map(day=>[day,Number(release[day])]))} : {}),
         holdGrowthPercent: Number(hold) }, target, c.signal)
       if (!c.signal.aborted) setJob(next)
     } catch (e) { if (!c.signal.aborted) setError(e instanceof Error ? e.message : '无法启动任务') }
@@ -350,6 +359,18 @@ function PlannerWorkspace() {
             <label htmlFor="ap-capacity">最终容量<input id="ap-capacity" type="number" min="1" max="200" value={capacity} onChange={e => setCapacity(e.target.value)} /></label>
             <label htmlFor="ap-hold">卡增长 / 每30天（%）<input id="ap-hold" type="number" min="0" max="100" step="0.1" value={hold} onChange={e => setHold(e.target.value)} /></label>
           </div>
+          <details className="ap-release">
+            <summary>储备释放 · {overrides.length ? '分批' : '自动'}</summary>
+            <p className="ap-note">卡增长差额按 90% 计入储备。默认入盟且停止卡增长后全放。填写任一期后，每次评级结束按所填比例释放已入盟成员的剩余储备，空白保留。</p>
+            <div className="ap-release-grid">
+              {schedule.slice(0,releaseLimit).map(day=><label key={day}>{day}{day===mergeDate?' 合区':''}
+                <span><input type="number" min="0" max="100" step="1" value={release[day] ?? ''}
+                  placeholder={overrides.length?'保留':'自动'} onChange={e=>setRelease({...release,[day]:e.target.value})} /> %</span>
+              </label>)}
+            </div>
+            {releaseLimit<schedule.length && <button type="button" className="ap-text-action" onClick={()=>setReleaseLimit(n=>n+3)}>更多评级日期</button>}
+            {!!overrides.length && <button type="button" className="ap-text-action" onClick={()=>setRelease({})}>恢复自动</button>}
+          </details>
         </fieldset>
         <fieldset disabled={busy || loading} aria-labelledby="ap-quota-title">
           <div className="ap-quota-heading">

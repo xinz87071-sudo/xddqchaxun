@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { CurrentRegionCatalog, CurrentRegionDefinition, FullUnionPoolArtifact } from '../src/localData/types.ts'
 import { buildPlannerScope, previousPlannerDay, resolvePlannerScope } from './alliancePlannerScope.ts'
 import { createMergeSimulation } from './crossMergeSimulation.ts'
+import { plannerSupremeLine } from './plannerSupremeLine.ts'
+import { unavailableSupremeLines } from './supremeLinesService.ts'
 import { markFutureMerges } from './futureMerge.ts'
 
 const region: CurrentRegionDefinition = { id: 101, sourceRegionIds: [101], unionIds: ['test-a', 'test-b'],
@@ -231,4 +233,26 @@ describe('planner scope', () => {
       excludedUnionIds: new Set(['test-b']) })
     expect(rejected.issues.map(i => i.code)).toContain('pool_incomplete')
   })
+})
+
+it('borrows the nearest existing target tier, never the opposite sequence or a 64 assumption',async()=>{
+  const bounds = {bid:310001,eid:310032,sequenceKey:'fixture'}
+  const rows = catalog([region,{...region,id:102,bid:310017,eid:310032},
+    {...region,id:103,size:32,bid:310033,eid:310064,sequenceKey:'other'},
+    {...region,id:104,size:32,bid:310065,eid:310096},
+    {...region,id:105,size:32,bid:310097,eid:310128}])
+  const day = '2026-11-03'
+  const seen:number[]=[]
+  const result = await plannerSupremeLine(rows,bounds,32,day,async(_catalog,scope)=>{
+    seen.push(scope.id)
+    const row=unavailableSupremeLines(new Date(day),scope,'test')
+    row.today={...row.today,status:'estimated',power:'12345678901234567890'}
+    row.nextMonth={...row.nextMonth,status:'estimated',power:'13345678901234567890'}
+    return row
+  })
+  expect(seen).toEqual([104])
+  expect(result).toEqual({size:32,today:'12345678901234567890',next:{date:'2026-12-01',power:'13345678901234567890'}})
+  expect(await plannerSupremeLine(rows,bounds,64,day,async()=>{throw Error('wrong tier')})).toBeUndefined()
+  expect(await plannerSupremeLine(rows,bounds,32,day,async(_,scope)=>
+    unavailableSupremeLines(new Date(day),scope,'unavailable'))).toBeUndefined()
 })

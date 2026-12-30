@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from .growth import held_power, step_power
+from .model import peak_slots
 
 
 def normalize_special_growth(rows: list[dict] | None, actor_ids: set[str]) -> list[dict]:
@@ -296,7 +297,7 @@ def preflight_special_growth(env) -> dict:
             else:
                 sup_max = 0 if point is None else sum(1 for m in local if hi_of(m) >= int(point))
                 rank_min = 1 + sum(1 for m in local if m["id"] != row["id"] and lo_of(m) > hi)
-                peak_end = max(13, sup_max + 9)
+                peak_end = sup_max + peak_slots(sup_max)
                 best_tier = 1 if rank_min <= peak_end else 2 if rank_min <= peak_end + 15 else 3 if rank_min <= peak_end + 30 else 4
             if month >= row["month"]:
                 if g and all(t <= goal for t in g):

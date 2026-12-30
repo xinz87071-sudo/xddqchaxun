@@ -104,3 +104,18 @@ print(json.dumps(dict(schemaVersion=1,snapshot=s,request=r,bundle=b)))`,scripts]
     expect(() => parsePlannerResult({type:'result',value:bad},input)).toThrow()
   }
 })
+
+it('round trips partial releases, two post-admission ratings and rejects a second discount',async()=>{
+  const scripts = path.resolve('runtime/scripts')
+  const input=JSON.parse(execFileSync('python',['-B','-c',
+    "import sys,json;sys.path.insert(0,sys.argv[1]);from test_local_alliance_planner import staggered_admissions;s,r,b=staggered_admissions();print(json.dumps(dict(schemaVersion=1,snapshot=s,request=r,bundle=b)))",scripts],{encoding:'utf8',windowsHide:true}))
+  const runner=createPlannerRunner({python:'python',scriptPath:path.join(scripts,'local_alliance_planner.py'),cwd:process.cwd()})
+  input.request.releaseByDate={'2026-12-01':0,'2027-01-01':50,'2027-02-01':50}
+  const result=await runner.run(input,new AbortController().signal)
+  expect(result.postRatings?.map(r=>r.date)).toEqual(['2027-02-01','2027-03-01'])
+  const [first] = input.request.namedIds
+  const post=result.postRatings!
+  expect(post[0].reserveBalance[first]).toBe(post[1].reserveBalance[first])
+  post[1].reserveBalance[first]='1'
+  expect(()=>parsePlannerResult({type:'result',value:result},input)).toThrow()
+})

@@ -7,9 +7,11 @@ import argparse
 import json
 import sqlite3
 
+from alliance_planner.xddq_planner.model import peak_slots
+
 
 def rank_boundaries(supreme):
-    peak_end = supreme + max(9, 13 - supreme)
+    peak_end = supreme + peak_slots(supreme)
     return [supreme, peak_end, peak_end + 15, peak_end + 30]
 
 

@@ -127,7 +127,10 @@ def certify_earliest(env: Env, plan: dict) -> dict | None:
             }
             for m in env.worlds[month]["members"] if m.get("power") is not None
         ]
-        if len(population) < 13:
+        # Bound the guaranteed end of the peak tier, not a fixed top 13.
+        minimum_sup = sum(m["range"][0] > upper for m in population)
+        peak_end = minimum_sup + model.peak_slots(minimum_sup)
+        if len(population) < peak_end:
             return None
 
         minimum_own_sup = sum(
@@ -149,7 +152,7 @@ def certify_earliest(env: Env, plan: dict) -> dict | None:
             ),
             key=lambda m: (-m["power"], 1 if m["own"] else 0),
         )
-        own_peak_lower_bound = sum(1 for m in favorable[:13] if m["own"]) - maximum_own_sup
+        own_peak_lower_bound = sum(1 for m in favorable[:peak_end] if m["own"]) - maximum_own_sup
         targets: list[dict] = []
         for mid in sorted(blocked):
             low, high = ranges[mid]
@@ -161,7 +164,7 @@ def certify_earliest(env: Env, plan: dict) -> dict | None:
                 minimum_own_sup < 2
                 or own_peak_lower_bound < 3
                 or high >= lower
-                or worst_rank > 13
+                or worst_rank > peak_end
             ):
                 blocked.discard(mid)
             else:

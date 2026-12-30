@@ -6,13 +6,16 @@ export type PlannerIssueCode =
 
 // The existing YYYY-MM key continues to mean the first day of that month.
 export interface PlannerTarget { regionId: number; unionId: string; mergeMonth?: string; mergeDate?: string }
+export type PlannerSiteLine = { size: number; today: string; next?: { date: string; power: string } }
 export interface PlannerMerge {
+  siteLine?: PlannerSiteLine
   month: string; date?: string; offset: number; size: number; local: string; peer: string
 }
 
 /** One merged leaderboard, not the sum of two old planes' grade counts. */
 export function mergedRankLimits(supreme:number, population:number) {
-  const peakEnd = Math.max(13, supreme + 9)
+  // Preserve the nine regular slots, but never fill to rank 13 beyond ten.
+  const peakEnd = supreme + Math.min(10, Math.max(9, 13 - supreme))
   return [supreme, peakEnd, peakEnd + 15, peakEnd + 30].map(end => Math.min(end,population))
 }
 export function validMergeDate(value: string) {
@@ -87,13 +90,15 @@ export interface PlannerRequest {
   currentQuota: number[] | null
   holdGrowthPercent: number
   budgetMs: number
+  releaseByDate?: Record<string, number>
 }
 export interface PlannerTimeline {
   month: number; date: string; holds: string[]; powers: Record<string, string>
   /** Paid after this settlement's events; powers above are the rating snapshot. */
   reserveReleases?: Record<string, string>
+  reserveBalance?: Record<string, string>
   quotaBefore: number[]; quotaAfter: number[]; countsBefore: number[] | null; countsAfter: number[] | null
-  events: Array<{ type: 'retire' | 'arrival' | 'quota'; id?: string; label?: string; tier?: number; from?: number; to?: number; count?: number }>
+  events: Array<{ type: 'retire' | 'arrival' | 'quota'; id?: string; label?: string; tier?: number; tiers?: number[]; from?: number; to?: number; count?: number }>
 }
 export interface PlannerAdvice {
   coverage?: { completeGuilds: number; expectedGuilds: number | null; excludedGuilds: number; missingMembers?: number; reservedOwn?: number }
@@ -113,7 +118,10 @@ export interface PlannerDayCheck {
   expected: number
 }
 export interface PlannerResult {
-  merge?: PlannerMerge & { estimate?: PlannerSupremeEstimate; prefixes: number[] }
+  merge?: PlannerMerge & { estimate?: PlannerSupremeEstimate; sitePower?: string; prefixes: number[] }
+  postRatings?: Array<{ date:string; counts:number[]; totalPower:string
+    reserveReleases:Record<string,string>; reserveBalance:Record<string,string> }>
+  postLimited?: boolean
   advice?: PlannerAdvice
   target: PlannerTarget; targetMode: 'counts' | 'named'; hypotheticalTargets: boolean; quotaSource: 'site' | 'user'
   status: 'succeeded' | 'limited' | 'incomplete'
@@ -124,7 +132,7 @@ export interface PlannerResult {
   alternatives: Array<{ month: number; holderCount: number; choiceLabel: string; verification: Record<string, boolean>; timeline: PlannerTimeline[] }>
   optimality: { bestFound: boolean; globalOptimalityProven: false }
   snapshotVersion: string; asOfDay: string; modelVersion: string; ruleVersion: string
-  assumptions: { holdGrowthPercentPer30Days: number; controlledGrowthIsUserScenario: true } & (
+  assumptions: { personalGrowth?: boolean; holdGrowthPercentPer30Days: number; controlledGrowthIsUserScenario: true } & (
     { unusedGrowthIsAutomaticReserve: false; reserveRecoveryPercent?: never } |
     { unusedGrowthIsAutomaticReserve: true; reserveRecoveryPercent: 90 }
   )

@@ -10,16 +10,17 @@ sys.path.insert(0, str(Path(__file__).with_name('alliance_planner')))
 from planner_local_policies import LocalPolicies, power_int
 from planner_local_data import strict_pairs, reject_constant
 from xddq_planner.planner import prepare, verify_sequential
-from xddq_planner.quota import quota_plan
+from xddq_planner.quota import count_grades, quota_plan
 from xddq_planner.search import plan_sequential
 from xddq_planner.advice import assess
-from xddq_planner.reserve import RECOVERY_PERCENT, after
+from xddq_planner.reserve import RECOVERY_PERCENT, after, settle, available
+from xddq_planner.growth import settlement_date, step_power
 
 
 def _planner_input(snapshot, request, bundle):
     required = {'snapshotVersion','mode','counts','namedIds','protectedIds','capacity',
                 'currentQuota','holdGrowthPercent','budgetMs'}
-    if not isinstance(request, dict) or set(request) != required:
+    if not isinstance(request, dict) or set(request) - {'releaseByDate'} != required:
         raise ValueError('planner_invalid_input')
     if (not re.fullmatch('[a-f0-9]{64}', str(request['snapshotVersion']))
             or request['snapshotVersion'] != snapshot['snapshotVersion']):
@@ -43,6 +44,10 @@ def _planner_input(snapshot, request, bundle):
     own = [m for m in members if m['own']]
     reserved = snapshot.get('reservedOwn', 0)
     if not own or type(reserved) is not int or reserved < 0 or len(own) + reserved > 200:
+        raise ValueError('planner_invalid_input')
+    reserved_tiers = snapshot.get('reservedTiers', [0]*5)
+    if (not isinstance(reserved_tiers, list) or len(reserved_tiers) != 5
+            or any(type(n) is not int or n < 0 for n in reserved_tiers) or sum(reserved_tiers) > reserved):
         raise ValueError('planner_invalid_input')
     for key in ('namedIds','protectedIds'):
         ids=request[key]
@@ -82,6 +87,15 @@ def _planner_input(snapshot, request, bundle):
             raise ValueError('planner_invalid_input')
         if merge['size'] != 64 and 'estimate' in snapshot:
             raise ValueError('planner_invalid_input')
+        if 'siteLine' in merge:
+            line = merge['siteLine']
+            if (merge['size'] == 64 or not isinstance(line, dict) or line.get('size') != merge['size']
+                    or not power_int(line.get('today'))):
+                raise ValueError('planner_invalid_input')
+            if 'next' in line:
+                if (not isinstance(line['next'], dict) or line['next'].get('date') != settlement_date(day, 1)
+                        or not power_int(line['next'].get('power'))):
+                    raise ValueError('planner_invalid_input')
         if merge['size'] == 64:
             estimate = snapshot.get('estimate')
             if not isinstance(estimate, dict) or not (0 < power_int(estimate['lowerPower'])
@@ -98,14 +112,41 @@ def _planner_input(snapshot, request, bundle):
                      'memberCount':len(rows),'topMembers':[{'id':m['id'],'power':m['power']} for m in rows]}}]},
        'cohorts':{'day':day,'_localPolicy':policy,'reserveRecoveryPercent':RECOVERY_PERCENT},
        '_localPolicy':policy,'baseQuotas':policy.base,
-       'capacity':request['capacity'],'reservedOwn':reserved,'current':request['currentQuota'],
+       'capacity':request['capacity'],'reservedOwn':reserved,'reservedTiers':reserved_tiers,'current':request['currentQuota'],
        'arrivals':counts,'named':[{'id':mid} for mid in request['namedIds']],
        'lockedIds':request['protectedIds'],'memberGrowth':{},'specialGrowth':[]}
+    if policy.personal:
+        p['cohorts']['personalBps'] = {m['id']:m['growthBps'] for m in members if 'growthBps' in m}
     if merge:
         p['merge'] = merge
         p['peerIds'] = peers
         p['estimate'] = snapshot.get('estimate')
+    schedule = request.get('releaseByDate', {})
+    if not isinstance(schedule, dict) or len(schedule) > 38:
+        raise ValueError('planner_invalid_input')
+    valid_days = {settlement_date(day, i) for i in range(1, 39)}
+    if merge and merge.get('date') and not merge['date'].endswith('-01'):
+        valid_days.remove(settlement_date(day, 38))
+        valid_days.add(merge['date'])
+    for when, percent in schedule.items():
+        if when not in valid_days or type(percent) is not int or not 0 <= percent <= 100:
+            raise ValueError('planner_invalid_input')
+    p['releaseByDate'] = schedule
     return p
+
+
+def _project_after(env, result, powers, until):
+    # Continue the whole pool on the same calendar. Grade first, then release.
+    team, pending = set(result['finalTeam']), result.get('pendingGrowth', {})
+    for month in range(result['month'] + 1, until + 1):
+        powers = {mid: step_power(power, env.period_days(month), cohorts=env.p['cohorts'], member_id=mid)
+                  for mid, power in powers.items()}
+        rates = env.rates(month, powers)
+        pending, paid = settle(pending, team, set(), env.release_percent(month))
+        yield month, powers, dict(date=env.period_date(month), counts=count_grades(team, rates),
+                                  totalPower=str(sum(int(powers[mid]) for mid in team) + sum(map(int, paid.values()))),
+                                  reserveReleases=paid, reserveBalance=available(pending, team))
+        powers = after(powers, paid)
 
 
 def _merge_projection(env, result, powers):
@@ -116,12 +157,14 @@ def _merge_projection(env, result, powers):
         projected = at['powers']
     else:
         # All named local members arrived before the assumed merge.
-        last_month = result['timeline'][-1]['month']
-        projected = {mid:env.project_power(power, last_month, month) for mid,power in powers.items()}
+        for _, projected, _ in _project_after(env, result, powers, month):
+            pass
     _, prefixes = env.rank_groups(month, projected)[0]
     report = {**merge, 'prefixes':prefixes}
     if env.p.get('estimate'):
         report['estimate'] = env.projected_estimate(month)
+    elif merge.get('siteLine'):
+        report['sitePower'] = env.supreme_line(month)
     return report
 
 
@@ -149,6 +192,16 @@ def run_plan(snapshot, request, bundle):
                 raise
             result = {'complete': False, 'checked': result.get('checked', 0), 'runtimeMs': result.get('runtimeMs', 0),
                       'reason': '合区日的战力超出模型的预测范围，无法核实合区评级。请尝试更早的合区日期。'}
+    if result.get('complete'):
+        projection['postRatings'] = []
+        try:
+            for _, _, summary in _project_after(env, result, powers, result['month'] + 2):
+                projection['postRatings'].append(summary)
+        except ValueError as error:
+            if str(error) != 'planner_growth_outside_validated_support':
+                raise
+            # Later growth coverage never invalidates an independently verified admission.
+            projection['postLimited'] = True
     status='succeeded' if result.get('complete') else ('limited' if result.get('status')=='limited' else 'incomplete')
     final=[{'id':mid,'name':labels.get(mid,''),'power':powers[mid]} for mid in result.get('finalTeam',[])]
     return {'status':status,'complete':bool(result.get('complete')),'month':result.get('month'),
@@ -165,7 +218,7 @@ def run_plan(snapshot, request, bundle):
             'optimality':{'bestFound':bool(result.get('complete')),'globalOptimalityProven':False},
             'snapshotVersion':snapshot['snapshotVersion'],'asOfDay':day,'modelVersion':policy.version,
             'ruleVersion':bundle['rules']['version'],
-            'assumptions':{'holdGrowthPercentPer30Days':request['holdGrowthPercent'],
+            'assumptions':{'personalGrowth':policy.personal,'holdGrowthPercentPer30Days':request['holdGrowthPercent'],
                            'controlledGrowthIsUserScenario':True,'unusedGrowthIsAutomaticReserve':True,
                            'reserveRecoveryPercent':RECOVERY_PERCENT},
             'reason':result.get('reason')}

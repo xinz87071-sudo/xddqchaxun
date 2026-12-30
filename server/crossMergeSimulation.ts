@@ -9,7 +9,7 @@ import { isMemberPublicId } from './memberPublicId.ts'
 type Inputs = {
   day: () => string
   regions: () => Promise<{rows:OwnedCrossRegion[]}>
-  resolve: (target:PlannerTarget, day:string, expectedPair:readonly [number,number]) => Promise<ReturnType<typeof resolvePlannerScope>>
+  resolve: (target:PlannerTarget, day:string, expectedPair:readonly [number,number], includeAnalysis:boolean) => Promise<ReturnType<typeof resolvePlannerScope>>
   read: (scope:PlannerScopeEnvelope, signal:AbortSignal, includeAnalysis:boolean) => Promise<Record<string,unknown>>
   serverLabels: () => Promise<Map<number, string>>
   publicId: (region:number, union:string, player:string) => string
@@ -48,7 +48,7 @@ export function createMergeSimulation(inputs:Inputs) {
     // This preview uses current powers only, not a projected growth curve.
     const target = {regionId:anchor.sourceRegionId, unionId:anchor.unionId,
       mergeMonth:new Date(Date.UTC(year,month,1)).toISOString().slice(0,7)}
-    const {guildLabels, merge, excludedGuilds: _excluded, ...scope} = await inputs.resolve(target,day,[left,right])
+    const {guildLabels, merge, excludedGuilds: _excluded, ...scope} = await inputs.resolve(target,day,[left,right],includeAnalysis)
     if (!merge || !scope.physicalBounds || merge.size !== a.size*2 || scope.issues.some(i=>i.code==='roster_mismatch')) return null
     const visible = new Map([a,b].flatMap((side,i)=>side.alliances.map(g=>[g.unionId,i===1] as const)))
     if (visible.size!==a.alliances.length+b.alliances.length) return null
@@ -92,7 +92,9 @@ export function createMergeSimulation(inputs:Inputs) {
     members.sort((a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
     const version = digest([scope.asOfDay,left,right,members])
     if (!includeAnalysis) return {day:scope.asOfDay, version, members}
-    const supremeLine = merge.size===64 && data.estimate ? parseSupremeEstimate(data.estimate).power : undefined
+    const supremeLine = merge.size === 64
+      ? (data.estimate ? parseSupremeEstimate(data.estimate).power : undefined)
+      : (merge.siteLine?.size === merge.size ? merge.siteLine.today : undefined)
     // Never treat an unknown grade as cloud, or rank an unrated player using
     // a selection-specific pool. The power list remains usable for comparison.
     const rated = members.filter(m => values[m.id].rate != null)

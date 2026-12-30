@@ -9,7 +9,7 @@ import { PersonalPoints } from './personalPoints.ts'
 const day = '2026-12-27'
 const version = 'b'.repeat(64)
 const publicId = (region: number, guild: string, player: string) => createMemberPublicId('fixture', region, guild, player)
-function fixture() {
+function fixture(siteLine?:{size:number;today:string}) {
   const rows: OwnedCrossRegion[] = [1, 2].map(id => ({
     id, nextRegionId: 3-id, label: String(id), size: 16, bandLabel: '16合区',
     minSid: null, maxSid: null, sourceRegionIds: [100+id], collectedAt: null,
@@ -25,7 +25,7 @@ function fixture() {
     resolve: async (target, asOfDay) => ({
       target, asOfDay, ratingMonth:'2026-12', catalogVersion:'fixture', scopeKey:'test', currentQuota:null, issues:[],
       excludedGuilds:0, physicalBounds:{bid:310001,eid:310002,sequenceKey:'test'}, sourceRegionIds:[101,102],
-      merge:{size:32, local:'A', peer:'B', month:'2027-01', offset:1},
+      merge:{size:32, local:'A', peer:'B', month:'2027-01', offset:1,siteLine},
       populationEvidence:'known-catalog-only',
       guilds: [1,2].map(id=>({unionId:String(id), disposition:'active' as const, sourceRegionIds:[100+id],
         homeServerId:310000+id, queriedAt:day, expectedMembers:1})),
@@ -170,6 +170,19 @@ it('uses the five-minute account window independent of selection order, with no 
   } finally { db.close() }
 })
 
+it.each([0,1,2,3,4,7])('caps peak at ten on a merged board with %i supreme members', supreme => {
+  const players = Array.from({length:65},(_,i)=>({
+    id:String(i), unionId:i%2?'a':'b', name:'成员', serverLabel:'服', power:String(1000-i),
+  }))
+  const values:Record<string,SimulationValues> = {}
+  for (const m of players) values[m.id]={rate:0,mergedRate:null}
+  mergedGrades(players,values,String(1001-supreme))
+  const peak = supreme <= 3 ? 10 : 9
+  const rates = players.map(m=>values[m.id].mergedRate)
+  expect([4,3,2,1,0].map(n=>rates.filter(x=>x===n).length)).toEqual([supreme,peak,15,15,35-supreme-peak])
+  expect(rates.slice(supreme+peak-1,supreme+peak+1)).toEqual([3,2])
+})
+
 it('uses one ladder for a merged top 65 instead of keeping 30 peak members from two old planes', () => {
   const players = Array.from({length:65},(_,i)=>({
     id:String(i), unionId:i%2?'a':'b', name:'同名', serverLabel:'服', power:String(1000-i),
@@ -197,4 +210,11 @@ it('uses full-plane integer order, shared 64-merge threshold and unresolved boun
   players[2].power=players[1].power
   mergedGrades(players,values)
   expect(players.map(m=>values[m.id].mergedRate)).toEqual([4,null,null,3,3])
+})
+
+it('regrades 16→32 against the site today line rather than retaining the old supreme headcount', async()=>{
+  const {load,signal}=fixture({size:32,today:'103'})
+  const analysis=(await load(1,2,signal))!.analysis!
+  expect(analysis.supremeLine).toBe('103')
+  expect(Object.values(analysis.values).map(v=>v.mergedRate)).toEqual([3,3])
 })

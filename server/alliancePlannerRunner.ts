@@ -34,19 +34,27 @@ export function parsePlannerResult(raw:unknown,input:unknown):PlannerResult {
   const validId=(x:unknown):x is string => typeof x==='string' && ids.has(x)
   const idList=(x:unknown):x is string[] => Array.isArray(x) && x.length<=400 && new Set(x).size===x.length && x.every(validId)
   const checked=(x:unknown) => { const v=object(x); if (!verificationKeys.every(k=>v[k]===true)) return invalid(); return Object.fromEntries(verificationKeys.map(k=>[k,true])) }
+  const releaseByDate = object(request.releaseByDate ?? {})
+  const customRelease = Object.keys(releaseByDate).length > 0
+  function expectedDate(index:number) {
+    const [year,month] = String(snapshot.asOfDay).split('-').map(Number)
+    const calendarOffset = index - Number(extraSettlement > 0 && index > extraSettlement)
+    return !index ? snapshot.asOfDay : index === extraSettlement ? simulation!.date
+      : new Date(Date.UTC(year, month - 1 + calendarOffset, 1)).toISOString().slice(0,10)
+  }
+  const balanceMap = (raw:unknown, team:Set<string>) => {
+    const result = object(raw ?? {})
+    if (Object.entries(result).some(([mid, n]) => !team.has(mid) || !power(n) || n === '0')) return invalid()
+    return result as Record<string,string>
+  }
   const timeline=(raw:unknown):PlannerTimeline[] => {
     if (!Array.isArray(raw) || raw.length>37) return invalid()
     const team = new Set(members.filter(m => object(m).own === true).map(m => String(object(m).id)))
     const unreleased = new Set<string>()
+    let previousBalance: Record<string,string> = {}
     return raw.map((value,index)=>{
       const at=object(value), powers=object(at.powers)
-      if (simulation) {
-        const [year,month] = String(snapshot.asOfDay).split('-').map(Number)
-        const calendarOffset = index - Number(extraSettlement > 0 && index > extraSettlement)
-        const expected = !index ? snapshot.asOfDay : index === extraSettlement ? simulation.date
-          : new Date(Date.UTC(year, month - 1 + calendarOffset, 1)).toISOString().slice(0,10)
-        if (at.date !== expected) return invalid()
-      }
+      if (at.date !== expectedDate(index)) return invalid()
       if (at.month !== index || !text(at.date,10) || !/^\d{4}-\d{2}-\d{2}$/.test(String(at.date))
           || !idList(at.holds) || Object.keys(powers).length>400
           || !Object.entries(powers).every(([id,p])=>validId(id)&&power(p)) || !Array.isArray(at.events) || at.events.length>2000) return invalid()
@@ -58,7 +66,11 @@ export function parsePlannerResult(raw:unknown,input:unknown):PlannerResult {
           return {type:'quota',from:Number(e.from),to:Number(e.to),count:1}
         }
         if (!validId(e.id)||!text(e.label)|| (e.type==='arrival'&&!whole(e.tier,4))) return invalid()
-        return {type:e.type as 'arrival'|'retire',id:e.id,label:String(e.label),...(e.type==='arrival'?{tier:Number(e.tier)}:{})}
+        const tiers = e.tiers
+        if (tiers !== undefined && (!Array.isArray(tiers) || !tiers.length || tiers[0] !== e.tier
+          || tiers.some((t,i)=>!whole(t,4) || (i && t <= tiers[i-1])))) return invalid()
+        return {type:e.type as 'arrival'|'retire',id:e.id,label:String(e.label),...(e.type==='arrival'?{tier:Number(e.tier)}:{}),
+          ...(tiers && tiers.length>1 ? {tiers:[...tiers]} : {})}
       })
       for (const mid of at.holds) unreleased.add(mid)
       for (const e of events) {
@@ -66,22 +78,35 @@ export function parsePlannerResult(raw:unknown,input:unknown):PlannerResult {
         if (e.type==='arrival') team.add(e.id!)
         if (e.type==='retire') team.delete(e.id!)
       }
-      const paid = object(at.reserveReleases ?? {})
+      const paid = balanceMap(at.reserveReleases,team)
+      const balance = balanceMap(at.reserveBalance,team)
+      const percent = releaseByDate[String(at.date)]
       const next = index+1 < raw.length ? object(raw[index+1]) : undefined
       const followingHolds = next ? next.holds : []
       if (!idList(followingHolds)) return invalid()
       const nextHolds = new Set(followingHolds)
       for (const [id,amount] of Object.entries(paid)) {
-        if (!at.month || !validId(id) || !team.has(id) || !unreleased.has(id) || nextHolds.has(id)
+        if (!at.month || !validId(id) || !team.has(id) || !unreleased.has(id) || (nextHolds.has(id) && percent == null)
           || !power(powers[id]) || !power(amount) || amount==='0') return invalid()
         if (next) {
           const following = object(next.powers)[id]
           if (!power(following) || BigInt(following) < BigInt(powers[id]) + BigInt(amount)) return invalid()
         }
       }
-      for (const id of unreleased) if (team.has(id) && !nextHolds.has(id)) unreleased.delete(id)
+      for (const id of new Set([...Object.keys(paid), ...Object.keys(balance), ...Object.keys(previousBalance)])) {
+        const payout = BigInt(paid[id] ?? '0'), left = BigInt(balance[id] ?? '0')
+        const fraction = percent ?? (customRelease || nextHolds.has(id) ? 0 : 100)
+        const opening = BigInt(previousBalance[id] ?? '0')
+        if (!team.has(id)) continue
+        if (!unreleased.has(id) || !whole(fraction,100)
+            || (at.holds.includes(id) ? payout + left < opening : opening > 0n && payout + left !== opening)
+            || payout !== (payout + left) * BigInt(Number(fraction)) / 100n) return invalid()
+      }
+      previousBalance = balance
+      for (const id of unreleased) if (team.has(id) && !balance[id]) unreleased.delete(id)
       return {month:Number(at.month),date:String(at.date),holds:[...at.holds],powers:powers as Record<string,string>,events,
         ...(Object.keys(paid).length ? {reserveReleases:paid as Record<string,string>} : {}),
+        ...(Object.keys(balance).length ? {reserveBalance:balance} : {}),
         quotaBefore:numbers(at.quotaBefore,4),quotaAfter:numbers(at.quotaAfter,4),
         countsBefore:at.countsBefore === null ? null : numbers(at.countsBefore,5),countsAfter:at.countsAfter === null ? null : numbers(at.countsAfter,5)}
     })
@@ -114,12 +139,19 @@ export function parsePlannerResult(raw:unknown,input:unknown):PlannerResult {
       || !Array.isArray(baseline) || baseline.length!==4
       || !Array.isArray(report.prefixes) || report.prefixes.length!==4
       || !whole(report.prefixes[0],members.length)
-      || (simulation.size!==64 && report.prefixes[0]!==baseline[0])) return invalid()
+      || (simulation.size!==64 && !simulation.siteLine && report.prefixes[0]!==baseline[0])) return invalid()
     const limits = mergedRankLimits(report.prefixes[0],members.length)
     if (!report.prefixes.every((n,i)=>n===limits[i])) return invalid()
     merge = {month:String(simulation.month),offset:Number(simulation.offset),size:Number(simulation.size),
       ...(simulation.date ? {date:String(simulation.date)} : {}),
       local:String(simulation.local),peer:String(simulation.peer),prefixes:[...report.prefixes]}
+    if (simulation.siteLine && merge.size !== 64) {
+      const line = object(simulation.siteLine)
+      if (line.size !== merge.size || !power(report.sitePower) || report.sitePower === '0') return invalid()
+      const next = line.next ? object(line.next) : undefined
+      if (next && next.date === (merge.date ?? merge.month+'-01') && next.power !== report.sitePower) return invalid()
+      merge.sitePower = report.sitePower
+    }
     if (merge.size===64) {
       merge.estimate = parseSupremeEstimate(report.estimate)
       if (merge.estimate.observed!==object(snapshot.estimate).observed) return invalid()
@@ -158,7 +190,8 @@ export function parsePlannerResult(raw:unknown,input:unknown):PlannerResult {
       const l = object(raw), step = steps.find(s => s.month === l.month)
       const key = l.month + ':' + l.id
       if (!step?.month || !validId(l.id) || !step.holds.includes(l.id) || l.date !== step.date || seen.has(key)
-          || l.startPower !== steps[step.month - 1]?.powers[l.id]
+          || !power(l.startPower) || !power(steps[step.month - 1]?.powers[l.id])
+          || BigInt(l.startPower) !== BigInt(steps[step.month-1].powers[l.id]) + BigInt(steps[step.month-1].reserveReleases?.[l.id] ?? '0')
           || (l.personalPower !== undefined && (!power(l.personalPower) || !power(l.startPower) || BigInt(String(l.personalPower)) < BigInt(String(l.startPower))))
           || !power(l.cap) || !power(l.startPower) || l.plannedPower !== step.powers[l.id] || !power(l.plannedPower)
           || BigInt(String(l.plannedPower)) < BigInt(String(l.startPower)) || BigInt(String(l.cap)) < BigInt(String(l.plannedPower))) return invalid()
@@ -169,7 +202,35 @@ export function parsePlannerResult(raw:unknown,input:unknown):PlannerResult {
     advice = { referenceCount:members.length, personalCount:Number(a.personalCount), nearCount:near.length, near,
       prefixes:[...a.prefixes], populationConfirmed:snapshot.populationEvidence === 'game-total-confirmed', scenarios, limits }
   }
-  return { status:r.status as PlannerResult['status'],complete:Boolean(r.complete),month:r.month as number|null,
+  const post: Pick<PlannerResult,'postRatings'|'postLimited'> = {}
+  if (r.postRatings !== undefined) {
+    if (!r.complete || !Array.isArray(r.postRatings) || r.postRatings.length > 2 ||
+        (r.postRatings.length < 2) !== (r.postLimited === true)) return invalid()
+    const team = new Set(finalRoster.map(m=>m.id))
+    let prior = steps.at(-1)?.reserveBalance ?? {}
+    let total = finalRoster.reduce((sum,m)=>sum+BigInt(m.power),0n)
+    post.postRatings = r.postRatings.map((row,i) => {
+      const at = object(row)
+      const counts = numbers(at.counts,5)
+      if (at.date !== expectedDate(steps.length + i) || !power(at.totalPower)
+          || counts.reduce((a,b)=>a+b,0)>team.size) return invalid()
+      const paid = balanceMap(at.reserveReleases,team), balance = balanceMap(at.reserveBalance,team)
+      const fraction = releaseByDate[String(at.date)] ?? (customRelease ? 0 : 100)
+      if (!whole(fraction,100)) return invalid()
+      for (const id of team) {
+        const opening = BigInt(prior[id] ?? '0'), payout = BigInt(paid[id] ?? '0')
+        if (payout !== opening * BigInt(Number(fraction)) / 100n ||
+            payout + BigInt(balance[id] ?? '0') !== opening) return invalid()
+        total += payout
+      }
+      if (BigInt(at.totalPower) < total) return invalid()
+      total = BigInt(at.totalPower)
+      prior = balance
+      return {date:String(at.date),counts,totalPower:at.totalPower,reserveReleases:paid,reserveBalance:balance}
+    })
+    if (r.postLimited) post.postLimited = true
+  }
+  return { ...post, status:r.status as PlannerResult['status'],complete:Boolean(r.complete),month:r.month as number|null,
     ...(merge ? {merge} : {}),
     target:{regionId:Number(target.regionId),unionId:String(target.unionId),...(simulation ? {mergeMonth:String(simulation.month)} : {}),
       ...(simulation?.date ? {mergeDate:String(simulation.date)} : {})},targetMode:r.targetMode as PlannerResult['targetMode'],hypotheticalTargets:Boolean(r.hypotheticalTargets),quotaSource:r.quotaSource as PlannerResult['quotaSource'],
@@ -179,7 +240,7 @@ export function parsePlannerResult(raw:unknown,input:unknown):PlannerResult {
       return {month:Number(a.month),holderCount:Number(a.holderCount),choiceLabel:String(a.choiceLabel),verification:checked(a.verification),timeline:timeline(a.timeline)}}),
     optimality:{bestFound:optimality.bestFound,globalOptimalityProven:false},snapshotVersion:String(r.snapshotVersion),asOfDay:String(r.asOfDay),
     modelVersion:String(r.modelVersion),ruleVersion:String(r.ruleVersion),
-    assumptions:{holdGrowthPercentPer30Days:Number(assumptions.holdGrowthPercentPer30Days),controlledGrowthIsUserScenario:true,
+    assumptions:{personalGrowth:assumptions.personalGrowth===true,holdGrowthPercentPer30Days:Number(assumptions.holdGrowthPercentPer30Days),controlledGrowthIsUserScenario:true,
       unusedGrowthIsAutomaticReserve:true,reserveRecoveryPercent:90},
     reason:r.reason as string|null }
 }

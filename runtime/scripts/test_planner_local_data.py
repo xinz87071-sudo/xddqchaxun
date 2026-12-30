@@ -280,6 +280,7 @@ class PlannerReadonlyTests(unittest.TestCase):
             self.assertEqual(result['audit']['dataState'], 'ready')
             self.assertEqual(result['audit']['counts']['reservedOwn'], 1)
             self.assertEqual(result['audit']['counts']['unprovenPoints'], 2)
+            self.assertEqual(result['snapshot']['reservedTiers'], [1,0,0,0,0])
             self.assertEqual([(m['playerId'],m['power'],m['rate']) for m in result['snapshot']['members']],
                              [('synthetic-2','200',0)])
 

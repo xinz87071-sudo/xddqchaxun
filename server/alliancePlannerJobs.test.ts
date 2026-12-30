@@ -24,6 +24,15 @@ it('defaults hold to 1.5 and rejects hidden models, wrong grades and oversized c
   }
 })
 
+it('accepts a date-keyed release percentage including zero, not arbitrary policies',()=>{
+  const releaseByDate={'2027-01-01':0,'2027-01-15':50,'2027-02-01':100}
+  expect(parsePlannerRequest({...input(),releaseByDate}).releaseByDate).toEqual(releaseByDate)
+  for (const rule of [null,[],{'2027-02-29':50},{'2027-01-01':-1},{'2027-01-01':101},
+    {'2027-01-01':'50'},{'2027-01-01':0.5}]) {
+    expect(()=>parsePlannerRequest({...input(),releaseByDate:rule})).toThrow()
+  }
+})
+
 it('does not coerce array-shaped modes into valid mode strings', () => {
   for (const mode of [['counts'], ['named']]) {
     expect(() => parsePlannerRequest({ ...input(), mode })).toThrow()

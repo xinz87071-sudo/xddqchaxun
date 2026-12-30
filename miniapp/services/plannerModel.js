@@ -20,7 +20,21 @@ function dateChoices(day) {
   const date = (i,n) => new Date(Date.UTC(y,i,n)).toISOString().slice(0,10)
   return {min:date(m-1,d+1),initial:date(m,1),max:date(m+12,0)}
 }
+function releasePlan(data) {
+  const first = dateChoices(data.ready?.asOfDay).initial
+  const [year,month] = first.split('-').map(Number)
+  const dates = Array.from({length:38}, (_,i)=>new Date(Date.UTC(year,month-1+i,1)).toISOString().slice(0,10))
+  if (data.future && data.date && !data.date.endsWith('-01')) dates.push(data.date)
+  const rows = dates.sort().slice(0,38).map(day=>({day,merge:day===data.date,value:data.release?.[day] || ''}))
+  const filled = rows.filter(r=>r.value!=='')
+  const values = {}
+  for (const item of filled) values[item.day] = Number(item.value)
+  return {rows:rows.slice(0,data.releaseLimit || 3),custom:!!filled.length,
+    valid:filled.every(r=>/^\d{1,3}$/.test(r.value) && Number(r.value)<=100),
+    values}
+}
 function planState(data, members) {
+  const releases=releasePlan(data)
   const {ready,loading,busy,manual,quota,dirty,named,protectedIds,counts,mode,capacity,hold,future,date} = data
   const own = members.filter(m=>m.own)
   const reserved = ready?.counts?.reservedOwn || 0
@@ -43,13 +57,15 @@ function planState(data, members) {
   else if (!valid(capacity) || !Number(capacity)) reason='最终容量应为 1–200 人'
   else if (retire>available) reason='还差 '+(retire-available)+' 个位置，当前最多招募 '+Math.max(0,Number(capacity)-own.length-reserved+available)+' 人'
   else if (!String(hold).trim() || !Number.isFinite(Number(hold)) || +hold<0 || +hold>100) reason='卡增长比例应在 0–100% 之间'
-  return {reason,quotaValid,available,retire,recruits,occupied:own.length+reserved,reserved,
+  else if (!releases.valid) reason='储备释放比例应为 0–100 的整数'
+  return {reason,releases,quotaValid,available,retire,recruits,occupied:own.length+reserved,reserved,
     protectedMembers:members.filter(m=>protectedIds.includes(m.id)).map(m=>tagged(m)),
     selected:members.filter(m=>mode==='named' && named.includes(m.id)).map(m=>tagged(m))}
 }
 function planBody(data) {
   const named = data.mode==='named'
-  return {snapshotVersion:data.ready.snapshotVersion,mode:data.mode,namedIds:named?data.named:[],
+  const releases=releasePlan(data)
+  return {...(releases.custom ? {releaseByDate:releases.values} : {}),snapshotVersion:data.ready.snapshotVersion,mode:data.mode,namedIds:named?data.named:[],
     counts:named?[0,0,0,0,0]:data.counts.map(Number),protectedIds:data.protectedIds,
     capacity:Number(data.capacity),currentQuota:data.manual?data.quota.map(Number):null,holdGrowthPercent:Number(data.hold)}
 }
@@ -84,10 +100,9 @@ function planResult(job,members) {
   const gradeNote=(counts,total)=>{
     if(!counts) return '暂无评级数据'
     const sum=counts.reduce((a,b)=>a+b,0)
-    return sum>total?'评级未定的成员可能计入多个档位。':sum<total?'评级数据不完整。':''
+    return sum>total?'评级未定的成员可能计入多个档位。':sum<total?'同战力跨档，'+(total-sum)+' 人评级待定。':''
   }
-  // Events change the roster. An uncertain rating can count in several tiers,
-  // so neither a sum of grade counts nor the admission quotas is a headcount.
+  // Headcount follows roster moves, even when split ties leave unresolved grades.
   const longHorizon=steps.length>12
   let total=original
   const trend=steps.map(s=>{
@@ -97,11 +112,20 @@ function planResult(job,members) {
       merge:merge?.offset===s.month,total,grades:s.countsAfter?distribution(s.countsAfter):[],
       note:gradeNote(s.countsAfter,total)}
   })
+  const amount=values=>Object.values(values || {}).reduce((s,v)=>s+BigInt(v),0n)
+  const postRatings=(result.postRatings || []).map((s,i)=>{
+    const paid=amount(s.reserveReleases), left=amount(s.reserveBalance)
+    return {date:s.date,label:stepLabel(steps.length+i),axis:s.date.slice(5).replace('-','/'),
+      grades:distribution(s.counts),total:roster.length,note:gradeNote(s.counts,roster.length),
+      merge:merge?.offset===steps.length+i, power:formatPower(s.totalPower),
+      paid:paid?formatPower(String(paid)):'',left:left?formatPower(String(left)):''}
+  })
   const before=steps[0].countsBefore
   const changed=before && before.some((n,i)=>n!==steps[0].countsAfter?.[i])
   // When day zero already includes moves, distinguish before and after on that date.
   const points=changed?[{date:steps[0].date,label:'规划前',axis:'规划前',total:original,
     grades:distribution(before),note:gradeNote(before,original)},...trend]:trend
+  points.push(...postRatings)
   const limits = (result.advice?.limits || []).map(row=>{
     const previous = steps.find(step=>step.month===row.month-1)?.date || result.asOfDay
     const real = tracking && tracking.day>=previous && tracking.day<row.date ? tracking.powers?.[row.id] : null
@@ -114,6 +138,7 @@ function planResult(job,members) {
     id:job.id, date:result.month===0?'当前即可完成':'预计 '+final.date+' 完成', power:formatPower(String(tally(roster))),
     released:steps.some(s=>Object.keys(s.reserveReleases || {}).length),
     arrivals,retires,original,asOfDay:result.asOfDay || steps[0].date,
+    postRatings,postLimited:!!result.postLimited,personalGrowth:!!result.assumptions?.personalGrowth,
     gradeTrend:points.filter(p=>p.grades.length).length>=2 ? points : [],
     holds:result.holderCount, before:steps[0].countsBefore?distribution(steps[0].countsBefore):[],
     after:final.countsAfter?distribution(final.countsAfter):[],
@@ -121,8 +146,8 @@ function planResult(job,members) {
     merge:merge ? (merge.date || merge.month+'-01')+' · '+merge.size+' 合区 · '+merge.local+' ↔ '+merge.peer : '',
     ranks:merge ? ranks(merge.prefixes)+' · 其余云游' : '',
     localRanks:!merge?ranks(advice?.prefixes):'',
-    line:line ? formatPower(line.power)+'（'+formatPower(line.lowerPower)+'–'+formatPower(line.upperPower)+'）' : '',
-    lineNote:line?'共享区域实采 '+line.observed+' 名至尊，预计保留 '+line.low+'–'+line.high+' 名，取第 '+line.middle+' 名。仅为模拟。':'',
+    line:line ? formatPower(line.power)+'（'+formatPower(line.lowerPower)+'–'+formatPower(line.upperPower)+'）' : merge?.sitePower ? formatPower(merge.sitePower) : '',
+    lineNote:line?'共享区域实采 '+line.observed+' 名至尊，预计保留 '+line.low+'–'+line.high+' 名，取第 '+line.middle+' 名。仅为模拟。':merge?.sitePower?'参考本站 '+merge.size+' 合区预测':merge?'同档至尊线暂缺，按双方实采至尊人数估算。':'',
     oldPlan:reserve===false && result.holderCount>0,
     reference:advice?.referenceCount || 0,personal:advice?.personalCount || 0,
     near:(advice?.near || []).map(n=>name(n.id)+'（'+stepLabel(n.month)+'，第 '+n.low+(n.low===n.high?'':'–'+n.high)+' 名）').join('、'),
@@ -141,12 +166,13 @@ function planResult(job,members) {
         const type = {arrival:'入盟',retire:'退盟',quota:'调名额'}[e.type]
         const continued=reserve && e.type==='arrival' && s.holds.includes(e.id) && steps[index+1]?.holds.includes(e.id)
         const text = e.type==='quota' ? tiers[e.from]+' → '+tiers[e.to]+(e.count>1?' × '+e.count:'') :
-          (e.label || name(e.id))+(e.tier!=null?' · '+tiers[e.tier]:'')+(continued?'（入盟后继续卡增长）':'')
+          (e.label || name(e.id))+(e.tiers?' · '+e.tiers.map(t=>tiers[t]).join('/')+' 待定':e.tier!=null?' · '+tiers[e.tier]:'')+(continued?'（入盟后继续卡增长）':'')
         const last=rows[rows.length-1]
         if (last?.type===type && type!=='调名额') last.text+='、'+text
         else rows.push({type,text,rate:e.tier==null?-1:4-e.tier})
       }
       for (const [id,power] of Object.entries(s.reserveReleases || {})) rows.push({type:'释放',text:name(id)+' +'+formatPower(power)})
+      for (const [id,power] of Object.entries(s.reserveBalance || {})) rows.push({type:'保留',text:name(id)+' '+formatPower(power)})
       return {...trend[index],rows:rows.map((row,i)=>({...row,index:i})),
         quota:distribution(s.quotaAfter).slice(0,4).map((q,i)=>({...q,
           change:s.quotaBefore && s.quotaBefore[i]!==q.count?s.quotaBefore[i]+' → '+q.count:String(q.count)}))}

@@ -349,7 +349,7 @@ def derived_keys(conn, table, day_column, day, player_ids):
 def growth_hints(conn, as_of, members):
     """Median simple monthly growth from at least two clean lookbacks.
 
-    These are sensitivity inputs, not a replacement for the approved curve.
+    Sensitivity only unless a separate, approved out-of-time evaluation passes.
     """
     ids = [m['playerId'] for m in members]
     current = {m['playerId']: m for m in members}
@@ -472,6 +472,7 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
         block('pool_incomplete')
     days, version_rows, seen, snapshot_rows = [], [], set(), []
     missing, reserved_own = 0, 0
+    reserved_tiers = [0]*5
     batches = {}
     estimate = None
     try:
@@ -542,7 +543,18 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
                                      (player, scope['asOfDay'])).fetchone()
                 last_day = timestamp(member['last_seen_at']).date().isoformat()
                 days.append(last_day)
+                candidate_rates = {rated[(alias, union, player)] for alias in ids if (alias, union, player) in rated}
+                effective_rate = next(iter(candidate_rates)) if len(candidate_rates) == 1 else None
+                if len(candidate_rates) > 1:
+                    block('roster_mismatch')
+                # Preserve only a current, identified occupant's actual grade.
+                # No surrogate power, new actor or retirement candidate.
+                known_seat = (own and effective_rate is not None and last_day == scope['asOfDay']
+                              and integer(member['server_id'], 1) and bounds
+                              and bounds['bid'] <= member['server_id'] <= bounds['eid'])
                 if last_day < scope['asOfDay'] or daily is None:
+                    if known_seat:
+                        reserved_tiers[4-effective_rate] += 1
                     skipped.add('stale_snapshot')
                     version_rows.append(['missing-day', player, last_day])
                     continue
@@ -557,16 +569,14 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
                 # The importer uses "0" for a missing measurement. This is
                 # different from two conflicting positive observations.
                 if power in (None, '', '0') or daily['fight_power'] in (None, '', '0'):
+                    if known_seat:
+                        reserved_tiers[4-effective_rate] += 1
                     counts['unprovenPoints'] += 1
                     skipped.add('roster_mismatch')
                     version_rows.append(['missing-power', dict(daily)])
                     continue
                 if (not isinstance(power, str) or not re.fullmatch(r'[1-9][0-9]{0,79}', power)
                         or daily['fight_power'] != power):
-                    block('roster_mismatch')
-                candidate_rates = {rated[(alias, union, player)] for alias in ids if (alias, union, player) in rated}
-                effective_rate = next(iter(candidate_rates)) if len(candidate_rates) == 1 else None
-                if len(candidate_rates) > 1:
                     block('roster_mismatch')
                 version_rows.append([dict(daily), effective_rate])
                 source_key = (player, scope['asOfDay'])
@@ -575,6 +585,8 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
                 version_rows.append(source)
                 if source != 'observed':
                     counts[{'backfill': 'backfillPoints', 'projection': 'projectedPoints', 'unproven': 'unprovenPoints'}[source]] += 1
+                    if known_seat:
+                        reserved_tiers[4-effective_rate] += 1
                     # An unverified power is not a rankable observation. Exclude this
                     # member, not the rest of the roster; reserve home seats below.
                     skipped.add('roster_mismatch')
@@ -606,6 +618,8 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
                     block('pool_incomplete')
                     for code in sorted(skipped):
                         block(code)
+        if any(reserved_tiers):
+            version_rows.append(['reserved-tiers', reserved_tiers])
         if missing:
             counts.update(missingMembers=missing, reservedOwn=reserved_own)
             if not issues:
@@ -628,6 +642,7 @@ def audit_scope(db_path: Path, scope: dict, evidence_root: Path, *, timeout_seco
         'catalogVersion': scope['catalogVersion'], 'target': scope['target'],
         'currentQuota': scope['currentQuota'], 'populationEvidence': scope['populationEvidence'],
         'snapshotVersion': audit['snapshotVersion'], 'members': snapshot_rows,
+        **({'reservedTiers': reserved_tiers} if any(reserved_tiers) else {}),
         **({'estimate': estimate} if estimate else {})}}
 
 

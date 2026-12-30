@@ -261,3 +261,20 @@ describe('mini planning and simulation',()=>{
     expect(stats.metrics[2]).toMatchObject({value:'5.50%',count:2})
   })
 })
+
+it('uses actual rating dates and carries the post-admission forecast into the trend',()=>{
+  const {page,modules}=harness('alliance-planner')
+  page._members=members
+  page.update({ready:roster.readiness,future:true,date:'2027-01-16'})
+  expect(page.data.form.releases.rows.map((r:any)=>r.day)).toEqual(['2027-01-01','2027-01-16','2027-02-01'])
+  page.setRelease({...tap({day:'2027-01-16'}),detail:{value:'50'}})
+  expect(modules.plannerModel.planBody(page.data).releaseByDate).toEqual({'2027-01-16':50})
+  page.autoRelease()
+  expect(modules.plannerModel.planBody(page.data)).not.toHaveProperty('releaseByDate')
+  const job={...finished,result:{...finished.result,merge:{sitePower:'9000',size:32,month:'2027-01',offset:1},
+    postRatings:[{date:'2027-01-01',counts:[1,1,0,0,0],totalPower:'1234',reserveBalance:{a:'200'}}]}}
+  const result=modules.plannerModel.planResult(job,members)
+  expect(result.gradeTrend.at(-1).date).toBe('2027-01-01')
+  expect(result.postRatings[0].left).toBe('200')
+  expect(result.lineNote).toContain('本站 32 合区')
+})

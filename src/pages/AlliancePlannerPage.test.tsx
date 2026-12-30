@@ -681,3 +681,21 @@ it('drops invalidated recruits on recheck and never limits recruitment to the co
   await press('.pc-member-card'); await click('完成')
   expect(button('开始规划').disabled).toBe(true)
 })
+
+it('sends the selected release date and keeps post-completion ratings separate from completion',async()=>{
+  h.saved.mockResolvedValue({id:'old',status:'succeeded',target,result:{...result,
+    postRatings:[{date:'2026-12-01',counts:[1,0,0,0,0],totalPower:'9007199254740993123',
+      reserveReleases:{},reserveBalance:{[memberId]:'100'}}]}})
+  h.start.mockResolvedValue({id:'attempt',status:'cancelled',target})
+  await act(async()=>root.render(<AlliancePlannerPage/>))
+  expect(container.textContent).toContain('合盟后两期推演')
+  expect(container.textContent).toContain('剩余储备 100')
+  expect(container.textContent).toContain('当前即可完成')
+  await click('按评级人数')
+  await input('#ap-count-1','1')
+  await input('.ap-release-grid input','101')
+  expect(button('开始规划').disabled).toBe(true)
+  await input('.ap-release-grid input','40')
+  await click('开始规划')
+  expect(h.start.mock.calls[0][0].releaseByDate).toEqual({'2026-12-01':40})
+})

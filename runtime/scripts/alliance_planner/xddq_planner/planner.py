@@ -136,6 +136,9 @@ class Env:
         self.actors = actors
         self.ownIds = own_ids
         self.reserved_own = p.get("reservedOwn", 0)
+        known = p.get("reservedTiers", [0]*5)
+        unknown = self.reserved_own - sum(known)
+        self.reserved_quota = [unknown + n for n in known[:4]]
         self.targetIds = target_ids
         self.targets = targets
         self.byId = by_id
@@ -155,7 +158,7 @@ class Env:
         # Timeline indices count rating events. A mid-month merge inserts one
         # more event, while a merge on the first replaces that day's rating.
         self.periods = [p["overview"]["date"]] + [
-            settlement_date(self.rating_date, i) for i in range(1, horizon + 1)]
+            settlement_date(self.rating_date, i) for i in range(1, horizon + 3)]
         merge_date = p.get("merge", {}).get("date")
         if merge_date and not merge_date.endswith("-01"):
             self.periods.insert(self.merge_month, merge_date)
@@ -170,13 +173,17 @@ class Env:
     # ---------- 世界与评级 ----------
 
     def quota_counts(self, team, rates):
-        counts = count_grades(team, rates)
+        counts = count_grades(team, rates, upper=True)
         if counts and self.reserved_own:
             # An unverified occupant can hold any tier. Use upper bounds for
             # quota decisions only, never invent an actor or a displayed grade.
             for tier in range(4):
-                counts[tier] += self.reserved_own
+                counts[tier] += self.reserved_quota[tier]
         return counts
+
+    def release_percent(self, period):
+        schedule = self.p.get("releaseByDate")
+        return schedule.get(self.period_date(period), 0) if schedule else None
 
     def period_date(self, period: int) -> str:
         return self.periods[period]
@@ -227,6 +234,24 @@ class Env:
             self.merge_estimates[month] = {**estimate, "lowerPower":anchors[0], "power":anchors[1], "upperPower":anchors[2]}
         return self.merge_estimates[month]
 
+    def supreme_line(self, month):
+        if self.p.get("estimate"):
+            return self.projected_estimate(month)["power"]
+        site = self.p.get("merge", {}).get("siteLine")
+        if not site:
+            return None
+        anchor = site.get("next")
+        if not anchor:
+            return self.project_power(site["today"], 0, month)
+        first = self.periods.index(anchor["date"])
+        if month >= first:
+            return self.project_power(anchor["power"], first, month)
+        # An extra mid-month rating occurs before the published next-month line.
+        start = date.fromisoformat(self.period_date(0))
+        span = (date.fromisoformat(anchor["date"]) - start).days
+        elapsed = (date.fromisoformat(self.period_date(month)) - start).days
+        return str(int(site["today"]) + (int(anchor["power"]) - int(site["today"])) * elapsed // span)
+
     @staticmethod
     def _rank_pool(rows: list[dict], prefixes: list[int], line: int | None = None, *, merged=False):
         floors = [int(r["rankFloor"]) for r in rows if "rankFloor" in r]
@@ -255,7 +280,8 @@ class Env:
                     for peer in (False, True)]
         prefixes = self.p["_localPolicy"].prefixes
         # Only this pair's population above the shared line occupies rank slots.
-        line = int(self.projected_estimate(month)["power"]) if self.p.get("estimate") else None
+        power = self.supreme_line(month)
+        line = int(power) if power else None
         return [self._rank_pool(rows, prefixes, line, merged=bool(self.merge_month))]
 
     def rates(self, month: int, powers: dict[str, Any]) -> Rates:
@@ -286,9 +312,11 @@ class Env:
             result = model.forecast(rows, pool_model=pool_model)
         else:
             result = {"byMember": {}}
-            for group, prefixes in self.rank_groups(month, powers):
+            tie_slots = {}
+            for side, (group, prefixes) in enumerate(self.rank_groups(month, powers)):
                 rated = self.p["_localPolicy"].forecast(group, prefixes=prefixes)
                 result["byMember"].update(rated["byMember"])
+                tie_slots.update({mid: ((side, low), slots) for mid, (low, slots) in rated["tieSlots"].items()})
                 if not self.merge_month:
                     result["line"] = rated["line"]
         possibilities: dict[str, list[int]] = {}
@@ -304,6 +332,8 @@ class Env:
             })
         rates = Rates(mapped, possibilities=possibilities, pool_line=result.get("line") or {},
                       region_counts=region_counts)
+        if self.model.get("_localPolicy") is not None:
+            rates.tie_slots = tie_slots
         if len(self.rateCache) >= 192:
             self.rateCache.pop(next(iter(self.rateCache)))
         self.rateCache[cache_key] = rates
@@ -404,6 +434,7 @@ class HoldSet(set):
         self.growthActions: list[dict] = []
         self.pending: dict[str, int] = {}
         self.released_before: dict[str, str] = {}
+        self.balance_before: dict[str, str] = {}
         self.usedReserves: list[str] = []
 
 
@@ -474,11 +505,15 @@ def admit(env: Env, state: dict, month: int, rates: Rates) -> dict:
         if all(t == 4 for t in possible):
             route = {"quota": q, "transfers": []}
         else:
-            key = (tuple(counts), tuple(need), tuple(q))
+            # When a new member shares a split tie with an incumbent,
+            # together they cannot occupy more than that tie's rank slots.
+            required = (env.quota_counts(team | {mid}, rates) if len(possible) > 1
+                        else [c + n for c, n in zip(counts, need)])
+            key = (tuple(counts), tuple(need), tuple(q), tuple(required))
             if key in env.quotaCache:
                 route = env.quotaCache[key]
             else:
-                route = quota_plan(counts, need, current=q, base=p.get("baseQuotas"))
+                route = quota_plan(counts, need, current=q, base=p.get("baseQuotas"), required=required)
                 env.quotaCache[key] = route
         if not route:
             continue
@@ -502,10 +537,12 @@ def admit(env: Env, state: dict, month: int, rates: Rates) -> dict:
     prior_release = state.get("releasedBefore")
     if prior_release:
         timeline[-1] = {**timeline[-1], "reserveReleases": prior_release}
+    if timeline and state.get("balanceBefore"):
+        timeline[-1] = {**timeline[-1], "reserveBalance": state["balanceBefore"]}
     pending = state.get("pendingGrowth", {})
     final_release = {}
     if not remaining and pending:
-        pending, final_release = reserve.settle(pending, team, set())
+        pending, final_release = reserve.settle(pending, team, set(), env.release_percent(month))
     return {
         **state,
         "pendingGrowth": pending,
@@ -520,6 +557,7 @@ def admit(env: Env, state: dict, month: int, rates: Rates) -> dict:
             "holds": list(state.get("holds") or []),
             "powers": dict(state["powers"]),
             **({"reserveReleases": final_release} if final_release else {}),
+            **({"reserveBalance": reserve.available(pending, team)} if not remaining and pending else {}),
             "releaseIds": list(state.get("releaseIds") or []),
             "growthActions": list(state.get("growthActions") or []),
             "boostIds": list(state.get("boostIds") or []),
@@ -530,7 +568,9 @@ def admit(env: Env, state: dict, month: int, rates: Rates) -> dict:
 # ---------- 卡战力动作 ----------
 
 
-def eligible_hold(env, mid, team, rates, previous_holds):
+def eligible_hold(env, mid, team, rates, previous_holds, month):
+    if month <= env.merge_month and (mid in team or mid in env.targetIds):
+        return True  # Either plane may prepare before the merge-day regrade.
     # Reaching 云游 allows entry; it need not end a hold already in progress.
     return rates.get(mid) != 4 or (bool(env.p["cohorts"].get("reserveRecoveryPercent"))
                                    and mid in team and mid in previous_holds)
@@ -551,7 +591,7 @@ def action_sets(env: Env, state: dict, start_rates: Rates, month: int,
         if c.get("mode") == "hold":
             fixed.add(m["id"])
         elif c.get("mode") == "auto" and m["id"] not in env.locked and eligible_hold(
-                env, m["id"], team, start_rates, state.get("holds", [])):
+                env, m["id"], team, start_rates, state.get("holds", []), month):
             auto.append(m)
         elif m["id"] in env.locked and m["id"] in env.baselineHolds:
             fixed.add(m["id"])
@@ -607,7 +647,9 @@ def action_sets(env: Env, state: dict, start_rates: Rates, month: int,
     days = env.period_days(month)
 
     def advance(hold: HoldSet) -> dict[str, str]:
-        pending, hold.released_before = reserve.settle(state.get("pendingGrowth", {}), team, hold)
+        pending, hold.released_before = reserve.settle(state.get("pendingGrowth", {}), team, hold,
+                                                        env.release_percent(month - 1))
+        hold.balance_before = reserve.available(pending, team)
         opening = reserve.after(state["powers"], hold.released_before)
         releases = set(hold.releaseIds or [])
         used = set(state.get("usedReserves") or [])
@@ -716,6 +758,7 @@ def advance_state(env: Env, state: dict, hold: HoldSet,
         "usedReserves": hold.usedReserves,
         "pendingGrowth": hold.pending,
         "releasedBefore": hold.released_before,
+        "balanceBefore": hold.balance_before,
         "boostIds": hold.boostIds,
         "releaseIds": hold.releaseIds,
         "growthActions": hold.growthActions,
@@ -751,7 +794,7 @@ def replay_schedule(env: Env, initial: dict, schedule: dict, finish: int) -> dic
             if c.get("mode") == "hold" or (m["id"] in env.locked and m["id"] in env.baselineHolds):
                 hold.add(m["id"])
             elif c.get("mode") == "auto" and m["id"] not in env.locked \
-                    and eligible_hold(env, m["id"], team, start_rates, state["holds"]) and m["id"] in requested:
+                    and eligible_hold(env, m["id"], team, start_rates, state["holds"], month) and m["id"] in requested:
                 hold.add(m["id"])
         required_reserves = [
             r["id"] for r in env.specials
@@ -810,11 +853,12 @@ def presentation_timeline(env: Env, steps: list[dict]) -> list[dict]:
             elif e["type"] == "retire":
                 prior_team.add(e["id"])
         prior_counts = count_grades(prior_team, prior_rates)
-        cb = counts_before or [0] * 5
-        pc = prior_counts or cb
-        free_before = [max(0, quota_before[t] - cb[t] - env.reserved_own) for t in range(4)]
+        cb = env.quota_counts(prior_team, rates) or [0] * 5
+        pc = env.quota_counts(prior_team, prior_rates) or cb
+        ca = env.quota_counts(team, rates) or [0] * 5
+        free_before = [max(0, quota_before[t] - cb[t]) for t in range(4)]
         vacancy_change = [
-            free_before[t] - max(0, quota_before[t] - pc[t] - env.reserved_own) for t in range(4)
+            free_before[t] - max(0, quota_before[t] - pc[t]) for t in range(4)
         ]
         out.append({
             **at,
@@ -828,7 +872,7 @@ def presentation_timeline(env: Env, steps: list[dict]) -> list[dict]:
             "countsAfter": counts_after,
             "quotaBefore": quota_before,
             "quotaAfter": quota[:],
-            "freeAfter": [max(0, quota[t] - (counts_after[t] if counts_after else 0) - env.reserved_own) for t in range(4)],
+            "freeAfter": [max(0, quota[t] - ca[t]) for t in range(4)],
             "joinedTotal": sum(1 for t in env.targets if t["id"] in team),
         })
         # 展示顺序固定为当月妖力从高到低，避免 Python set 的随机遍历影响输出。
@@ -917,6 +961,7 @@ def summarize(env: Env, state: dict) -> dict:
         ],
         "timeline": presentation_timeline(env, steps),
         "finalTeam": final_team,
+        "pendingGrowth": state.get("pendingGrowth", {}),
         "remaining": [],
         "hypothetical": any(t.get("hypothetical") for t in env.targets),
         "modelReference": True,
@@ -963,7 +1008,7 @@ def verify_sequential(env: Env, plan: dict) -> dict:
                         or mid in releases \
                         or (c.get("mode") != "hold" and
                             (c.get("mode") != "auto" or mid in env.locked or not eligible_hold(
-                                env, mid, team, start_rates, previous.get("holds", [])))):
+                                env, mid, team, start_rates, previous.get("holds", []), index))):
                     raise ValueError("卡战力安排不符合成员保护或成长选择")
             expected_actions: list[dict] = []
             for m in env.actors:
@@ -1033,18 +1078,18 @@ def verify_sequential(env: Env, plan: dict) -> dict:
                     raise ValueError("对面成员不能在合区前入盟")
                 tier = rates.get(e["id"])
                 options = possible_grades(rates, e["id"])
-                counts = env.quota_counts(team, rates)
+                counts = env.quota_counts(team | {e["id"]}, rates)
                 if e["id"] not in env.targetIds or e["id"] in arrived or e["id"] in team \
-                        or tier != e["tier"] or len(team) + env.reserved_own >= p["capacity"] \
-                        or any(t != 4 and (not counts or quota[t] < counts[t] + 1) for t in options):
+                        or tier != e["tier"] or e.get("tiers", options) != options or len(team) + env.reserved_own >= p["capacity"] \
+                        or any(t != 4 and (not counts or quota[t] < counts[t]) for t in options):
                     raise ValueError("目标入盟的等级、名额或人数条件不满足")
                 team.add(e["id"])
                 arrived.add(e["id"])
         if len(team) + env.reserved_own > p["capacity"]:
             raise ValueError("妖盟总人数超限")
         next_holds = set(steps[index+1].get("holds", [])) if index+1 < len(steps) else set()
-        pending, paid = reserve.settle(pending, team, next_holds)
-        if at.get("reserveReleases", {}) != paid:
+        pending, paid = reserve.settle(pending, team, next_holds, env.release_percent(index))
+        if at.get("reserveReleases", {}) != paid or at.get("reserveBalance", {}) != reserve.available(pending, team):
             raise ValueError("储备释放日期、人员或金额与卡增长记录不一致")
         powers = reserve.after(powers, paid)
 

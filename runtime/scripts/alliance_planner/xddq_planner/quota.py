@@ -32,23 +32,39 @@ def possible_grades(rates: Any, member_id: str) -> list[int]:
     return [] if value is None else [value]
 
 
-def count_grades(team: Iterable[str], rates: Any) -> list[int] | None:
+def count_grades(team: Iterable[str], rates: Any, *, upper=False) -> list[int] | None:
+    """For a split tie, bound the team by the actual seats in its rank interval.
+
+    Display only guaranteed counts. Admission uses the maximum conditional
+    occupancy of each grade, not one extra seat for every tied member.
+    """
+    ties = getattr(rates, 'tie_slots', {})
+    grouped = {}
     counts = [0, 0, 0, 0, 0]
     for mid in team:
         options = possible_grades(rates, mid)
         if not options or any(not valid_grade(t) for t in options):
             return None
-        for t in options:
-            counts[t] += 1
+        if mid in ties:
+            key, slots = ties[mid]
+            grouped[key] = (grouped.get(key, (0,))[0] + 1, slots)
+        else:
+            for t in options:
+                counts[t] += 1
+    for size, slots in grouped.values():
+        outside = sum(slots) - size
+        for t, seats in enumerate(slots):
+            counts[t] += min(size, seats) if upper else max(0, seats - outside)
     return counts
 
 
 def quota_plan(counts: list[int], arrivals: list[int], *,
                base: list[int] | None = None, current: list[int] | None = None,
-               target: list[int] | None = None) -> dict | None:
+               target: list[int] | None = None, required: list[int] | None = None) -> dict | None:
     """BFS 找一组可执行的名额分配与最少转移步骤。
 
-    counts: 当前各 tier 人数（含可能评级，可能重复计数）
+    counts: 当前各档占用上界，用于判断名额能否移出
+    required: 入盟后各档联合占用上界，同一并列区间不能重复占位
     arrivals: 本次想接的各 tier 人数（第 5 位云游不占名额）
     current: 当前名额
     target: 直接指定目标名额（可选）
@@ -56,7 +72,8 @@ def quota_plan(counts: list[int], arrivals: list[int], *,
     base = list(base or BASE_QUOTAS)
     current = list(current or base)
     if not (_valid_ints(counts, 5) and _valid_ints(arrivals, 5) and
-            _valid_ints(current, 4) and _valid_ints(base, 4)):
+            _valid_ints(current, 4) and _valid_ints(base, 4) and
+            (required is None or _valid_ints(required, 5))):
         raise ValueError("评级人数或名额无效")
     total = sum(base)
     if sum(current) != total:
@@ -75,7 +92,7 @@ def quota_plan(counts: list[int], arrivals: list[int], *,
         if target_key is not None:
             ok = tuple(q) == target_key
         else:
-            ok = all(not arrivals[i] or q[i] >= counts[i] + arrivals[i] for i in range(4))
+            ok = all(not arrivals[i] or q[i] >= (required[i] if required is not None else counts[i] + arrivals[i]) for i in range(4))
         if ok:
             return {"quota": q, "transfers": steps, "reachable": len(seen)}
 

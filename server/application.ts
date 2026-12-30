@@ -2,6 +2,7 @@ import { manualCaptchaBroker, spawnWithManualCaptcha as spawn, withGameLoginRequ
 import { createManualCaptchaRouteHandler } from './manualCaptchaRoutes.ts'
 import { createAlliancePlannerRouteHandler } from './alliancePlannerRoutes.ts'
 import { mergePreviews } from '../shared/mergePreview.ts'
+import { plannerSupremeLine } from './plannerSupremeLine.ts'
 import { createMergeSimulation, simulationRequest, simulationResponse } from './crossMergeSimulation.ts'
 import type { PlannerTarget } from '../shared/alliancePlanner.ts'
 import { createPlannerReadinessService, plannerShanghaiDay } from './alliancePlannerReadiness.ts'
@@ -9152,7 +9153,7 @@ export function createWendingtaiApplication(): WendingtaiApplication {
   const plannerRunner = createPlannerDataRunner({ python: PYTHON_COMMAND,
     scriptPath: path.join(LOCAL_SCRIPTS_ROOT, 'planner_local_data.py'), dbPath: LOCAL_HISTORY_DB,
     evidenceRoot, cwd: PROJECT_ROOT })
-  async function resolvePlannerData(target:PlannerTarget, asOfDay:string, expectedPair?:readonly [number,number]) {
+  async function resolvePlannerData(target:PlannerTarget, asOfDay:string, expectedPair?:readonly [number,number], includeAnalysis=true) {
     const projection = await getCrossProjectionCache().read()
     const version = await readCrossProjectionVersion(plannerPaths)
     const fullUnionPool = await readJson<FullUnionPoolArtifact>(LOCAL_FULL_UNION_FILE, {})
@@ -9160,6 +9161,17 @@ export function createWendingtaiApplication(): WendingtaiApplication {
       catalogVersion: createHash('sha256').update(version.key).digest('hex'), fullUnionPool,
       mountains: target.mergeMonth ? (await readJson<ReferenceUnionIndex>(plannerPaths.mountains, {})).mountains : undefined,
       excludedUnionIds: siteAuth.excludedAllianceIds() })
+    if (includeAnalysis && scope.merge && scope.merge.size !== 64 && scope.physicalBounds && !projection.refreshing && !projection.refreshFailed) {
+      // An unavailable forecast must not prevent choosing members. The
+      // planner reports its headcount fallback separately from a site line.
+      try {
+        const line = await plannerSupremeLine(await loadSupremeRegionCatalog(), scope.physicalBounds,
+          scope.merge.size, asOfDay, readInferredSupremeLines)
+        if (line) scope.merge.siteLine = line
+      } catch {
+        console.warn('[planner] target-tier supreme prediction unavailable')
+      }
+    }
     // Last-good display generations are for browsing, not a current roster.
     if (projection.refreshing || projection.refreshFailed) {
       scope.physicalBounds = null

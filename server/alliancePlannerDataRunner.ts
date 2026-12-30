@@ -13,6 +13,7 @@ export interface PlannerDataAudit {
 export interface PlannerRawMember { playerId: string; regionId: number; serverId: number; unionId: string; name: string; power: string; rate: number; own: boolean; growthBps?: number }
 export interface PlannerRawSnapshot {
   reservedOwn?: number
+  reservedTiers?: number[]
   estimate?: PlannerSupremeEstimate
   asOfDay: string; ratingMonth: string; scopeKey: string; catalogVersion: string; target: PlannerScopeEnvelope['target']
   currentQuota: number[]; populationEvidence: PlannerReadiness['populationEvidence']; snapshotVersion: string; members: PlannerRawMember[]
@@ -128,7 +129,11 @@ export function createPlannerDataRunner(config: { python: string; scriptPath: st
       })
       if (!audit.counts.ownMembers || members.filter(m => m.own).length !== audit.counts.ownMembers
           || members.length !== audit.counts.ratedMembers || audit.counts.ownMembers + (audit.counts.reservedOwn ?? 0) > 200) throw new PlannerProcessError('planner_invalid_result')
-      return { audit, snapshot: { asOfDay: scope.asOfDay, ratingMonth: scope.ratingMonth, scopeKey: scope.scopeKey,
+      const tiers = s.reservedTiers
+      if (tiers !== undefined && (!Array.isArray(tiers) || tiers.length !== 5
+          || !tiers.every(n => Number.isSafeInteger(n) && n >= 0)
+          || tiers.reduce((a,b)=>a+b,0) > (audit.counts.reservedOwn ?? 0))) throw new PlannerProcessError('planner_invalid_result')
+      return { audit, snapshot: { ...(tiers ? {reservedTiers:[...tiers]} : {}), asOfDay: scope.asOfDay, ratingMonth: scope.ratingMonth, scopeKey: scope.scopeKey,
         ...(audit.counts.reservedOwn ? {reservedOwn:audit.counts.reservedOwn} : {}),
         catalogVersion: scope.catalogVersion, target: { ...scope.target }, currentQuota: [...scope.currentQuota!],
         populationEvidence: scope.populationEvidence, snapshotVersion: audit.snapshotVersion, members,

@@ -2,7 +2,7 @@ const auth = require('../../services/auth')
 const api = require('../../services/plannerApi')
 const model = require('../../services/plannerModel')
 const share = require('../../services/share')
-const blank = () => ({ready:null,quota:['','','',''],manual:false,dirty:false,protectedIds:[],named:[],counts:[0,0,0,0,0]})
+const blank = () => ({release:{},releaseLimit:3,releaseOpen:false,ready:null,quota:['','','',''],manual:false,dirty:false,protectedIds:[],named:[],counts:[0,0,0,0,0]})
 const dateFor = t => t?.mergeDate || (t?.mergeMonth ? t.mergeMonth+'-01' : '')
 function targetOf(region,union) {
   if (!Number.isSafeInteger(+region) || +region<=0 || !/^[\w.~-]{1,128}$/.test(String(union || ''))) return null
@@ -109,6 +109,12 @@ Page({
   },
   setDate(e){if(!this.data.loading && e.detail.value!==this.data.date) this.choose(this.data.target,this.data.title,e.detail.value)},
   setMode(e){if (!this.data.busy && !this.data.future) this.update({mode:e.currentTarget.dataset.value})},
+  toggleRelease(){this.update({releaseOpen:!this.data.releaseOpen})},
+  moreRelease(){this.update({releaseLimit:this.data.releaseLimit+3})},
+  autoRelease(){if(!this.data.busy) this.update({release:{}})},
+  setRelease(e){
+    if(!this.data.busy) this.update({release:{...this.data.release,[e.currentTarget.dataset.day]:e.detail.value}})
+  },
   field(e){
     const {key,index}=e.currentTarget.dataset
     if (this.data.busy) return

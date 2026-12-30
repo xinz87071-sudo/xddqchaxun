@@ -211,7 +211,8 @@ def endpoints(line: dict) -> list[dict]:
 
 
 def peak_slots(supreme: int) -> int:
-    return max(9, 13 - supreme)
+    """巅峰通常 9 人，至尊较少时最多补到 10 人。"""
+    return min(10, max(9, 13 - supreme))
 
 
 def merged_rank_limits(supreme: int, population: int) -> list[int]:

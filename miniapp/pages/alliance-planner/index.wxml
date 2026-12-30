@@ -51,6 +51,18 @@
       </view>
       <view class="mp-line">最终容量<input class="mp-input mp-small" type="number" value="{{capacity}}" maxlength="3" disabled="{{busy}}" data-key="capacity" bindinput="field"/></view>
       <view class="mp-line">卡增长比例（每 30 天 %）<input class="mp-input mp-small" type="digit" value="{{hold}}" disabled="{{busy}}" data-key="hold" bindinput="field"/></view>
+      <view class="mp-line">储备释放<button class="mp-link" bindtap="toggleRelease">{{form.releases.custom?'分批':'自动'}} {{releaseOpen?'收起':'设置 ›'}}</button></view>
+      <block wx:if="{{releaseOpen}}">
+        <view class="mp-note">差额按 90% 计入储备。默认入盟且停止卡增长后全放。填写任一期后，每次评级结束按所填比例释放已入盟成员的剩余储备，空白保留。</view>
+        <view wx:for="{{form.releases.rows}}" wx:key="day" class="mp-line">
+          <text class="mp-grow">{{item.day}}{{item.merge?' 合区':''}}</text>
+          <input class="mp-input mp-small" type="number" maxlength="3" disabled="{{busy}}" value="{{item.value}}" placeholder="{{form.releases.custom?'保留':'自动'}}" data-day="{{item.day}}" bindinput="setRelease"/> %
+        </view>
+        <view class="mp-line">
+          <button class="mp-link" wx:if="{{releaseLimit<38}}" bindtap="moreRelease">更多评级日期</button>
+          <button class="mp-link" wx:if="{{form.releases.custom}}" disabled="{{busy}}" bindtap="autoRelease">恢复自动</button>
+        </view>
+      </block>
       <view class="mp-line"><text class="mp-title">当前名额</text><button wx:if="{{siteQuota}}" class="mp-link" bindtap="toggleQuota" disabled="{{busy || loading}}">{{manual?'恢复实采':'手动调整'}}</button></view>
       <view class="mp-grid">
         <view wx:for="{{quotaGrades}}" wx:key="*this" class="mp-cell player-rating--{{4-index}}">{{item}}
@@ -111,6 +123,15 @@
             <view wx:if="{{step.note}}" class="mp-note">{{step.note}}</view>
           </block>
         </view>
+        <view class="ap-grades" wx:if="{{result.postRatings.length}}">合盟后两期推演</view>
+        <view wx:for="{{result.postRatings}}" wx:key="date" wx:for-item="post" class="ap-step">
+          <view class="ap-date">{{post.date}} · {{post.merge?'合区重评':'月初评级'}}</view>
+          <view class="mp-pills"><text wx:for="{{post.grades}}" wx:key="rate" class="mp-badge player-rating--{{item.rate}}">{{item.label}} {{item.count}}</text></view>
+          <view wx:if="{{post.note}}" class="mp-note">{{post.note}}</view>
+          <view class="mp-note">总战力 {{post.power}}<text wx:if="{{post.paid}}"> · 已释放 {{post.paid}}</text><text wx:if="{{post.left}}"> · 剩余储备 {{post.left}}</text></view>
+        </view>
+        <view wx:if="{{result.postLimited}}" class="mp-note">后续战力超出模型覆盖范围，仅展示可推演的期次。</view>
+        <view wx:if="{{result.personalGrowth}}" class="mp-note">已结合个人历史增速，样本不足时沿用分段成长。</view>
         <button class="mp-link" bindtap="toggleDetail">{{details?'收起':'展开'}}明细</button>
         <block wx:if="{{details}}">
           <view class="mp-note">卡增长 {{result.growth}}% / 30 天 · 共 {{result.days}} 人天</view>
