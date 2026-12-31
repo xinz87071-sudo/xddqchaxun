@@ -58,6 +58,7 @@ describe('mini planning and simulation',()=>{
       page.openPicker(tap({kind:'protect'}))
       expect(page.data.picker.rows).toHaveLength(2)
       page.pickRow(tap({id:members[0].id}))
+      page.pickRow(tap({id:members[1].id}))
       page.pickConfirm()
       page.field({...tap({key:'capacity'}),detail:{value:'5'}})
       expect(page.data.form.reason).toContain('还差 1 个位置')
@@ -73,7 +74,7 @@ describe('mini planning and simulation',()=>{
       expect(page.data.jobStatus).toContain('正在推演')
       expect(api.post).toHaveBeenCalledTimes(1)
       expect(api.post.mock.calls[0][1]).toEqual({snapshotVersion:roster.readiness.snapshotVersion,mode:'named',counts:[0,0,0,0,0],
-        namedIds:[members[5].id,members[2].id],protectedIds:[members[0].id],capacity:6,currentQuota:null,holdGrowthPercent:1.5})
+        namedIds:[members[5].id,members[2].id],protectedIds:[members[0].id,members[1].id],capacity:6,currentQuota:null,holdGrowthPercent:1.5})
       api.request.mockResolvedValue({id:'abc',status:'cancelled'})
       await page.poll(true)
       expect(api.request.mock.calls.at(-1)?.[1].method).toBe('DELETE')

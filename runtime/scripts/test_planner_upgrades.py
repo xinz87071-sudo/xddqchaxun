@@ -14,6 +14,25 @@ from xddq_planner import reserve
 
 
 class PlannerUpgradeTests(unittest.TestCase):
+    def test_member_that_becomes_cloud_in_a_later_month_can_free_a_seat(self):
+        s, r, b = snapshot(), request(), bundle()
+        s['members'] = [
+            dict(id='member_'+'a'*32, name='A', power='1300', rate=4, own=True),
+            dict(id='member_'+'b'*32, name='B', power='1200', rate=3, own=True),
+            dict(id='member_'+'c'*32, name='C', power='1100', rate=2, own=True),
+            dict(id='member_'+'d'*32, name='D', power='1050', rate=0, own=False),
+        ]
+        b['rating']['prefixes'] = [1, 2, 3, 3]
+        r.update(mode='named', counts=[0]*5, namedIds=[s['members'][3]['id']],
+                 capacity=3, currentQuota=[1, 1, 1, 1], budgetMs=1500)
+        result = run_plan(s, r, b)
+        self.assertEqual((result['status'], result['month']), ('succeeded', 1))
+        self.assertTrue(all(result['verification'].values()))
+        self.assertEqual(result['timeline'][0]['events'], [])
+        self.assertEqual([e['type'] for e in result['timeline'][1]['events']], ['retire', 'arrival'])
+        self.assertEqual(result['timeline'][1]['events'][0]['id'], s['members'][2]['id'])
+        self.assertEqual(result['timeline'][1]['events'][1]['id'], r['namedIds'][0])
+
     def test_low_supreme_count_does_not_inflate_peak_or_delay_other_tiers(self):
         from xddq_planner.model import merged_rank_limits
         from planner_rank_audit import rank_boundaries

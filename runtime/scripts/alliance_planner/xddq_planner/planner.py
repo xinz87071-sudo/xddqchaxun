@@ -471,7 +471,7 @@ def admit(env: Env, state: dict, month: int, rates: Rates) -> dict:
     needed = max(0, len(team) + env.reserved_own + len(remaining) - p["capacity"])
     eligible = [
         m for m in env.members
-        if m["id"] in team and m["currentTier"] == 4 and rates.get(m["id"]) == 4
+        if m["id"] in team and rates.get(m["id"]) == 4
         and m["id"] not in env.targetIds and m["id"] not in env.locked
         and not any(r["id"] == m["id"] for r in env.specials)
     ]
@@ -1051,7 +1051,7 @@ def verify_sequential(env: Env, plan: dict) -> dict:
                 raise ValueError("排程含未知操作，不能通过独立回放")
             if e["type"] == "retire":
                 member = next((m for m in env.members if m["id"] == e["id"]), None)
-                if not member or member["currentTier"] != 4 or e["id"] not in team \
+                if not member or e["id"] not in team \
                         or rates.get(e["id"]) != 4 or e["id"] in env.locked \
                         or e["id"] in env.targetIds \
                         or any(r["id"] == e["id"] for r in env.specials):

@@ -200,13 +200,17 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
     initial = initial_state(env)
     goal = len(initial["remaining"])
 
-    eligible_cloud = sum(
+    # Retirement is allowed once a member is 云游 in that settlement month.
+    # A member who is not 云游 today can become 云游 after months of holding,
+    # so the precheck may only reject when even every unprotected ordinary
+    # member retiring could not make room.
+    potential_retire = sum(
         1 for m in env.members
-        if m["currentTier"] == 4 and m["id"] not in env.locked
+        if m["id"] not in env.locked
         and m["id"] not in env.targetIds
         and not any(r["id"] == m["id"] for r in env.specials)
     )
-    retained = len(initial["team"]) + env.reserved_own - eligible_cloud
+    retained = len(initial["team"]) + env.reserved_own - potential_retire
     required = retained + len(initial["remaining"])
     capacity = env.p["capacity"]
     if required > capacity:
