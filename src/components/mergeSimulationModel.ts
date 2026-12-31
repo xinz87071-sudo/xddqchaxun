@@ -1,4 +1,4 @@
-import { simulationAverages, type SimulationAnalysis, type SimulationCandidate } from '../../shared/mergeSimulation'
+import { simulationAverages, simulationRate, type SimulationAnalysis, type SimulationCandidate } from '../../shared/mergeSimulation'
 import { comparePower } from '../utils/format'
 import type { MergePreview } from '../../shared/mergePreview'
 export { mergePreviews, type MergePreview } from '../../shared/mergePreview'
@@ -25,13 +25,13 @@ export function simulationPlayers(pair: MergePreview, members: SimulationCandida
   }).sort((a,b) => comparePower(b.power,a.power) || a.id.localeCompare(b.id))
 }
 
-export function simulationSummary(members: SimulationCandidate[], analysis?: SimulationAnalysis, merged = false) {
+export function simulationSummary(members: SimulationCandidate[], analysis?: SimulationAnalysis, merged = false, customLine?: string) {
   const total = members.reduce((sum, m) => sum + BigInt(m.power), 0n)
   const values = members.map(m => analysis?.values[m.id])
   const grades = [0,0,0,0,0]
   let unknown = 0
-  for (const value of values) {
-    const rate = merged ? value?.mergedRate : value?.rate
+  for (const [index, value] of values.entries()) {
+    const rate = simulationRate(value, members[index].power, merged, customLine)
     if (rate == null) unknown++
     else grades[rate]++
   }

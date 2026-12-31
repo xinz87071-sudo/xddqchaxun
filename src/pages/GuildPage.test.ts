@@ -88,9 +88,11 @@ describe('guild supreme lines route', () => {
   it('loads and renders supreme lines only for premium local and cross guild details', () => {
     expect(source).toContain('fetchGuildSupremeLines')
     expect(source).toContain('if (!memberAccess || !isLocalOutputsGuild || guildLoadedKey !== supremeLinesKey')
-    expect(source).toContain('{premiumAccess && <>')
-    expect(source).toContain('{memberAccess && isLocalOutputsGuild && (')
-    expect(source).toContain('<GuildSupremeLines')
+    const overview = source.slice(source.indexOf('<section className="guild-overview"'), source.indexOf('<div className="guild-overview__rating">'))
+    const stats = overview.slice(overview.indexOf('<dl className="guild-overview__stats">'), overview.indexOf('</dl>'))
+    expect(stats).toContain('{premiumAccess && memberAccess && isLocalOutputsGuild && (')
+    expect(stats).toContain('<GuildSupremeLines')
+    expect(source.match(/<GuildSupremeLines\b/g)).toHaveLength(1)
   })
 
   it('keys data by route, user and reload and clears values after a failed request', () => {

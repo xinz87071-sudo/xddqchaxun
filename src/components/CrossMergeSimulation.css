@@ -21,6 +21,32 @@
 .ms-controls input { width: 4.4rem; font-size: inherit; padding: .4rem; border: 1px solid var(--border); border-radius: 7px; color: inherit; background: var(--bg-s1); }
 .ms-pick { position: relative; margin: .8rem 0 1rem; flex-wrap: nowrap; }
 .ms-pick .pc-filter-control { position: static; flex: 1; }
+.ms-pick .pc-filter-trigger > span, .ms-pick .ms-link { flex-shrink: 0; }
+.ms-guilds, .ms-guilds > div, .ms-guilds > div > span {
+  display: flex; align-items: center; gap: .45rem;
+}
+.ms-guilds { color: var(--fg-secondary); font-size: .77rem; margin: -.55rem 0 .8rem; }
+.ms-guilds > div { flex: 1; min-width: 0; flex-wrap: wrap; gap: .4rem .75rem; max-height: 5rem; overflow: auto; }
+.ms-guilds > div > span { min-width: 0; overflow-wrap: anywhere; color: var(--fg); }
+.ms-guilds .ms-link { flex-shrink: 0; }
+.ms-line {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 .7rem; min-height: 2.25rem; margin-top: .45rem;
+  color: var(--fg-secondary); font-size: .8rem; white-space: nowrap;
+}
+.ms-line-value, .ms-line-editor {
+  display: inline-flex; align-items: center; gap: .4rem; min-width: 0; color: var(--gold);
+  background: none; border: 0; padding: 0; font: inherit; font-size: .94rem; font-weight: 600;
+}
+.ms-line-value { flex: none; min-height: 2.25rem; cursor: pointer; }
+.ms-line-value svg { color: var(--fg-secondary); flex-shrink: 0; }
+.ms-line-value:hover svg { color: var(--primary); }
+.ms-line-hint, .ms-line .ms-link { margin-left: auto; font-size: .76rem; padding-inline: 0; }
+.ms-line-editor { gap: .22rem; border-bottom: 1px solid currentColor; font-size: .8rem; font-weight: 400; }
+.ms-line-editor input {
+  width: 4.3rem; min-width: 0; padding: .2rem 0; text-align: right; background: none;
+  border: 0; outline: none; color: inherit; font: inherit; font-size: 1rem; font-weight: 600;
+}
+.ms-line-editor:has([aria-invalid=true]), .merge-simulation .ms-line-error { color: var(--danger); }
 .ms-pick .pc-filter-popover { position: static; margin-top: .4rem; width: 100%; box-shadow: none; }
 .ms-pick .pc-filter-options { max-height: min(250px, 30dvh); }
 .ms-pick:has(.pc-filter-popover) { flex-wrap: wrap; }
@@ -49,9 +75,20 @@
   .merge-simulation { padding-right: 0; scrollbar-gutter: auto; }
   .ms-controls .ms-switch { flex: 1 1 auto; }
   .ms-switch button { flex: 1; padding: .55rem .4rem; font-size: .77rem; }
-  .ms-controls label { font-size: .8rem; }
-  .ms-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .ms-grades { gap: .28rem; }
+  .ms-controls { gap: .45rem; }
+  .ms-controls label { display: flex; align-items: center; gap: .25rem; font-size: .8rem; }
+  .ms-controls input { width: 3.15rem; padding-inline: .25rem; }
+  .ms-controls .ms-switch button { flex: 1 0 auto; white-space: nowrap; padding: .45rem .33rem; }
+  .ms-heading { gap: .25rem .5rem; }
+  .ms-heading time { font-size: .72rem; }
+  .ms-pick { gap: .4rem; }
+  .ms-pick .ms-link { padding-inline: 0; font-size: .76rem; }
+  .ms-pick .pc-filter-trigger { gap: .35rem; padding-inline: .45rem; }
+  .ms-line { column-gap: .45rem; margin-top: .3rem; font-size: .77rem; }
+  .ms-line-value { font-size: .89rem; }
+  .ms-line .ms-link { font-size: .73rem; }
+  .ms-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: .65rem 0; gap: .65rem .35rem; }
+  .ms-grades { gap: .28rem; margin-top: .4rem; }
   .ms-grades .badge { font-size: .72rem; padding: .25rem .38rem; }
   .ms-member { gap: .4rem; grid-template-columns: 1.4rem auto minmax(0,1fr) auto auto; font-size: .8rem; }
 }

@@ -4092,6 +4092,7 @@ table.data tr.clickable {
 .guild-overview__stats {
   display: grid;
   grid-template-columns: 1.25fr repeat(3, minmax(0, 1fr));
+  row-gap: 1rem;
   margin: 0;
   padding: 1.15rem 0;
   border-top: 1px solid var(--border);
@@ -4178,6 +4179,29 @@ table.data tr.clickable {
   font-weight: 400;
 }
 
+@container (width > 880px) {
+  .guild-overview__stats:has(.guild-stat--supreme) {
+    grid-template-columns: 1.25fr 0.85fr 1fr 1fr 1.1fr 1.1fr;
+  }
+
+  .guild-overview__stats:has(.guild-stat--supreme) .guild-stat + .guild-stat {
+    padding-left: clamp(1rem, 2cqi, 2rem);
+  }
+}
+
+@container (580px < width <= 880px) {
+  .guild-overview__stats:has(.guild-stat--supreme) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .guild-stat--supreme { grid-column: span 2; }
+
+  .guild-stat:nth-child(5) {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+
 @container (max-width: 840px) {
   .guild-overview__head {
     flex-direction: column;
@@ -4214,7 +4238,7 @@ table.data tr.clickable {
     padding-block: 1rem;
   }
 
-  .guild-stat:nth-child(3) {
+  .guild-stat:nth-child(odd) {
     padding-left: 0;
     border-left: 0;
   }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { X } from 'lucide-react'
-import { simulationLimit, type SimulationAnalysis, type SimulationRoster } from '../../shared/mergeSimulation'
+import { Pencil, X } from 'lucide-react'
+import { parseSimulationLine, simulationLimit, simulationRate, type SimulationAnalysis, type SimulationRoster } from '../../shared/mergeSimulation'
 import { analyzeMergeSimulation, fetchMergeSimulation } from '../localData/client'
 import { formatPower, rateLabel, rateTone } from '../utils/format'
 import { FilterPopover, NamedMemberDialog, RatedMemberName } from './GuildMemberPicker'
@@ -43,6 +43,8 @@ function SimulationTeam({ pair, initialSide, roster, reload }: Props & { roster:
   const [guilds, setGuilds] = useState<string[]>([])
   const [picking, setPicking] = useState(false)
   const [forecast, setForecast] = useState(false)
+  const [lineInput, setLineInput] = useState('')
+  const [beforeEdit, setBeforeEdit] = useState<string | null>(null)
   const [paid, setPaid] = useState<{ key: string; data: SimulationAnalysis }>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -60,19 +62,35 @@ function SimulationTeam({ pair, initialSide, roster, reload }: Props & { roster:
     })
   }, [board, players])
   const validTop = Number.isInteger(+top) && +top >= 1 && +top <= simulationLimit
-  const pool = players.filter(m => scope === 'both' || m.side === scope)
-  const listed = board.filter(row => scope === 'both' || row.side === scope)
+  const guildSet = new Set(guilds)
+  const inScope = (unionId: string, side: number) => guildSet.size ? guildSet.has(unionId) : scope === 'both' || side === scope
+  const pool = players.filter(m => inScope(m.unionId, m.side))
+  const listed = board.filter(row => inScope(row.guild.unionId, row.side))
     .reduce((count,row) => count + row.guild.memberCount, 0)
   const chosen = new Set(manual)
-  const team = manual ? players.filter(m => chosen.has(m.id)) : pool.slice(0, validTop ? +top : 0)
+  const team = manual ? pool.filter(m => chosen.has(m.id)) : pool.slice(0, validTop ? +top : 0)
   const ids = team.map(m => m.id)
   const key = [...ids].sort().join(',')
   const analysis = roster.analysis ?? (paid?.key === key ? paid.data : undefined)
-  const merged = Boolean(analysis?.forecast && forecast)
-  const summary = simulationSummary(team, analysis, merged)
+  const editable = Boolean(analysis?.allowCustomLine && pair.sides.every(side => side.size === 32))
+  const merged = Boolean((analysis?.forecast || editable) && forecast)
+  const customLine = editable ? parseSimulationLine(lineInput) : undefined
+  const invalidLine = Boolean(lineInput.trim() && !customLine)
+  const systemLine = analysis?.supremeLine ? formatPower(analysis.supremeLine) : ''
+  function finishEdit(cancel = false) {
+    if (beforeEdit === null) return
+    if (cancel || invalidLine) setLineInput(beforeEdit)
+    else setLineInput(customLine ? String(Number(lineInput)) : '')
+    setBeforeEdit(null)
+  }
+  const summary = simulationSummary(team, analysis, merged, customLine)
   const aCount = team.filter(m => !m.side).length
-  const guildSet = new Set(guilds)
-  const rateFor = (id: string) => merged ? analysis?.values[id]?.mergedRate : analysis?.values[id]?.rate
+  const rateFor = (m: typeof players[number]) => simulationRate(analysis?.values[m.id], m.power, merged, customLine)
+  function filterGuilds(keys: string[]) {
+    if (keys.length === guilds.length && keys.every(key => guildSet.has(key))) return
+    setGuilds(keys)
+    select(null)
+  }
   function select(next: string[] | null) {
     setManual(next)
     setError('')
@@ -99,7 +117,7 @@ function SimulationTeam({ pair, initialSide, roster, reload }: Props & { roster:
     <div className="ms-controls">
       <div className="ms-switch" role="group" aria-label="战力排名范围">
         {([initialSide, initialSide ? 0 : 1, 'both'] as const).map(side => <button type="button" key={side}
-          disabled={busy} aria-pressed={!manual && scope === side} onClick={() => { setScope(side); select(null) }}>
+          disabled={busy} aria-pressed={!guilds.length && !manual && scope === side} onClick={() => { setScope(side); setGuilds([]); select(null) }}>
           {side === 'both' ? '双位面合榜' : (side === initialSide ? '当前 ' : '对面 ') + (side ? 'B' : 'A')}
         </button>)}
       </div>
@@ -109,19 +127,29 @@ function SimulationTeam({ pair, initialSide, roster, reload }: Props & { roster:
     {!validTop && !manual && <p role="alert">请输入 1–{simulationLimit} 的整数。</p>}
     <div className="ms-pick">
       <FilterPopover label="按妖盟选人" emptyLabel="可多选" disabled={busy} options={options} selectedKeys={guilds}
-        onApply={keys => { setGuilds(keys); if (keys.length) setPicking(true) }} />
-      {guilds.length > 0 && <button className="ms-link" type="button" disabled={busy} onClick={() => setPicking(true)}>继续选人</button>}
+        onApply={filterGuilds} />
+      <button className="ms-link" type="button" disabled={busy || !pool.length} onClick={() => setPicking(true)}>点名微调</button>
       <button className="ms-link" type="button" disabled={busy || !team.length} onClick={() => select([])}>清空阵容</button>
     </div>
-    {picking && <NamedMemberDialog title={'已选 ' + guilds.length + ' 个妖盟'} action="点名" maximum={simulationLimit}
-      detail="勾选加入阵容，再点一次移除。其他妖盟已选成员会保留。"
-      members={players.filter(m => guildSet.has(m.unionId)).map(m => ({ ...m, rate: rateFor(m.id), peer: m.side !== initialSide }))}
+    {guilds.length > 0 && <div className="ms-guilds">
+      <span>仅限</span>
+      <div>{board.filter(row => guildSet.has(row.guild.unionId)).map(({guild,side}) =>
+        <span key={guild.unionId}><i data-side={side}>{side ? 'B' : 'A'}</i>{guild.name}</span>)}</div>
+      <button type="button" className="ms-link" disabled={busy} onClick={() => filterGuilds([])}>清除筛选</button>
+    </div>}
+    {picking && <NamedMemberDialog title={guilds.length ? '已选 ' + guilds.length + ' 个妖盟' : '当前排名范围'} action="点名" maximum={simulationLimit}
+      detail="勾选加入阵容，再点一次移除。"
+      members={pool.map(m => ({ ...m, rate: rateFor(m), peer: m.side !== initialSide }))}
       selectedIds={ids} onChange={select} onClose={() => setPicking(false)} />}
 
     {!manual && validTop && (pool.length < +top || pool.length < listed) && <p role="status">
       该范围已收录 {pool.length}{listed > pool.length && '/' + listed} 人，按已收录成员排名。
     </p>}
-    {!team.length ? <p role="status">请选择妖盟点名，或按战力选取成员。</p> : <>
+    {!team.length ? <div className="ms-feedback" role="status">
+      {manual ? '阵容已清空，可点名选人。' : '暂无入选成员。'}
+      {manual && validTop && pool.length > 0 && <button disabled={busy} className="ms-link" type="button"
+        onClick={() => select(null)}>恢复战力前 {top} 人</button>}
+    </div> : <>
       <div className="ms-heading">
         <strong>{manual ? '自选阵容' : '战力前 ' + team.length + ' 人'}</strong>
         <span>A {aCount} 人 · B {team.length - aCount} 人</span>
@@ -145,16 +173,45 @@ function SimulationTeam({ pair, initialSide, roster, reload }: Props & { roster:
         </dl>
         <div className="ms-grade-heading">
           <strong>成员评级</strong>
-          {analysis.forecast && <div className="ms-switch" role="group" aria-label="评级口径">
-            <button type="button" aria-pressed={!merged} onClick={() => setForecast(false)}>本月实采</button>
+          {(analysis.forecast || editable) && <div className="ms-switch" role="group" aria-label="评级口径">
+            <button type="button" aria-pressed={!merged} onClick={() => { finishEdit(); setForecast(false) }}>本月实采</button>
             <button type="button" aria-pressed={merged} onClick={() => setForecast(true)}>合区预估</button>
           </div>}
         </div>
+        {merged && editable && <>
+          <div className="ms-line">
+            <span>64 合区至尊线</span>
+            {beforeEdit === null ? <>
+              <button className="ms-line-value" type="button" onClick={() => setBeforeEdit(lineInput)} title="修改至尊线">
+                {customLine ? lineInput + '万亿' : systemLine || '点击设置'}<Pencil size={13} aria-hidden="true" />
+              </button>
+              {customLine ? <button className="ms-link" type="button" aria-label="恢复默认" onClick={() => setLineInput('')}>
+                {systemLine ? '恢复 ' + systemLine : '清除'}
+              </button> : systemLine && <span className="ms-line-hint">系统预估</span>}
+            </> : <>
+              <label className="ms-line-editor">
+                <input autoFocus aria-label="64 合区至尊线（万亿）" inputMode="decimal" value={lineInput}
+                  placeholder={systemLine.endsWith('万亿') ? systemLine.slice(0,-2) : '请输入'} aria-invalid={invalidLine}
+                  onFocus={e => e.currentTarget.select()} onChange={e => setLineInput(e.target.value)}
+                  onBlur={() => finishEdit()} onKeyDown={e => {
+                    if (e.key !== 'Enter' && e.key !== 'Escape') return
+                    e.preventDefault()
+                    e.stopPropagation()
+                    finishEdit(e.key === 'Escape')
+                  }} />万亿
+              </label>
+              <button type="button" className="ms-link" onMouseDown={e => e.preventDefault()}
+                onClick={() => finishEdit()}>{invalidLine ? '取消' : '完成'}</button>
+            </>}
+          </div>
+          {invalidLine && <p role="alert" className="ms-line-error">请输入大于 0 的数，最多两位小数。</p>}
+          {!systemLine && !customLine && !invalidLine && <p>暂无系统预估，输入至尊线后即可查看评级。</p>}
+        </>}
         <div className="ms-grades" aria-label="评级分布">
           {[4,3,2,1,0].map(n => <span className={'badge badge-' + rateTone(n)} key={n}>{rateLabel(n)} {summary.grades[n]}</span>)}
           {summary.unknown > 0 && <span>未定 {summary.unknown}</span>}
         </div>
-        {merged && <p>{analysis.missingMembers ? `缺 ${analysis.missingMembers} 人，按已核实成员估算。` : '按两个位面当前战力重新排名，不计未来增长。'}{analysis.supremeLine && '预计至尊线 ' + formatPower(analysis.supremeLine)}</p>}
+        {merged && (analysis.forecast || customLine) && <p>{analysis.missingMembers ? `缺 ${analysis.missingMembers} 人，按已核实成员估算。` : '按两个位面当前战力重新排名，不计未来增长。'}{!editable && analysis.supremeLine && '预计至尊线 ' + formatPower(analysis.supremeLine)}</p>}
       </>}
       <div className="ms-roster" aria-label="模拟妖盟成员">
         <div className="ms-heading"><strong>阵容 · {team.length} 人</strong>
@@ -162,7 +219,7 @@ function SimulationTeam({ pair, initialSide, roster, reload }: Props & { roster:
         </div>
         {team.map((m, i) => <div className="ms-member" key={m.id}>
           <span>{i + 1}</span><i data-side={m.side}>{m.side ? 'B' : 'A'}</i>
-          <div><RatedMemberName member={{ name: m.name, rate: rateFor(m.id) }} />
+          <div><RatedMemberName member={{ name: m.name, rate: rateFor(m) }} />
             <small>{m.unionName} · {m.serverLabel}</small></div>
           <span>{formatPower(m.power)}</span>
           <button type="button" disabled={busy} aria-label={'移除 ' + m.name + ' · ' + m.unionName}

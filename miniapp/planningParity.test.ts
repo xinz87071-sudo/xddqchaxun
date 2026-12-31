@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import vm from 'node:vm'
-import { simulationAverages } from '../shared/mergeSimulation'
+import { parseSimulationLine, simulationAverages, simulationRate } from '../shared/mergeSimulation'
 
 const own={regionId:101,unionId:'1010'}
 const identity={bound:true,siteUser:{id:11,role:'member',region_id:101,union_id:'1010',alliance_name:'本盟'}}
@@ -247,11 +247,96 @@ describe('mini planning and simulation',()=>{
     expect(page.data.analyzed).toBe(false)
     page.onUnload()
   })
+  it('filters before ranking and limits point-paid picks to the confirmed guilds on either side',async()=>{
+    const {page,api}=harness('merge-preview',{bound:false})
+    const sides=[101,102].map((id,i)=>({id,size:32,label:'区域'+id,alliances:(i?['1020']:['1010','1011']).map(unionId=>({
+      sourceRegionId:id,unionId,name:'盟'+unionId,totalPower:unionId,memberCount:2,
+    }))}))
+    api.get.mockResolvedValueOnce({sides,label:'64合预览'}).mockResolvedValueOnce({members,version:'v',day:'2026-12-28'})
+    await page.onLoad({regionId:'102'})
+    await page.switchView(tap({view:'sim'}))
+    const toggle=(id:string)=>page.toggleGuild(tap({index:page.data.guildPicker.findIndex((g:any)=>g.id===id)}))
+    const names=()=>page.data.summary.members.map((m:any)=>m.name)
+    page.openGuildFilter()
+    toggle('1010')
+    page.closeGuildFilter()
+    expect(names()).toEqual(['玩家5','玩家4'])
+    page.openGuildFilter()
+    toggle('1010')
+    toggle('1011')
+    page.confirmGuilds()
+    expect(names()).toEqual(['玩家3','玩家2','玩家1','玩家0'])
+    expect(page.data.listed).toBe(4)
+    expect(page.data.available).toBe(4)
+    page.setTop({detail:{value:'3'}})
+    expect(names()).toEqual(['玩家3','玩家2','玩家1'])
+    page.selectPlayers()
+    expect(page.data.picker.options.map((g:any)=>g.id)).toEqual(['1011','1010'])
+    page.pickRow(tap({id:members[3].id}))
+    page.pickConfirm()
+    expect(names()).toEqual(['玩家2','玩家1'])
+    page.restoreTop()
+    expect(names()).toEqual(['玩家3','玩家2','玩家1'])
+    page.openGuildFilter()
+    toggle('1011')
+    page.confirmGuilds()
+    expect(names()).toEqual(['玩家1','玩家0'])
+    expect(api.post).not.toHaveBeenCalled()
+    api.post.mockResolvedValue({forecast:true,allowCustomLine:true,supremeLine:'9007300000000000',
+      values:Object.fromEntries(members.slice(0,2).map(m=>[m.id,{rate:2,mergedRate:3,lineBands:{first:[null,null,null]}}]))})
+    await page.analyze()
+    expect(api.post.mock.calls[0][1].ids).toEqual([members[1].id,members[0].id])
+    page.changeRating(tap({value:'forecast'}))
+    expect(page.data.editable).toBe(true)
+    expect(page.data.editingLine).toBe(false)
+    page.editLine()
+    expect(page.data.editingLine).toBe(true)
+    page.setLine({detail:{value:'8.67'}})
+    page.finishLine()
+    expect(page.data.editingLine).toBe(false)
+    expect(page.data.lineInput).toBe('8.67')
+    expect(page.data.summary.grades[0].count).toBe(2)
+    page.changeRating(tap({value:'current'}))
+    expect(page.data.summary.grades[2].count).toBe(2)
+    page.changeRating(tap({value:'forecast'}))
+    page.selectPlayers()
+    expect(page.data.picker.rows[0].grade).toBe('至尊')
+    page.pickClose()
+    page.editLine()
+    page.setLine({detail:{value:'-1'}})
+    expect(page.data.invalidLine).toBe(true)
+    page.finishLine()
+    expect(page.data.lineInput).toBe('8.67')
+    expect(page.data.invalidLine).toBe(false)
+    page.resetLine()
+    expect(page.data.lineInput).toBe('')
+    expect(page.data.summary.grades[1].count).toBe(2)
+    page.clearGuilds()
+    expect(names()).toEqual(['玩家5','玩家4'])
+    expect(page.data.analyzed).toBe(false)
+    expect(api.post).toHaveBeenCalledTimes(1)
+  })
+
+  it('matches the web custom cutoff and unresolved tie handling exactly',()=>{
+    const {modules}=harness('merge-preview')
+    const merge=modules.miniMerge
+    for (const raw of ['8.67','0.01','9007.21','1e3','-1','0.00','2.999','']) {
+      expect(merge.parseSimulationLine(raw)).toBe(parseSimulationLine(raw))
+    }
+    const v: Parameters<typeof simulationRate>[0]={rate:0,mergedRate:3,lineBands:{
+      first:['9007199254740993',null,null],last:['9007199254740992',null,null],
+    }}
+    for (const line of ['9007199254740991','9007199254740992','9007199254740993','9007199254740994']) {
+      expect(merge.simulationRate(v,'9007199254740991',true,line))
+        .toBe(simulationRate(v,'9007199254740991',true,line))
+    }
+  })
+
   it('computes exact top 65 and matches the website for rated and unrated players without treating unknowns as cloud',()=>{
     const {modules}=harness('merge-preview')
     const model=modules.miniMerge
     const people=Array.from({length:70},(_,i)=>({...members[0],id:String(i),side:0,power:String(9007199254740992n+BigInt(i))})).sort(modules.plannerModel.byPower)
-    const team=model.teamFor(people,0,65,null)
+    const team=model.teamFor(people,65,null)
     expect(team[0].id).toBe('69')
     expect(team[64].id).toBe('5')
     const stats=model.summarize(team,{forecast:true,values:{69:{rate:0,mergedRate:4,strongHeal:0},68:{rate:4,mergedRate:null,strongHeal:110}}},true)

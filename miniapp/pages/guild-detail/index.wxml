@@ -1,4 +1,41 @@
 <page-meta page-style="{{memberTarget || comparisonOpen || ratingDialogOpen ? 'overflow:hidden;' : ''}}" />
+<template name="member-power">
+  <view class="member-compact__power">{{item.powerValue}}<text wx:if="{{item.powerUnit}}">{{item.powerUnit}}</text></view>
+</template>
+<template name="member-history">
+  <block wx:if="{{rows.length}}">
+    <view wx:if="{{memberView === 'list'}}" class="member-plain">
+      <view wx:for="{{rows}}" wx:key="id" class="member-compact">
+        <text class="member-compact__rank">{{index + 1}}</text>
+        <view class="member-compact__identity">
+          <text class="member-compact__name">{{item.role_name}}</text>
+          <text wx:if="{{isJoined}}" class="member-compact__status">{{item.statusText}}</text>
+        </view>
+        <template is="member-power" data="{{item}}" />
+        <view class="member-compact__history">
+          <text>{{isJoined ? '入盟时 ' : ''}}Lv.{{item.role_level || item.levelText}}</text>
+          <text>{{isJoined ? item.joinedAtText : '退盟于 ' + item.departedAtText}}</text>
+        </view>
+      </view>
+    </view>
+    <scroll-view wx:else scroll-x class="surface member-list">
+      <view class="member-history {{isJoined ? 'member-history--joined' : ''}}">
+        <view class="member-history__row member-history__header">
+          <text>角色</text><text>{{isJoined ? '入盟等级' : '等级'}}</text>
+          <text>{{isJoined ? '入盟时战力' : '最后战力'}}</text>
+          <text>{{isJoined ? '发现入盟时间' : '退盟时间'}}</text>
+          <text wx:if="{{isJoined}}">当前状态</text>
+        </view>
+        <view wx:for="{{rows}}" wx:key="id" class="member-history__row">
+          <text>{{item.role_name}}</text><text>{{item.levelText}}</text><text>{{item.powerText}}</text>
+          <text>{{isJoined ? item.joinedAtText : item.departedAtText}}</text>
+          <text wx:if="{{isJoined}}">{{item.statusText}}</text>
+        </view>
+      </view>
+    </scroll-view>
+  </block>
+  <view wx:else class="empty">{{isJoined ? '近 30 日暂无已确认的新入盟记录' : '暂无退盟记录'}}</view>
+</template>
 <view class="page theme-{{theme}} guild-detail-page">
   <view wx:if="{{loading}}" class="surface loading">加载中…</view>
   <view wx:elif="{{accessDenied}}" class="surface detail-access-gate">
@@ -24,10 +61,21 @@
         <button wx:if="{{canConfigureRatingAccount}}" class="guild-rating-action" bindtap="openRatingAccount">{{ratingConfigured ? '更换评级账号' : '配置评级账号'}}</button>
       </view>
       <view class="guild-stat-grid">
-        <view class="guild-stat-cell"><text>总战力</text><strong>{{guild.powerText}}</strong></view>
-        <view class="guild-stat-cell"><text>在盟人数</text><strong>{{premiumAccess ? members.length : '会员可见'}}</strong></view>
-        <view class="guild-stat-cell"><text>近 {{changes.days || 30}} 日加入</text><strong class="joined-count">{{premiumAccess ? changes.joined : '会员可见'}}</strong></view>
-        <view class="guild-stat-cell"><text>近 {{changes.days || 30}} 日退出</text><strong class="left-count">{{premiumAccess ? changes.left : '会员可见'}}</strong></view>
+        <view class="guild-stat-cell"><text>总战力</text><text class="guild-stat-value">{{guild.powerText}}</text></view>
+        <view class="guild-stat-cell"><text>在盟人数</text><text class="guild-stat-value">{{premiumAccess ? members.length : '会员可见'}}</text></view>
+        <view class="guild-stat-cell"><text>近 {{changes.days || 30}} 日加入</text><text class="guild-stat-value joined-count">{{premiumAccess ? changes.joined : '会员可见'}}</text></view>
+        <view class="guild-stat-cell"><text>近 {{changes.days || 30}} 日退出</text><text class="guild-stat-value left-count">{{premiumAccess ? changes.left : '会员可见'}}</text></view>
+        <block wx:if="{{premiumAccess && supremeLines}}">
+          <view class="guild-stat-cell">
+            <text>{{supremeLines.todayLabel}}</text>
+            <text class="guild-stat-value guild-stat-value--supreme">{{supremeLines.todayPower}}</text>
+          </view>
+          <view class="guild-stat-cell">
+            <text>{{supremeLines.nextLabel}}</text>
+            <text class="guild-stat-value guild-stat-value--supreme">{{supremeLines.nextPower}}</text>
+          </view>
+          <view wx:if="{{supremeLines.fallbackDay}}" class="guild-stat-note">今日暂未更新，显示 {{supremeLines.fallbackDay}} 数据</view>
+        </block>
       </view>
       <view wx:if="{{premiumAccess && guild.has_rating}}" class="guild-rating-grid">
         <view wx:for="{{guild.gradeRows}}" wx:key="label" class="guild-rating-cell">
@@ -43,20 +91,6 @@
     </view>
 
     <block wx:if="{{premiumAccess}}">
-      <view wx:if="{{supremeLines}}" class="surface supreme-lines" aria-label="至尊线">
-        <view class="supreme-lines__metrics">
-          <view class="supreme-lines__item">
-            <text>{{supremeLines.todayLabel}}</text>
-            <text class="supreme-lines__power">{{supremeLines.todayPower}}</text>
-          </view>
-          <view class="supreme-lines__item supreme-lines__item--forecast">
-            <text>{{supremeLines.nextLabel}}</text>
-            <text class="supreme-lines__power">{{supremeLines.nextPower}}</text>
-          </view>
-        </view>
-        <view wx:if="{{supremeLines.fallbackDay}}" class="supreme-lines__note">今日暂未更新，显示 {{supremeLines.fallbackDay}} 数据</view>
-      </view>
-
       <view class="detail-section guild-charts" aria-label="战力历史与成员分布">
         <view class="guild-chart-tabs">
           <button data-mode="history" bindtap="switchChart" class="{{chartMode === 'history' ? 'is-active' : ''}}">战力历史</button>
@@ -138,6 +172,10 @@
           <view class="member-heading">
             <view class="detail-section__title">成员</view>
             <button wx:if="{{exportOptions.length}}" class="member-tab member-export-button" bindtap="exportMembers" loading="{{exporting}}" disabled="{{exporting}}">导出成员表</button>
+            <view class="member-view-switch" aria-label="成员显示方式">
+              <button data-view="table" class="{{memberView === 'table' ? 'is-active' : ''}}" aria-pressed="{{memberView === 'table'}}" bindtap="selectMemberView">表格</button>
+              <button data-view="list" class="{{memberView === 'list' ? 'is-active' : ''}}" aria-pressed="{{memberView === 'list'}}" bindtap="selectMemberView">简洁列表</button>
+            </view>
           </view>
           <view class="member-tabs">
             <button data-tab="active" class="member-tab {{activeTab === 'active' ? 'member-tab--active' : ''}}" bindtap="selectMemberTab">在盟成员 {{members.length}}</button>
@@ -145,11 +183,36 @@
             <button data-tab="departed" class="member-tab {{activeTab === 'departed' ? 'member-tab--active' : ''}}" bindtap="selectMemberTab">退盟成员 {{departed.length}}</button>
           </view>
         </view>
-        <view wx:if="{{activeTab === 'active'}}" class="surface member-list">
-          <view class="member-list-controls">
+        <view wx:if="{{activeTab === 'active'}}" class="{{memberView === 'list' ? 'member-plain' : 'surface member-list'}}">
+          <view class="{{memberView === 'list' ? 'member-plain__tools' : 'member-list-controls'}}">
+            <icon wx:if="{{memberView === 'list'}}" type="search" size="15" color="#708187" />
             <input class="member-search" value="{{memberQuery}}" placeholder="检索成员" bindinput="onMemberQuery" />
+            <block wx:if="{{memberView === 'list'}}">
+              <picker mode="selector" range="{{memberSortOptions}}" range-key="label" value="{{memberSortIndex}}" bindchange="onMemberSortPick">
+                <view class="member-plain__field">按{{memberSortOptions[memberSortIndex].label}}<text>⌄</text></view>
+              </picker>
+              <button class="member-plain__direction" data-sort-key="{{memberSortField}}" bindtap="toggleMemberSort">{{memberSortDirection === 'asc' ? '↑ 升序' : '↓ 降序'}}</button>
+            </block>
           </view>
-          <scroll-view scroll-x enable-flex class="member-table-scroll">
+          <block wx:if="{{memberView === 'list'}}">
+            <view wx:if="{{memberQuery}}" class="member-plain__count">显示 {{visibleMembers.length}} / {{members.length}} 人</view>
+            <button wx:for="{{visibleMembers}}" wx:key="id" class="member-compact" hover-class="member-compact--pressed" data-member="{{item}}" bindtap="openMember">
+              <text class="member-compact__rank {{index < 3 ? 'member-compact__rank--top' : ''}}">{{index + 1}}</text>
+              <view class="member-compact__identity">
+                <text class="member-compact__name">{{item.role_name}}</text>
+                <text wx:if="{{item.hasRate}}" class="{{item.rateClass}}">{{item.rateText}}</text>
+              </view>
+              <template is="member-power" data="{{item}}" />
+              <view class="member-compact__stats {{memberExtraIndex >= 0 ? 'member-compact__stats--extra' : ''}}">
+                <text>Lv.{{item.role_level || item.levelText}}</text>
+                <text>增伤 {{item.attributes[0].compact}}</text>
+                <text>减伤 {{item.attributes[1].compact}}</text>
+                <text wx:if="{{memberExtraIndex >= 0}}">{{item.attributes[memberExtraIndex].label}} {{item.attributes[memberExtraIndex].compact}}</text>
+              </view>
+            </button>
+            <view wx:if="{{!visibleMembers.length}}" class="empty">暂无匹配成员</view>
+          </block>
+          <scroll-view wx:else scroll-x enable-flex class="member-table-scroll">
             <view class="member-table">
               <view class="member-table__header">
                 <button class="member-table__cell member-table__cell--name member-table__header-button" data-sort-key="role_name" bindtap="toggleMemberSort"><text>角色</text><text class="member-table__sort-indicator">{{memberSortField === 'role_name' ? (memberSortDirection === 'asc' ? '↑' : '↓') : '↕'}}</text></button>
@@ -174,20 +237,8 @@
             </view>
           </scroll-view>
         </view>
-        <view wx:elif="{{activeTab === 'joined'}}" class="surface member-list">
-          <view wx:for="{{joined}}" wx:key="id" class="member-row">
-            <view class="member-row__identity"><strong>{{item.role_name}}</strong><text>入盟时 Lv.{{item.levelText}} · {{item.statusText}}</text><text>{{item.joinedAtText}}</text></view>
-            <view class="member-row__power member-row__power--joined"><text>入盟时战力</text><text>{{item.powerText}}</text></view>
-          </view>
-          <view wx:if="{{!joined.length}}" class="empty">近 30 日暂无已确认的新入盟记录</view>
-        </view>
-        <view wx:else class="surface member-list">
-          <view wx:for="{{departed}}" wx:key="id" class="member-row member-row--departed">
-            <view class="member-row__identity"><strong>{{item.role_name}}</strong><text>Lv.{{item.levelText}} · {{item.departedAtText}}</text></view>
-            <view class="member-row__power">{{item.powerText}}</view>
-          </view>
-          <view wx:if="{{!departed.length}}" class="empty">暂无退盟记录</view>
-        </view>
+        <template wx:elif="{{activeTab === 'joined'}}" is="member-history" data="{{rows: joined, isJoined: true, memberView}}" />
+        <template wx:else is="member-history" data="{{rows: departed, isJoined: false, memberView}}" />
       </view>
 
     </block>

@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it, vi } from 'vitest'
 import type { OwnedCrossRegion } from '../src/localData/ownedCrossRegions.ts'
-import type { SimulationRoster, SimulationValues } from '../shared/mergeSimulation.ts'
+import { parseSimulationLine, simulationRate, type SimulationRoster, type SimulationValues } from '../shared/mergeSimulation.ts'
 import { createMergeSimulation, mergedGrades, simulationRequest, simulationResponse } from './crossMergeSimulation.ts'
 import { createMemberPublicId } from './memberPublicId.ts'
 import { PersonalPoints } from './personalPoints.ts'
@@ -84,6 +84,7 @@ it('forecasts a 447/452 pair using the shared line and keeps incomplete ratings 
   })))
   let directoryIncomplete = false
   const estimate = {observed:120,low:56,middle:58,high:60,lowerPower:'1800',power:'1900',upperPower:'2000'}
+  let hasEstimate = true
   const load = createMergeSimulation({day:()=>day, regions:async()=>({rows}),publicId,serverLabels:async()=>new Map(),
     resolve:async(target,asOfDay)=>({
       target,asOfDay,ratingMonth:'2026-12',catalogVersion:'fixture',scopeKey:'test',currentQuota:null,
@@ -96,7 +97,7 @@ it('forecasts a 447/452 pair using the shared line and keeps incomplete ratings 
       guildLabels:new Map(directory.filter(g=>g.id!=='g4').map(g=>[g.unionId,{peer:g.sourceRegionId===102,
         regionLabel:'区',unionName:g.name,bounds:[310001,310002] as [number,number]}])),
     }),
-    read:async scope=>({day,members,estimate:scope.referenceGuilds ? estimate : null}),
+    read:async scope=>({day,members,estimate:scope.referenceGuilds && hasEstimate ? estimate : null}),
   })
   const roster = (await load(1,2,signal))!
   expect(roster.members).toHaveLength(447)
@@ -106,6 +107,27 @@ it('forecasts a 447/452 pair using the shared line and keeps incomplete ratings 
   const partial = (await load(1,2,signal))!
   expect(partial.analysis).toMatchObject({forecast:true,missingMembers:6})
   expect(partial.analysis!.values[publicId(101,'g0','g0-0')].mergedRate).toBeNull()
+  expect(partial.analysis!.allowCustomLine).toBe(true)
+  const unknown = partial.members.find(m=>partial.analysis!.values[m.id].rate==null)!
+  const below = partial.members.find(m=>m.power==='1950')!
+  const spend = vi.fn(()=>true)
+  const result = simulationResponse(partial,false,{version:partial.version,ids:[unknown.id,below.id]},spend)
+  if (!result || typeof result!=='object' || !('values' in result)) throw new Error('expected a paid analysis')
+  expect(Object.keys(result.values)).toEqual([unknown.id,below.id])
+  expect(result.values[below.id]).not.toHaveProperty('damageBuff')
+  expect(simulationRate(result.values[unknown.id],unknown.power,true,'1000')).toBeNull()
+  expect(simulationRate(result.values[below.id],below.power,true,'1950')).toBe(4)
+  expect(simulationRate(result.values[below.id],below.power,true,'1951')).toBe(3)
+  expect(simulationRate(result.values[below.id],below.power,true,'2001')).toBe(0)
+  expect(simulationRate(result.values[below.id],below.power,false,'2001')).toBe(0)
+  expect(result.values[below.id].mergedRate).toBe(4)
+  expect(spend).toHaveBeenCalledOnce()
+  hasEstimate=false
+  const manualOnly = (await load(1,2,signal))!.analysis!
+  expect(manualOnly).toMatchObject({forecast:false,allowCustomLine:true})
+  expect(manualOnly.values[below.id].mergedRate).toBeNull()
+  expect(simulationRate(manualOnly.values[below.id],below.power,true,'1950')).toBe(4)
+  hasEstimate=true
   members.splice(0,6)
   expect((await load(1,2,signal))?.analysis).toMatchObject({forecast:true,missingMembers:11,supremeLine:'1900'})
   directoryIncomplete = true
@@ -216,5 +238,30 @@ it('regrades 16→32 against the site today line rather than retaining the old s
   const {load,signal}=fixture({size:32,today:'103'})
   const analysis=(await load(1,2,signal))!.analysis!
   expect(analysis.supremeLine).toBe('103')
+  expect(analysis.allowCustomLine).toBeFalsy()
+  expect(Object.values(analysis.values).every(v => !v.lineBands)).toBe(true)
   expect(Object.values(analysis.values).map(v=>v.mergedRate)).toEqual([3,3])
+})
+
+it('reproduces full-board grades for every custom line, including ties at rank boundaries', () => {
+  const base=9007199254740993n
+  const players=Array.from({length:82},(_,i)=>({id:String(i),power:String(base-BigInt(i-i%3)),
+    unionId:i%2?'a':'b',name:'同名',serverLabel:'服'}))
+  const makeValues=():Record<string,SimulationValues>=>Object.fromEntries(players.map(m=>[m.id,{rate:0,mergedRate:null}]))
+  const actual=makeValues()
+  mergedGrades([...players].reverse(),actual,String(base),true)
+  for (let i=-1;i<=83;i++) {
+    const line=String(base-BigInt(i))
+    const expected=makeValues()
+    mergedGrades(players,expected,line)
+    expect(players.map(m=>simulationRate(actual[m.id],m.power,true,line)))
+      .toEqual(players.map(m=>expected[m.id].mergedRate))
+  }
+})
+
+it('accepts positive decimal 万亿 without floating-point rounding or silent truncation', () => {
+  expect(parseSimulationLine(' 8.67 ')).toBe('8670000000000')
+  expect(parseSimulationLine('0.01')).toBe('10000000000')
+  expect(parseSimulationLine('9007.21')).toBe('9007210000000000')
+  for(const raw of ['','0','0.00','-1','1e2','8.676','1.2.3','abc']) expect(parseSimulationLine(raw)).toBeUndefined()
 })

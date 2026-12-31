@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { OwnedCrossRegion } from '../src/localData/ownedCrossRegions.ts'
 import { mergedRankLimits, type PlannerTarget } from '../shared/alliancePlanner.ts'
-import { simulationAverages, simulationLimit, type SimulationRoster, type SimulationValues } from '../shared/mergeSimulation.ts'
+import { simulationAverages, simulationLimit, type SimulationBands, type SimulationRoster, type SimulationValues } from '../shared/mergeSimulation.ts'
 import type { PlannerScopeEnvelope, resolvePlannerScope } from './alliancePlannerScope.ts'
 import { parseSupremeEstimate } from './alliancePlannerDataRunner.ts'
 import { isMemberPublicId } from './memberPublicId.ts'
@@ -19,9 +19,28 @@ const digest = (data:unknown) => createHash('sha256').update(JSON.stringify(data
 const attr = (n: unknown) => (typeof n === 'string' || typeof n === 'number') && /^-?\d+(\.\d+)?$/.test(String(n))
   && Number.isFinite(Number(n)) ? Number(n) : null
 
+// Invert the existing rank limits once for the entire rated board. As the line
+// falls, each rank enters each band at most once. Clients can then change the
+// line locally without another charge or downloading other players' ratings.
+function customLineBands(ranked: SimulationRoster['members']) {
+  const bands: SimulationBands[] = ranked.map(() => [null, null, null])
+  const reached = [0, 0, 0]
+  for (let n = 0; n <= ranked.length; n++) {
+    const limits = mergedRankLimits(n, ranked.length)
+    for (let tier = 0; tier < 3; tier++) {
+      while (reached[tier] < limits[tier + 1]) {
+        bands[reached[tier]][tier] = n ? ranked[n - 1].power : null
+        reached[tier]++
+      }
+    }
+  }
+  return bands
+}
+
 /** Rank against the full pair, never the 65 people picked for the hypothetical guild. */
-export function mergedGrades(members: SimulationRoster['members'], values:Record<string, SimulationValues>, supremeLine?:string) {
+export function mergedGrades(members: SimulationRoster['members'], values:Record<string, SimulationValues>, supremeLine?:string, allowCustomLine = false) {
   const ranked = [...members].sort((a,b) => BigInt(a.power) === BigInt(b.power) ? 0 : BigInt(a.power)>BigInt(b.power) ? -1 : 1)
+  const bands = allowCustomLine ? customLineBands(ranked) : undefined
   const supreme = supremeLine ? ranked.filter(m => BigInt(m.power) >= BigInt(supremeLine)).length
     : ranked.filter(m => values[m.id].rate === 4).length
   const limits = mergedRankLimits(supreme, ranked.length)
@@ -31,7 +50,12 @@ export function mergedGrades(members: SimulationRoster['members'], values:Record
     while (end < ranked.length && ranked[end].power === ranked[i].power) end++
     // A tie across a rank boundary cannot be broken using names or IDs.
     const rate = grade(i+1) === grade(end) ? grade(end) : null
-    while (i<end) values[ranked[i++].id].mergedRate = rate
+    const start = i
+    while (i<end) {
+      const value = values[ranked[i++].id]
+      value.mergedRate = allowCustomLine && !supremeLine ? null : rate
+      if (bands) value.lineBands = {first:bands[start], ...(end-start>1 ? {last:bands[end-1]} : {})}
+    }
   }
 }
 
@@ -104,10 +128,13 @@ export function createMergeSimulation(inputs:Inputs) {
       const expected = sizes.get(g.unionId) ?? g.memberCount
       return sum + Math.max(expected,actual.get(g.unionId) ?? 0) - (counts.get(g.unionId) ?? 0)
     },0)
-    const forecast = canRank && rated.length > 0 && (merge.size !== 64 || Boolean(supremeLine))
-    if (forecast) mergedGrades(rated,values,supremeLine)
+    const canRegrade = canRank && rated.length > 0
+    const allowCustomLine = canRegrade && merge.size === 64
+    const forecast = canRegrade && (merge.size !== 64 || Boolean(supremeLine))
+    if (canRegrade) mergedGrades(rated,values,supremeLine,allowCustomLine)
     return {day:scope.asOfDay, version, members, analysis:{values,forecast,
-      ...(forecast && missingMembers ? {missingMembers} : {}), ...(forecast && supremeLine ? {supremeLine} : {})}}
+      ...(allowCustomLine ? {allowCustomLine} : {}),
+      ...(canRegrade && missingMembers ? {missingMembers} : {}), ...(forecast && supremeLine ? {supremeLine} : {})}}
   }
 }
 
@@ -131,8 +158,8 @@ export function simulationResponse(roster:SimulationRoster, premium:boolean,
   const averages = simulationAverages(selected)
   if (!averages.some(a => a.count) && selected.every(m => m.rate == null)) return 'empty'
   const values = Object.fromEntries(ids.map(id => {
-    const {rate, mergedRate} = analysis.values[id]
-    return [id, {rate, mergedRate}]
+    const {rate, mergedRate, lineBands} = analysis.values[id]
+    return [id, {rate, mergedRate, ...(lineBands ? {lineBands} : {})}]
   }))
   if (!premium && !spend('compare:simulation:'+digest(ids))) return false
   return {...analysis, values, averages}

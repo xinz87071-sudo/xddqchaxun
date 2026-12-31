@@ -558,6 +558,13 @@ export function GuildPage() {
             <dt>近 30 日退出</dt>
             <dd>{premiumAccess ? formatNumber(changes?.left ?? 0) : <span className="premium-redacted">会员可见</span>}</dd>
           </div>
+          {premiumAccess && memberAccess && isLocalOutputsGuild && (
+            <GuildSupremeLines
+              data={supremeLinesState?.key === supremeLinesKey ? supremeLinesState.data : null}
+              loading={supremeLinesState?.key !== supremeLinesKey || supremeLinesState.loading}
+              error={supremeLinesState?.key === supremeLinesKey ? supremeLinesState.error : null}
+            />
+          )}
         </dl>
         {guild.has_rating && (
           <div className="guild-overview__rating">
@@ -604,13 +611,6 @@ export function GuildPage() {
         </section>
       )}
       {premiumAccess && <>
-      {memberAccess && isLocalOutputsGuild && (
-        <GuildSupremeLines
-          data={supremeLinesState?.key === supremeLinesKey ? supremeLinesState.data : null}
-          loading={supremeLinesState?.key !== supremeLinesKey || supremeLinesState.loading}
-          error={supremeLinesState?.key === supremeLinesKey ? supremeLinesState.error : null}
-        />
-      )}
       <Suspense fallback={<section className="section guild-section"><div className="card empty" aria-busy="true">加载图表中…</div></section>}>
         <GuildComparisonCharts
           key={guildRouteKey}

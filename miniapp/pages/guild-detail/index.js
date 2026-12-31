@@ -9,19 +9,24 @@ const GUILD_HISTORY_RANGES = [7, 15, 30, 60, 90]
 const RANK_LIMITS = [0, 5, 10, 20, 30]
 const NO_COMPARISON_ALLIANCE = 'none'
 const COMPARISON_VISIBLE_LIMIT = 120
-const MEMBER_SORT_FIELDS = new Set([
-  'role_name',
-  'rate',
-  'role_level',
-  'latest_power',
-  'damage_buff',
-  'damage_reduction',
-  'bonus_sum',
-  'strong_spirit',
-  'weak_spirit',
-  'strong_heal',
-  'weak_heal',
-])
+const MEMBER_VIEW_KEY = 'guild.memberView'
+const MEMBER_ATTRIBUTES = [
+  { key: 'damage_buff', label: '增伤' },
+  { key: 'damage_reduction', label: '减伤' },
+  { key: 'bonus_sum', label: '增减和' },
+  { key: 'strong_spirit', label: '强灵' },
+  { key: 'weak_spirit', label: '弱灵' },
+  { key: 'strong_heal', label: '强疗' },
+  { key: 'weak_heal', label: '弱疗' },
+]
+const MEMBER_SORT_OPTIONS = [
+  { key: 'role_name', label: '角色' },
+  { key: 'rate', label: '评级' },
+  { key: 'role_level', label: '等级' },
+  { key: 'latest_power', label: '战力' },
+  ...MEMBER_ATTRIBUTES,
+]
+const DEFAULT_MEMBER_SORT = MEMBER_SORT_OPTIONS.findIndex(option => option.key === 'latest_power')
 
 function displayDate(value) {
   if (!value) return '—'
@@ -111,6 +116,12 @@ function rateLabel(value) {
   return '云游'
 }
 
+function memberPower(value) {
+  const powerText = formatPower(value)
+  const unit = String(powerText).match(/万亿$|[万亿京]$/)
+  return { powerText, powerValue: unit ? powerText.slice(0, -unit[0].length) : powerText, powerUnit: unit ? unit[0] : '' }
+}
+
 function normalizeMember(member) {
   const rate = normalizedRate(member.rate)
   const bonusSum = numeric(member.damage_buff) + numeric(member.damage_reduction)
@@ -118,27 +129,22 @@ function normalizeMember(member) {
     ...member,
     rate,
     bonus_sum: bonusSum,
-    powerText: formatPower(member.latest_power),
+    ...memberPower(member.latest_power),
     levelText: formatNumber(member.role_level),
     rateText: rateLabel(rate),
     hasRate: rate !== null,
     rateClass: rate === null ? 'member-rate' : `member-rate player-rating--${rate}`,
-    attributes: [
-      { label: '增伤', value: formatAttrPercent(member.damage_buff) },
-      { label: '减伤', value: formatAttrPercent(member.damage_reduction) },
-      { label: '增减和', value: formatAttrPercent(bonusSum) },
-      { label: '强灵', value: formatAttrPercent(member.strong_spirit) },
-      { label: '弱灵', value: formatAttrPercent(member.weak_spirit) },
-      { label: '强疗', value: formatAttrPercent(member.strong_heal) },
-      { label: '弱疗', value: formatAttrPercent(member.weak_heal) },
-    ],
+    attributes: MEMBER_ATTRIBUTES.map(({ key, label }) => {
+      const value = formatAttrPercent(key === 'bonus_sum' ? bonusSum : member[key])
+      return { label, value, compact: String(value).replace(/\.00%$/, '%').replace(/(\.\d)0%$/, '$1%') }
+    }),
   }
 }
 
 function normalizeDeparted(member) {
   return {
     ...member,
-    powerText: formatPower(member.last_power),
+    ...memberPower(member.last_power),
     levelText: formatNumber(member.role_level),
     departedAtText: displayDate(member.departed_at),
   }
@@ -147,7 +153,7 @@ function normalizeDeparted(member) {
 function normalizeJoined(member) {
   return {
     ...member,
-    powerText: formatPower(member.joined_power),
+    ...memberPower(member.joined_power),
     levelText: formatNumber(member.role_level),
     joinedAtText: displayDate(member.joined_at),
     statusText: member.current_member == null ? '待确认' : member.current_member ? '在盟' : '已退盟',
@@ -601,6 +607,10 @@ Page({
     guild: null,
     members: [],
     visibleMembers: [],
+    memberView: 'list',
+    memberSortOptions: MEMBER_SORT_OPTIONS,
+    memberSortIndex: DEFAULT_MEMBER_SORT,
+    memberExtraIndex: -1,
     memberQuery: '',
     memberSortField: 'latest_power',
     memberSortDirection: 'desc',
@@ -653,6 +663,9 @@ Page({
   },
 
   onLoad(options) {
+    try {
+      if (wx.getStorageSync(MEMBER_VIEW_KEY) === 'table') this.setData({ memberView: 'table' })
+    } catch { /* Storage is optional; use the compact view. */ }
     this._pointsVisit = api.newVisit?.()
     this._regionId = Number(options.regionId)
     this._unionId = String(options.unionId || '')
@@ -792,6 +805,13 @@ Page({
     this.loadHistory(days)
   },
 
+  selectMemberView(event) {
+    const view = event.currentTarget.dataset.view
+    if ((view !== 'list' && view !== 'table') || view === this.data.memberView) return
+    this.setData({ memberView: view })
+    try { wx.setStorageSync(MEMBER_VIEW_KEY, view) } catch { /* Keep the choice for this page. */ }
+  },
+
   selectMemberTab(event) {
     const requested = event.currentTarget.dataset.tab
     const tab = ['departed', 'joined'].includes(requested) ? requested : 'active'
@@ -800,9 +820,11 @@ Page({
 
   applyMemberFilters() {
     const query = String(this.data.memberQuery || '').trim().toLowerCase()
-    const sortField = MEMBER_SORT_FIELDS.has(this.data.memberSortField)
-      ? this.data.memberSortField
-      : 'latest_power'
+    const selectedIndex = MEMBER_SORT_OPTIONS.findIndex(option => option.key === this.data.memberSortField)
+    const memberSortIndex = selectedIndex < 0 ? DEFAULT_MEMBER_SORT : selectedIndex
+    const sortField = MEMBER_SORT_OPTIONS[memberSortIndex].key
+    // The first two attributes (增伤、减伤) are always visible in compact rows.
+    const memberExtraIndex = MEMBER_ATTRIBUTES.findIndex((option, index) => index >= 2 && option.key === sortField)
     const sortDirection = this.data.memberSortDirection === 'asc' ? 'asc' : 'desc'
     const multiplier = sortDirection === 'asc' ? 1 : -1
     const visibleMembers = [...(this.data.members || [])]
@@ -811,6 +833,7 @@ Page({
         if (sortField === 'role_name') {
           return String(left.role_name || '').localeCompare(String(right.role_name || ''), 'zh') * multiplier
         }
+        if (sortField === 'latest_power') return comparePowerValues(left.latest_power, right.latest_power) * multiplier
         if (sortField === 'rate') {
           const leftRate = normalizedRate(left.rate)
           const rightRate = normalizedRate(right.rate)
@@ -822,16 +845,24 @@ Page({
         }
         return (numeric(left[sortField]) - numeric(right[sortField])) * multiplier
       })
-    this.setData({ visibleMembers })
+    this.setData({ visibleMembers, memberSortIndex, memberExtraIndex })
   },
 
   onMemberQuery(event) {
     this.setData({ memberQuery: String(event.detail.value || '') }, () => this.applyMemberFilters())
   },
 
+  onMemberSortPick(event) {
+    const option = MEMBER_SORT_OPTIONS[Number(event.detail.value)]
+    if (option && option.key !== this.data.memberSortField) this.setMemberSort(option.key)
+  },
+
   toggleMemberSort(event) {
-    const sortField = String(event.currentTarget.dataset.sortKey || '')
-    if (!MEMBER_SORT_FIELDS.has(sortField)) return
+    this.setMemberSort(event.currentTarget.dataset.sortKey)
+  },
+
+  setMemberSort(sortField) {
+    if (!MEMBER_SORT_OPTIONS.some(option => option.key === sortField)) return
     const memberSortDirection = this.data.memberSortField === sortField
       ? (this.data.memberSortDirection === 'asc' ? 'desc' : 'asc')
       : (sortField === 'role_name' ? 'asc' : 'desc')

@@ -29,8 +29,10 @@ describe('GuildSupremeLines', () => {
   it('shows only the two short labels and formatted values when both estimates are positive', () => {
     const html = renderToStaticMarkup(<GuildSupremeLines data={fixture} />)
 
-    expect(html).toContain('今日至尊线')
-    expect(html).toContain('12月1日预测')
+    expect(html).toContain('<dt>今日至尊线</dt>')
+    expect(html).toContain('<dt>12月1日预测</dt>')
+    expect(html.match(/class="guild-stat guild-stat--supreme"/g)).toHaveLength(2)
+    expect(html).not.toMatch(/<article|<section|__card/)
     expect(html).toContain('90071.99京')
     expect(html).toContain('123456.78京')
     expect(html).not.toContain('900719925474099312345')

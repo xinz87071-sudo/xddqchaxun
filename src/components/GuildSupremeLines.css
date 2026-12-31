@@ -1,33 +1,14 @@
-.guild-supreme-lines__grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
-  gap: 0.8rem;
-}
-
-.guild-supreme-lines__card {
-  min-width: 0;
-  padding: 1rem 1.15rem;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg-s1);
-}
-
-.guild-supreme-lines__card h3 {
-  margin: 0 0 0.7rem;
-  font-size: 0.95rem;
-}
-
-.guild-supreme-lines__value {
+.guild-overview__stats .guild-stat--supreme dd {
   color: var(--gold);
-  font-size: clamp(1.35rem, 2.6vw, 1.8rem);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
 }
 
 .guild-supreme-lines__fallback-note {
-  margin: 0.6rem 0 0;
+  grid-column: 1 / -1;
   color: var(--fg-secondary);
   font-size: 0.78rem;
   line-height: 1.5;
+}
+
+.guild-supreme-lines__fallback-note dd {
+  margin: 0;
 }

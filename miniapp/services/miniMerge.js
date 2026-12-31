@@ -23,18 +23,35 @@ function players(board,roster,initial) {
     return [{...m,side:g.side,unionName:g.name,peer:g.side!==initial}]
   }).sort(byPower)
 }
-function teamFor(pool,scope,top,manual) {
+function teamFor(pool,top,manual) {
   const selected = manual && new Set(manual)
-  return selected ? pool.filter(m=>selected.has(m.id)) :
-    pool.filter(m=>scope===2 || m.side===scope).slice(0,top)
+  return selected ? pool.filter(m=>selected.has(m.id)) : pool.slice(0,top)
 }
-function summarize(rows,analysis,forecast) {
+// Keep identical to shared/mergeSimulation.ts. All ranking cutoffs come from the full pair.
+function parseSimulationLine(input) {
+  const parts=/^(\d{1,8})(?:\.(\d{0,2}))?$/.exec(input.trim())
+  if(!parts) return undefined
+  const power=BigInt(parts[1]+(parts[2] || '').padEnd(12,'0'))
+  return power>0n ? String(power) : undefined
+}
+function simulationRate(value,power,merged,customLine) {
+  if(!merged) return value?.rate ?? null
+  if(!customLine) return value?.mergedRate ?? null
+  if(value?.rate==null || !value.lineBands) return null
+  const line=BigInt(customLine)
+  if(BigInt(power)>=line) return 4
+  const grade=bands=>bands.filter(limit=>limit===null || BigInt(limit)>=line).length
+  const {first,last}=value.lineBands
+  const rate=grade(first)
+  return last && grade(last)!==rate ? null : rate
+}
+function summarize(rows,analysis,forecast,customLine) {
   const total=tally(rows)
   const values=rows.map(m=>analysis?.values[m.id])
-  const merged=!!(forecast && analysis?.forecast)
+  const merged=!!(forecast && (analysis?.forecast || analysis?.allowCustomLine))
   const counts=[0,0,0,0,0]
   const members=rows.map((m,i)=>{
-    const rate=merged?values[i]?.mergedRate:values[i]?.rate
+    const rate=simulationRate(values[i],m.power,merged,customLine)
     if(rate!=null) counts[4-rate]++
     return {...tagged(m,rate ?? null),side:m.side}
   })
@@ -49,4 +66,4 @@ function summarize(rows,analysis,forecast) {
     total:formatPower(String(total)),average:rows.length?formatPower(String(total/BigInt(rows.length))):'—',
     a:rows.filter(m=>!m.side).length,b:rows.filter(m=>m.side).length}
 }
-module.exports={mergeBoard,players,teamFor,summarize}
+module.exports={mergeBoard,players,teamFor,summarize,parseSimulationLine,simulationRate}

@@ -1171,14 +1171,20 @@ describe('miniapp project', () => {
     expect(styles).toMatch(/\.member-export-button\s*\{[^}]*width:\s*0 !important;[^}]*max-width:\s*none;/)
   })
 
-  it('pairs both supreme lines in a single card without the old leader section', () => {
+  it('puts both supreme lines in the last row of the guild overview before ratings', () => {
     const view = read('pages/guild-detail/index.wxml')
-    expect(view).not.toMatch(/车头|guild\.leaders|leader-card/)
-    expect(view).toContain('wx:if="{{supremeLines}}" class="surface supreme-lines"')
+    const styles = read('pages/guild-detail/index.wxss')
+    const stats = view.slice(view.indexOf('class="guild-stat-grid"'), view.indexOf('class="guild-rating-grid"'))
+    expect(view).not.toMatch(/车头|guild\.leaders|leader-card|surface supreme-lines/)
+    expect(stats).toMatch(/changes\.left[\s\S]*<block wx:if="{{premiumAccess && supremeLines}}">/)
+    expect(stats.match(/class="guild-stat-cell"/g)).toHaveLength(6)
     for (const field of ['todayLabel', 'todayPower', 'nextLabel', 'nextPower', 'fallbackDay']) {
-      expect(view).toContain('{{supremeLines.' + field + '}}')
+      expect(stats).toContain('{{supremeLines.' + field + '}}')
     }
-    expect(read('pages/guild-detail/index.wxss')).toMatch(/\.supreme-lines__metrics\s*\{[^}]*repeat\(2, minmax\(0, 1fr\)\)/)
+    expect(stats).toContain('wx:if="{{supremeLines.fallbackDay}}"')
+    expect(styles).toMatch(/\.guild-stat-grid\s*\{[^}]*repeat\(2, minmax\(0, 1fr\)\)/)
+    expect(styles).toMatch(/\.guild-stat-value--supreme\s*\{[^}]*color:\s*var\(--gold\)/)
+    expect(styles).toMatch(/\.guild-stat-note\s*\{[^}]*grid-column:\s*1 \/ -1/)
   })
 
   it('uses safe cross-detail aliases and public member identifiers in the mini detail pages', () => {
@@ -1692,6 +1698,83 @@ function detailHost(relative: string, dependencies: Record<string, unknown> = {}
 }
 
 const tap = (dataset: Record<string, unknown>) => ({ currentTarget: { dataset } })
+
+describe('guild member layouts', () => {
+  it('defaults to the plain list and remembers only the selected layout between guilds', () => {
+    const saved = new Map<string, string>()
+    const open = (unionId: string) => {
+      const host = detailHost('guild-detail/index', {
+        __wx: {
+          getStorageSync: (key: string) => saved.get(key),
+          setStorageSync: (key: string, value: string) => saved.set(key, value),
+        },
+        '../../services/theme': { syncPage() {} },
+      })
+      host.load = () => {}
+      host.onLoad({ regionId: '8', unionId })
+      return host
+    }
+    const first = open('one')
+    expect(first.data.memberView).toBe('list')
+    first.selectMemberView(tap({ view: 'table' }))
+    first.selectMemberView(tap({ view: 'invalid' }))
+    expect([...saved.values()]).toEqual(['table'])
+    const second = open('two')
+    expect(second.data.memberView).toBe('table')
+    second.selectMemberView(tap({ view: 'list' }))
+    expect(open('three').data.memberView).toBe('list')
+    const view = read('pages/guild-detail/index.wxml')
+    expect(view).toContain("memberView === 'list' ? 'member-plain' : 'surface member-list'")
+    expect(view).toContain('bindchange="onMemberSortPick"')
+    expect(view).toMatch(/class="member-compact"[^>]*bindtap="openMember"/)
+    expect(view).toContain('is="member-history" data="{{rows: joined, isJoined: true, memberView}}"')
+    expect(view).toContain('is="member-history" data="{{rows: departed, isJoined: false, memberView}}"')
+  })
+
+  it('shares search, exact power order, attribute sorting, membership tabs and dialog visit without another read', async () => {
+    const requests: string[] = []
+    const host = detailHost('guild-detail/index', {
+      '../../services/auth': { ensureLogin: async () => undefined },
+      '../../services/api': { get: async (url: string) => {
+        requests.push(url)
+        return {
+          access: { pointsRead: true }, guild: { has_rating: true },
+          members: [
+            { id: 'a', role_name: '青竹', latest_power: '9007199254740992', rate: 0, damage_buff: 21410, damage_reduction: 21131, strong_heal: 120 },
+            { id: 'b', role_name: '青云', latest_power: '9007199254740993', rate: 4, damage_buff: 11003, strong_heal: 250 },
+            { id: 'c', role_name: '听风', latest_power: '75430000000000', rate: null },
+          ],
+        }
+      } },
+    })
+    Object.assign(host, { _regionId: 8, _unionId: 'one', _pointsVisit: 'sample-visit', drawCharts() {}, loadHistory() {} })
+    await host.load()
+    const ids = () => host.data.visibleMembers.map((item: { id: string }) => item.id)
+    expect(ids()).toEqual(['b', 'a', 'c'])
+    expect(host.data.members[0].attributes.slice(0, 2)).toMatchObject([{ compact: '2,141%' }, { compact: '2,113.1%' }])
+    expect(host.data.members[0].rateText).toBe('云游')
+    expect(host.data.members[2]).toMatchObject({ powerValue: '75.43', powerUnit: '万亿', hasRate: false })
+    host.onMemberQuery({ detail: { value: '青' } })
+    host.onMemberSortPick({ detail: { value: '4' } })
+    expect(ids()).toEqual(['a', 'b'])
+    host.selectMemberView(tap({ view: 'table' }))
+    host.toggleMemberSort(tap({ sortKey: 'damage_buff' }))
+    host.selectMemberView(tap({ view: 'list' }))
+    expect(host.data).toMatchObject({ memberQuery: '青', memberSortIndex: 4, memberSortDirection: 'asc', memberExtraIndex: -1 })
+    expect(ids()).toEqual(['b', 'a'])
+    host.onMemberSortPick({ detail: { value: 9 } })
+    expect(host.data.memberSortField).toBe('strong_heal')
+    expect(host.data.visibleMembers[0].attributes[host.data.memberExtraIndex]).toMatchObject({ label: '强疗', compact: '25%' })
+    host.openMember(tap({ member: host.data.visibleMembers[0] }))
+    expect(host.data.memberTarget).toMatchObject({ memberId: 'b', visit: 'sample-visit' })
+    host.closeMember()
+    for (const tab of ['joined', 'departed', 'active']) {
+      host.selectMemberTab(tap({ tab }))
+      expect(host.data).toMatchObject({ activeTab: tab, memberView: 'list', memberQuery: '青', memberSortField: 'strong_heal' })
+    }
+    expect(requests).toEqual(['/api/mini/data/cross/8/union/one'])
+  })
+})
 
 describe('inline role details and guild chart interactions', () => {
   it('keeps the host list, filters and visit when closing a member, and still opens guild rankings as guilds', () => {

@@ -8,3 +8,18 @@
 .mp-row .mp-link {min-width:44rpx}
 .mp button.mp-primary {width:100%}
 .mp-btn+.mp-note {margin-top:12rpx;text-align:center}
+.mp-choices {max-height:44vh;flex-shrink:1}
+.mp-choices .mp-row {min-height:84rpx;box-sizing:border-box}
+.mp-meta {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24rpx 10rpx;margin:16rpx 0 26rpx}
+.mp-meta .mp-stat {width:auto;padding:0;min-width:0;background:transparent}
+.mp-meta .mp-value {color:var(--fg);font-size:27rpx;font-weight:550;overflow-wrap:anywhere}
+.mp-threshold {display:flex;flex-wrap:wrap;align-items:center;gap:0 16rpx;min-height:68rpx;font-size:25rpx;color:var(--fg-secondary);white-space:nowrap}
+.mp-threshold .mp-link,.mp-threshold .mp-note {margin-left:auto;font-size:23rpx}
+.mp-threshold .mp-line-value,.mp-line-editor {display:flex;align-items:center;gap:12rpx;color:var(--gold);min-width:0}
+.mp-threshold .mp-line-value {flex:none;padding:10rpx 0;font-size:30rpx;font-weight:600;background:transparent}
+.mp-line-pen {position:relative;width:19rpx;height:5rpx;border:2rpx solid var(--fg-secondary);border-radius:3rpx;transform:rotate(-45deg)}
+.mp-line-pen::before {content:"";position:absolute;left:-9rpx;top:-2rpx;border:4rpx solid transparent;border-right:5rpx solid var(--fg-secondary)}
+.mp-line-editor {border-bottom:2rpx solid currentColor;gap:6rpx}
+.mp-line-editor input {width:144rpx;min-width:0;padding:4rpx 0;font-size:31rpx;font-weight:600;text-align:right;color:inherit}
+.mp-line-editor.is-invalid {color:var(--danger)}
+.mp .mp-buttons button {padding-inline:6rpx;font-size:24rpx}
