@@ -2,10 +2,20 @@ from __future__ import annotations
 
 import unittest
 
-from guixu_levels import infer_guixu_level
+from guixu_levels import GUIXU_REALMS, guixu_realm_type, infer_guixu_level
 
 
 class GuixuLevelTests(unittest.TestCase):
+    def test_battlefield_realms_begin_at_the_configured_level_not_the_next_level(self) -> None:
+        starts = [1,50,100,150,200,275,350,425,500,600,700,800,900,1025,1150,1275]
+        for realm, start in enumerate(starts, 1):
+            self.assertEqual(guixu_realm_type(start), realm)
+            self.assertEqual(guixu_realm_type(start-1), realm-1 or None)
+        self.assertEqual(guixu_realm_type(2000), 16)
+        self.assertEqual([name for _, name in GUIXU_REALMS[6:10]], ["合体","大乘","真仙","天仙"])
+        for level in [None, -1, 0, 2001, True]:
+            self.assertIsNone(guixu_realm_type(level))
+
     def test_exp_threshold_is_inclusive_and_not_shifted_one_level(self) -> None:
         for exp, level in [
             (0, 1), (1_999, 1), (2_000, 2),

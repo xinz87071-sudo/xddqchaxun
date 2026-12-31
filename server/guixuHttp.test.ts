@@ -386,7 +386,7 @@ it('returns current mountain numbers for the Guixu picker without starting a job
   }
 }, 30_000)
 
-it('runs an authenticated offline Guixu HTTP collection and downloads the real 17-sheet workbook', async () => {
+it('downloads the real 18-sheet Guixu workbook with a ranked level comparison from an offline job', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'xddq-guixu-http-'))
   let child: ChildProcess | undefined
   try {
@@ -527,9 +527,15 @@ from openpyxl import load_workbook
 workbook = load_workbook(sys.argv[1], data_only=False, read_only=False)
 try:
     summary = workbook['汇总']
-    target = next(sheet for sheet in workbook.worksheets[1:] if str(sheet['A1'].value).startswith('妖盟：fixture大数妖盟'))
+    levels = workbook['等级表']
+    target = next(sheet for sheet in workbook.worksheets[2:] if str(sheet['A1'].value).startswith('妖盟：fixture大数妖盟'))
     report = {
         'sheetCount': len(workbook.sheetnames),
+        'levelTab': workbook.sheetnames[1],
+        'levelNickname': levels['A3'].value,
+        'levelNicknameType': levels['A3'].data_type,
+        'levelValue': levels['B3'].value,
+        'levelBlank': levels['D3'].value,
         'summaryUnionId': summary['C2'].value,
         'summaryPower': summary['E2'].value,
         'playerId': target['A3'].value,
@@ -548,7 +554,12 @@ finally:
     workbook.close()
 `, downloadedFile], { encoding: 'utf8', windowsHide: true })) as Record<string, unknown>
     expect(workbookReport).toMatchObject({
-      sheetCount: 17,
+      sheetCount: 18,
+      levelTab: '等级表',
+      levelNickname: '=HYPERLINK("https://example.invalid","fixture")',
+      levelNicknameType: 's',
+      levelValue: 1,
+      levelBlank: null,
       summaryUnionId: '9007199254740993000000000',
       summaryPower: '9007199254740993123456789012345',
       playerId: '900719925474099312345678901234567',

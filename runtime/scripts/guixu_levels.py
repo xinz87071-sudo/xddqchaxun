@@ -11,6 +11,24 @@ from pathlib import Path
 _TABLE_PATH = Path(__file__).with_name("guixu_level_thresholds.json")
 _SHARED_LEVEL_LIMIT = 1200
 
+# WarSeasonLevelDB 3.9.00: first level of each type, in type ID order.
+# All three curves agree where their ranges overlap. The experience threshold
+# table, in contrast, stores the cost of LEAVING a level.
+GUIXU_REALMS = (
+    (1, "炼气"), (50, "筑基"), (100, "金丹"), (150, "元婴"),
+    (200, "化神"), (275, "炼虚"), (350, "合体"), (425, "大乘"),
+    (500, "真仙"), (600, "天仙"), (700, "玄仙"), (800, "金仙"),
+    (900, "仙君"), (1025, "仙王"), (1150, "仙帝"), (1275, "仙尊"),
+)
+_REALM_STARTS = tuple(start for start, _ in GUIXU_REALMS)
+
+
+def guixu_realm_type(level: int | None) -> int | None:
+    """Return the 1-based battlefield realm, not the character's normal realm."""
+    if type(level) is not int or not 1 <= level <= 2000:
+        return None
+    return bisect_right(_REALM_STARTS, level)
+
 
 @cache
 def _thresholds() -> tuple[tuple[int, ...], tuple[int, ...]]:

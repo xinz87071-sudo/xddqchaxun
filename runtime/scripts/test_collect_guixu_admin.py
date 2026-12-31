@@ -205,9 +205,13 @@ class CollectGuixuAdminTests(unittest.TestCase):
             # The optional seasonExp (zero in this fixture) is not used to infer level.
             workbook = load_workbook(job_dir / "result.xlsx", read_only=True)
             try:
-                sheets = {sheet["B3"].value: sheet for sheet in workbook.worksheets[1:]}
+                self.assertEqual(workbook.sheetnames[:2], ["汇总", "等级表"])
+                sheets = {sheet["B3"].value: sheet for sheet in workbook.worksheets[2:]}
                 self.assertEqual(sheets["成员01"]["P3"].value, 1201)
                 self.assertIsNone(sheets["成员02"]["P3"].value)
+                levels = {row[col]: row[col+1] for row in workbook["等级表"].values
+                          for col in range(0,16,2) if row[col] in sheets}
+                self.assertEqual(levels, {name: sheet["P3"].value for name, sheet in sheets.items()})
             finally:
                 workbook.close()
             serialized = json.dumps({"job": job_data, "capture": capture_data}, ensure_ascii=False).lower()

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Build the 17-sheet Guixu WarSeason workbook from one sanitized job only."""
+"""Build the Guixu summary, level comparison and 16 detail sheets for one job."""
 from __future__ import annotations
 
 import re
@@ -7,13 +7,21 @@ from pathlib import Path
 from typing import Any
 
 from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from guixu_levels import infer_guixu_level
+from guixu_levels import GUIXU_REALMS, guixu_realm_type, infer_guixu_level
 
 
 EXPECTED_ALLIANCE_COUNT = 16
+ALLIANCES_PER_BLOCK = 8
+# Soft tints follow the battlefield realm, not rank, fight power or member count.
+REALM_COLORS = {
+    "炼气": "F4F5F5", "筑基": "E9E5DE", "金丹": "F1EDDF", "元婴": "E5E8EE",
+    "化神": "E0EAE7", "炼虚": "EEEAF0", "合体": "F2E7DB", "大乘": "DFEAF1",
+    "真仙": "E1EBDD", "天仙": "E9E3ED", "玄仙": "DCE9E9", "金仙": "F0EAD7",
+    "仙君": "EDE1E1", "仙王": "DFE4EF", "仙帝": "E9E5DA", "仙尊": "E4DFE8",
+}
 SUMMARY_HEADERS = ["排名", "妖盟名", "unionId", "成员数", "总战力(Σ成员战力)", "平均战力"]
 # Keep every established member column in the same position; new optional
 # fields are appended so existing Excel workflows remain compatible.
@@ -187,10 +195,86 @@ def _member_sheet_row(member: dict[str, Any], level_model: int | None) -> list[A
     ]
 
 
+def _add_level_sheet(workbook: Workbook, groups: list[tuple[str, list[tuple[str, int | None]]]]) -> None:
+    """Show eight side-by-side rosters per block, using the exact levels from the detail sheets."""
+    sheet = workbook.create_sheet("等级表", index=1)
+    sheet.sheet_properties.tabColor = "859993"
+    sheet.sheet_view.showGridLines = False
+    sheet.sheet_view.zoomScale = 85
+    sheet.sheet_format.defaultRowHeight = 19
+    centered = Alignment(horizontal="center", vertical="center", shrink_to_fit=True)
+    divider = Border(right=Side(style="thin", color="98A3A6"))
+    heading_font = Font(name="微软雅黑", size=11, bold=True, color="FFFFFF")
+    member_font = Font(name="微软雅黑", size=10, color="252D30")
+    number_font = Font(name="Calibri", size=11, color="252D30")
+    fills = {i: PatternFill("solid", fgColor=REALM_COLORS[name])
+             for i, (_, name) in enumerate(GUIXU_REALMS, 1)}
+    header = PatternFill("solid", fgColor="485355")
+    neutral = PatternFill("solid", fgColor="F2F4F4")
+
+    def banner(row, col, width, text, fill, font):
+        sheet.merge_cells(start_row=row, start_column=col, end_row=row, end_column=col+width-1)
+        cell = sheet.cell(row, col, text)
+        cell.data_type = "s"
+        cell.fill, cell.font, cell.alignment = fill, font, centered
+
+    # A compact key for the realms actually present. Never pin the first
+    # eight alliance names above the second block.
+    present = {guixu_realm_type(level) for _, members in groups for _, level in members}
+    legend = []
+    for realm in sorted(present - {None}, reverse=True):
+        minimum, name = GUIXU_REALMS[realm-1]
+        maximum = GUIXU_REALMS[realm][0]-1 if realm < len(GUIXU_REALMS) else 2000
+        legend.append((f"{name}   {minimum}–{maximum} 级", fills[realm]))
+    if None in present:
+        legend.append(("等级未知留空", neutral))
+    # Balance lines (e.g. 5 + 4 rather than 8 + 1 with one oversized label).
+    lines = (len(legend) + ALLIANCES_PER_BLOCK - 1) // ALLIANCES_PER_BLOCK
+    top = 1
+    for line_number in range(lines):
+        line = legend[line_number * len(legend) // lines:(line_number + 1) * len(legend) // lines]
+        sheet.row_dimensions[top].height = 23
+        for i, (label, fill) in enumerate(line):
+            first = round(i * ALLIANCES_PER_BLOCK / len(line))
+            stop = round((i + 1) * ALLIANCES_PER_BLOCK / len(line))
+            banner(top, 1 + 2 * first, 2 * (stop - first), label, fill, member_font)
+        top += 1
+    sheet.freeze_panes = f"A{top}"
+
+    for i in range(ALLIANCES_PER_BLOCK):
+        sheet.column_dimensions[get_column_letter(2*i+1)].width = 18
+        sheet.column_dimensions[get_column_letter(2*i+2)].width = 7
+
+    for offset in range(0, len(groups), ALLIANCES_PER_BLOCK):
+        block = groups[offset:offset+ALLIANCES_PER_BLOCK]
+        height = max(len(members) for _, members in block)
+        sheet.row_dimensions[top].height = 25
+        for i, (name, members) in enumerate(block):
+            col = 2*i+1
+            banner(top, col, 2, f"{offset+i+1:02d}  ·  {name}", header, heading_font)
+            # Stable sort preserves the detail sheet's exact power / ID order on ties.
+            ordered = sorted(members, key=lambda entry: entry[1] or 0, reverse=True)
+            for row, (nickname, level) in enumerate(ordered, top+1):
+                nick = sheet.cell(row, col, nickname)
+                nick.data_type = "s"  # Preserve numeric-looking and formula-like names as literal text.
+                nick.font, nick.alignment = member_font, centered
+                number = sheet.cell(row, col+1, level)
+                number.font, number.alignment = number_font, centered
+                realm = guixu_realm_type(level)
+                if realm is not None:
+                    nick.fill = number.fill = fills[realm]
+            if i < len(block)-1:
+                for row in range(top+1, top+height+1):
+                    sheet.cell(row, col+1).border = divider
+        top += height+2
+        if offset+len(block) < len(groups):
+            sheet.row_dimensions[top-1].height = 10
+
+
 def build_workbook(
     path: str | Path, alliances: list[dict[str, Any]], *, level_model: int | None = None
 ) -> list[dict[str, Any]]:
-    """Create a summary plus one detail worksheet per alliance; return exact summaries."""
+    """Create a summary, level comparison and detail sheets; return exact summaries."""
     normalized = normalize_alliances(alliances)
     summaries = summarize_alliances(normalized)
     by_union = {alliance["unionId"]: alliance for alliance in normalized}
@@ -230,6 +314,7 @@ def build_workbook(
     for alliance in normalized:
         alliance_name_counts[alliance["name"]] = alliance_name_counts.get(alliance["name"], 0) + 1
     duplicate_names = {name for name, count in alliance_name_counts.items() if count > 1}
+    level_groups: list[tuple[str, list[tuple[str, int | None]]]] = []
     for summary_row in summaries:
         alliance = by_union[summary_row["unionId"]]
         title = _sheet_name(
@@ -250,8 +335,12 @@ def build_workbook(
             alliance["members"],
             key=lambda member: (-member["fightValue"], member["playerId"]),
         )
+        levels = []
         for member in ordered_members:
-            sheet.append(_member_sheet_row(member, level_model))
+            values = _member_sheet_row(member, level_model)
+            sheet.append(values)
+            levels.append((member["nickName"], values[-1]))
+        level_groups.append((alliance["name"], levels))
         # openpyxl promotes strings beginning with '=' to formula cells by
         # default. Mark all game/user-controlled text cells as explicit text.
         for row in sheet.iter_rows():
@@ -262,6 +351,7 @@ def build_workbook(
         for idx, width in enumerate([16, 20, 16, 16, 14, 12, 12, 12, 14, 10, 10, 12, 16, 16, 42, 12], 1):
             sheet.column_dimensions[get_column_letter(idx)].width = width
 
+    _add_level_sheet(workbook, level_groups)
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temp = destination.with_suffix(destination.suffix + ".tmp")
@@ -283,11 +373,12 @@ def inspect_workbook(path: str | Path) -> dict[str, Any]:
     """Small read-only helper used by tests and local delivery verification."""
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
+        first_detail = next(ws for ws in workbook if ws.title not in {"汇总", "等级表"})
         return {
             "sheetNames": list(workbook.sheetnames),
             "sheetCount": len(workbook.sheetnames),
             "summaryRows": [list(row) for row in workbook["汇总"].iter_rows(values_only=True)],
-            "memberHeaders": list(next(workbook.worksheets[1].iter_rows(min_row=2, max_row=2, values_only=True))),
+            "memberHeaders": list(next(first_detail.iter_rows(min_row=2, max_row=2, values_only=True))),
         }
     finally:
         workbook.close()
