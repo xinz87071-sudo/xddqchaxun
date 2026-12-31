@@ -473,7 +473,7 @@ def admit(env: Env, state: dict, month: int, rates: Rates) -> dict:
         m for m in env.members
         if m["id"] in team and rates.get(m["id"]) == 4
         and m["id"] not in env.targetIds and m["id"] not in env.locked
-        and not any(r["id"] == m["id"] for r in env.specials)
+        and (not env.specials or not any(r["id"] == m["id"] for r in env.specials))
     ]
     eligible.sort(key=lambda m: (model.power_key(m["power"]) or "", m["id"]))
     for m in eligible:
@@ -586,7 +586,7 @@ def action_sets(env: Env, state: dict, start_rates: Rates, month: int,
         if m["id"] not in team and m["id"] not in env.targetIds:
             continue
         c = config_for(m, p)
-        if special.forced_growth(env.specials, m["id"], month):
+        if env.specials and special.forced_growth(env.specials, m["id"], month):
             continue
         if c.get("mode") == "hold":
             fixed.add(m["id"])
@@ -655,24 +655,39 @@ def action_sets(env: Env, state: dict, start_rates: Rates, month: int,
         used = set(state.get("usedReserves") or [])
         growth_actions: list[dict] = []
         powers: dict[str, str] = {}
+        specials = env.specials
+        boosts = set(hold.boostIds or [])
+        member_growth = p.get("memberGrowth") or {}
+        cohorts = p["cohorts"]
         for m in env.actors:
-            c = config_for(m, p)
+            c = member_growth.get(m["id"])
+            mode = c.get("mode") if c else "auto"
             in_team = m["id"] in team
             if m.get("origin") == "target":
                 percent = p.get("targetGrowthOverride")
             elif in_team:
-                percent = c.get("percent") if c.get("mode") == "manual" else p.get("growthOverride")
+                percent = c.get("percent") if mode == "manual" else p.get("growthOverride")
             else:
                 percent = p.get("lineGrowth")
-            x = special.personal_step(
-                rows=env.specials, member_id=m["id"], month=month,
-                power=opening.get(m["id"], m["minimumPower"]), days=days,
-                hold=(in_team or m["id"] in env.targetIds) and m["id"] in hold,
-                percent=percent, cohorts=p["cohorts"],
-                releases=releases, used=used, boosts=set(hold.boostIds or []),
-            )
-            growth_actions.extend(x["actions"])
-            powers[m["id"]] = x["power"]
+            power = opening.get(m["id"], m["minimumPower"])
+            hold_member = (in_team or m["id"] in env.targetIds) and m["id"] in hold
+            if specials or releases or boosts:
+                x = special.personal_step(
+                    rows=specials, member_id=m["id"], month=month,
+                    power=power, days=days, hold=hold_member,
+                    percent=percent, cohorts=cohorts,
+                    releases=releases, used=used, boosts=boosts,
+                )
+                if x["actions"]:
+                    growth_actions.extend(x["actions"])
+                powers[m["id"]] = x["power"]
+                continue
+            nxt = int(step_power(power, days, hold=hold_member, percent=percent,
+                                 cohorts=cohorts, member_id=m["id"]))
+            if hold_member:
+                nxt = cohorts.get("trialCaps", {}).get((month, m["id"]), nxt)
+                nxt += int(power) * cohorts.get("holdSlipBps", 0) * days // 300000
+            powers[m["id"]] = str(nxt)
         hold.growthActions = growth_actions
         hold.pending = reserve.accrue(p["cohorts"], pending, opening, powers, hold, days)
         hold.usedReserves = list(dict.fromkeys([*used, *releases]))
@@ -789,7 +804,7 @@ def replay_schedule(env: Env, initial: dict, schedule: dict, finish: int) -> dic
             if not eligible:
                 continue
             c = config_for(m, env.p)
-            if special.forced_growth(env.specials, m["id"], month):
+            if env.specials and special.forced_growth(env.specials, m["id"], month):
                 continue
             if c.get("mode") == "hold" or (m["id"] in env.locked and m["id"] in env.baselineHolds):
                 hold.add(m["id"])

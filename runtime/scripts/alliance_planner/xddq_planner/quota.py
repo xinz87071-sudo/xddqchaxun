@@ -27,7 +27,11 @@ def possible_grades(rates: Any, member_id: str) -> list[int]:
     if poss is None and isinstance(rates, dict):
         poss = rates.get("possibilities")
     if poss is not None:
-        return list(poss.get(member_id, [rates.get(member_id)]))
+        options = poss.get(member_id)
+        if options is not None:
+            return options
+        value = rates.get(member_id)
+        return [] if value is None else [value]
     value = rates.get(member_id)
     return [] if value is None else [value]
 
@@ -39,10 +43,20 @@ def count_grades(team: Iterable[str], rates: Any, *, upper=False) -> list[int] |
     occupancy of each grade, not one extra seat for every tied member.
     """
     ties = getattr(rates, 'tie_slots', {})
+    poss = getattr(rates, 'possibilities', None)
+    if poss is None and isinstance(rates, dict):
+        poss = rates.get('possibilities')
     grouped = {}
     counts = [0, 0, 0, 0, 0]
     for mid in team:
-        options = possible_grades(rates, mid)
+        if poss is not None:
+            options = poss.get(mid)
+            if options is None:
+                value = rates.get(mid)
+                options = [] if value is None else [value]
+        else:
+            value = rates.get(mid)
+            options = [] if value is None else [value]
         if not options or any(not valid_grade(t) for t in options):
             return None
         if mid in ties:

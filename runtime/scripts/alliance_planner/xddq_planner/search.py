@@ -247,6 +247,7 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
         }
 
     best: dict | None = None
+    optimal_found = False
     checked = 0
     frontier: list[dict] = []
     answers: list[dict] = []
@@ -268,7 +269,7 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
         )
 
     def accept(s: dict | None) -> bool:
-        nonlocal best, without_sup, last_notice, checked
+        nonlocal best, without_sup, last_notice, checked, optimal_found
         if not s or s["remaining"] or not valid_specials(s):
             return False
         checked += 1
@@ -286,9 +287,13 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
             answers.append(s)
         if best is None or compare_objective(s, best, env) < 0:
             best = s
+            m = objective(s, env)
+            # Month 0 was already tried by the immediate admit. A month-1 plan
+            # with no holds is optimal on month and all holder metrics.
+            if s["month"] == 1 and m["holders"] == 0:
+                optimal_found = True
             t = now()
             if t - last_notice > 0.1:
-                m = objective(s, env)
                 on_progress({
                     "phase": "improving", "month": s["month"], "holders": m["holders"],
                     "message": f"已找到第{s['month']}次评级接齐、{m['holders']}人低速成长的安排，继续比较…",
@@ -377,10 +382,12 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
                 yield ids, orders[1:] if key in seeds else orders
 
     for boost in (False, True):
+        if optimal_found:
+            break
         if boost and not env.specials:
             continue
         for ids, trial_orders in trials():
-            if now() > portfolio_end:
+            if optimal_found or now() > portfolio_end:
                 break
             horizon = best["month"] if best else search_end
             schedule = {
@@ -396,11 +403,13 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
             if env.p["cohorts"].get("reserveRecoveryPercent") and env.targetIds.intersection(ids):
                 variants.append({m: {**s, "releaseJoined": True} for m, s in schedule.items()})
             for order in trial_orders:
-                if now() > portfolio_end:
+                if optimal_found or now() > portfolio_end:
                     break
                 for variant in variants:
+                    if optimal_found:
+                        break
                     accept(replay(variant, horizon, order))
-        if now() > portfolio_end:
+        if optimal_found or now() > portfolio_end:
             break
 
     # ---------- 2. 束搜索 ----------
@@ -429,14 +438,21 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
         heuristic_cache[key] = (s, value)
         return value
 
-    def trim(nodes: list[dict], width: int) -> list[dict]:
-        def cmp(a: dict, b: dict) -> int:
-            ha, hb = heuristic(a), heuristic(b)
-            if ha != hb:
-                return -1 if ha < hb else 1
-            return compare_objective(a, b, env)
+    trim_objective_cache: dict[int, tuple[dict, tuple]] = {}
 
-        nodes.sort(key=cmp_to_key(cmp))
+    def trim(nodes: list[dict], width: int) -> list[dict]:
+        def sort_key(s: dict) -> tuple:
+            key = id(s)
+            cached = trim_objective_cache.get(key)
+            if cached is not None and cached[0] is s:
+                return cached[1]
+            o = objective(s, env)
+            value = (heuristic(s), o["month"], o["holders"], o["heldPower"],
+                     o["exposure"], o["personDays"], o["switches"])
+            trim_objective_cache[key] = (s, value)
+            return value
+
+        nodes.sort(key=sort_key)
         selected: list[dict] = []
         seen: set[tuple] = set()
 
@@ -453,24 +469,25 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
         for s in nodes[: width * 2]:
             add_state(s)
         heuristic_cache.clear()  # 只在本次 trim 内复用，避免长期持有状态
+        trim_objective_cache.clear()
         return selected[:width]
 
     beam = [admit(env, {**initial, "admissionOrder": order}, 0, env.currentRates) for order in orders]
     beam_end = start + budget_ms * 0.70 / 1000.0
     max_month = best["month"] if best else search_end
     for month in range(1, max_month + 1):
-        if now() >= beam_end:
+        if optimal_found or now() >= beam_end:
             break
         on_progress({"phase": "searching", "month": month,
                      "message": f"正在比较第{month}次评级的整批接人安排…"})
         next_states: list[dict] = []
         for i, state in enumerate(beam):
-            if now() >= beam_end:
+            if optimal_found or now() >= beam_end:
                 break
             rates = env.rates(month - 1, state["powers"])
             actions = action_sets(env, state, rates, month, i < 2)
             for holds in actions["sets"]:
-                if now() > beam_end:
+                if optimal_found or now() > beam_end:
                     break
                 checked += 1
                 node = advance_state(env, state, holds, actions["advance"], month)
@@ -480,7 +497,7 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
                     next_states.append(node)
                 else:
                     accept(node)
-        if not next_states:
+        if optimal_found or not next_states:
             break
         beam = trim(next_states, 28)
         frontier = beam
@@ -585,7 +602,7 @@ def solve_joint(env: Env, budget_ms: int = 10000, on_progress: Callable[[dict], 
         return current
 
     for seed in refinement_seeds:
-        if now() >= deadline:
+        if optimal_found or now() >= deadline:
             break
         improve(seed)
 
