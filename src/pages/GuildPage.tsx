@@ -23,10 +23,9 @@ import type {
   PowerHistoryRow,
 } from '../api/types'
 import type { ExportScope } from '../localData/exportScope'
-import type { LocalExportOption, ManualGuildRating } from '../localData/types'
+import type { LocalExportOption } from '../localData/types'
 import type { GuildSupremeLinesData } from '../../shared/supremeLines'
-import { MemberTable } from '../components/MemberTable'
-import { JoinedMembersTable } from '../components/JoinedMembersTable'
+import { GuildMemberSection } from '../components/GuildMemberSection'
 import { PowerText } from '../components/PowerText'
 import { RatingAccountDialog } from '../components/RatingAccountDialog'
 import { GuildCompareDialog } from '../components/GuildCompareDialog'
@@ -41,7 +40,6 @@ import {
   fetchLocalGuildMembers,
   fetchOwnedCrossGuild,
   newPointsVisit,
-  setCrossGuildManualRatings,
   fetchLocalCrossMemberHistory,
   fetchLocalCrossPowerHistory,
   downloadOwnedCrossExport,
@@ -54,8 +52,6 @@ import { formatDate, formatNumber } from '../utils/format'
 import { buildGuildPowerChartData } from './guildPowerChart'
 import { resolveGuildViewCapabilities } from './guildViewCapabilities'
 import { comparePath } from '../features/playerCompare/model'
-
-type Tab = 'active' | 'departed' | 'joined'
 
 interface GuildComparisonState {
   visit: string
@@ -99,7 +95,6 @@ export function GuildPage() {
     loading: boolean
   } | null>(null)
   const [days, setDays] = useState(30)
-  const [tab, setTab] = useState<Tab>('active')
   const [error, setError] = useState<string | null>(null)
   const [errorStatus, setErrorStatus] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
@@ -113,8 +108,6 @@ export function GuildPage() {
   const [canExportMembers, setCanExportMembers] = useState(false)
   const [exportOptions, setExportOptions] = useState<LocalExportOption[]>([])
   const [ratingConfigured, setRatingConfigured] = useState(false)
-  const [manualRatingAssignments, setManualRatingAssignments] = useState<Record<string, ManualGuildRating>>({})
-  const [manualRatingSaving, setManualRatingSaving] = useState(false)
   const [ratingDialogOpen, setRatingDialogOpen] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
   const guildRouteKey = isLocalCrossGuild
@@ -173,7 +166,6 @@ export function GuildPage() {
       setError(null)
       setErrorStatus(null)
       setJoined([])
-      setTab('active')
       setCanOpenOverview(false)
       if (!isLocalCrossGuild) {
         setOwnGuild(false)
@@ -181,7 +173,6 @@ export function GuildPage() {
         setCanExportMembers(false)
         setExportOptions([])
         setRatingConfigured(false)
-        setManualRatingAssignments({})
       }
       try {
         if (isLocalCrossGuild) {
@@ -199,7 +190,6 @@ export function GuildPage() {
            setCanExportMembers(data.access?.canExportMembers === true)
            setExportOptions(data.access?.exportOptions || [])
            setRatingConfigured(data.meta.ratingConfigured === true)
-           setManualRatingAssignments(data.manualRatingManagement?.assignments || {})
           setGuildLoadedKey(guildRequestKey)
           return
         }
@@ -400,23 +390,6 @@ export function GuildPage() {
     }
   }
 
-  async function saveManualRatings(input: { memberIds: string[]; rating: ManualGuildRating }) {
-    if (!isLocalCrossGuild || !unionId || user?.role !== 'admin') return
-    setManualRatingSaving(true)
-    setError(null)
-    try {
-      const result = await setCrossGuildManualRatings(localCrossRegionId, unionId, input)
-      setManualRatingAssignments(result.assignments)
-      setReloadKey((value) => value + 1)
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : '保存人工评级失败'
-      setError(message)
-      throw reason instanceof Error ? reason : new Error(message)
-    } finally {
-      setManualRatingSaving(false)
-    }
-  }
-
   async function loadComparison(region: number, targetUnionId: string) {
     const requestId = comparisonRequestId.current + 1
     comparisonRequestId.current = requestId
@@ -460,14 +433,6 @@ export function GuildPage() {
 
   const grades = guild.grades || {}
   const ratingHasQuota = guild.rating_has_quota !== false
-  const canManageManualRatings = isLocalCrossGuild && user?.role === 'admin'
-  const manualRatingEditor = canManageManualRatings
-    ? {
-      assignments: manualRatingAssignments,
-      saving: manualRatingSaving,
-      onSave: saveManualRatings,
-    }
-    : undefined
   const guildView = resolveGuildViewCapabilities({
     isLocalCrossGuild,
     ownGuild,
@@ -690,80 +655,14 @@ export function GuildPage() {
         />
       </Suspense>
 
-      {/* MVP1: 成员表 */}
-      <section className="section guild-section">
-        <div className="toolbar guild-section__header">
-          <h2 style={{ margin: 0 }}>成员</h2>
-          <div className="tabs">
-            <button
-              type="button"
-              className={`tab ${tab === 'active' ? 'active' : ''}`}
-              onClick={() => setTab('active')}
-            >
-              在盟 ({members.length})
-            </button>
-            {isLocalCrossGuild && <button
-              type="button"
-              className={`tab ${tab === 'joined' ? 'active' : ''}`}
-              onClick={() => setTab('joined')}
-            >
-              新入盟 ({joined.length})
-            </button>}
-            <button
-              type="button"
-              className={`tab ${tab === 'departed' ? 'active' : ''}`}
-              onClick={() => setTab('departed')}
-            >
-              退盟 ({departed.length})
-            </button>
-          </div>
-        </div>
-        {tab === 'active' && members.length > 0 && (
-          <p className="guild-member-detail-hint">点击成员查看 58 项角色属性和个人历史</p>
-        )}
-        <div className="guild-members-panel">
-          {tab === 'active' ? (
-          <MemberTable
-            members={members}
-            onSelect={setSelected}
-            showRating={guild.has_rating}
-            manualRatingEditor={manualRatingEditor}
-          />
-        ) : tab === 'joined' ? <JoinedMembersTable members={joined} /> : (
-          <div className="table-wrap">
-            <table className="data">
-              <thead>
-                <tr>
-                  <th>角色</th>
-                  <th className="num">等级</th>
-                  <th className="num">最后战力</th>
-                  <th>退盟时间</th>
-                </tr>
-              </thead>
-              <tbody>
-                {departed.map((m) => (
-                  <tr key={m.id}>
-                    <td>{m.role_name}</td>
-                    <td className="num">{formatNumber(m.role_level)}</td>
-                    <td className="num">
-                      <PowerText value={m.last_power} />
-                    </td>
-                    <td>{formatDate(m.departed_at, true)}</td>
-                  </tr>
-                ))}
-                {!departed.length && (
-                  <tr>
-                    <td colSpan={4} className="empty">
-                      暂无退盟记录
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-          )}
-        </div>
-      </section>
+      <GuildMemberSection
+        key={guildRequestKey}
+        members={members}
+        joined={isLocalCrossGuild ? joined : undefined}
+        departed={departed}
+        onSelect={setSelected}
+        showRating={guild.has_rating}
+      />
 
       {selected && (
         <Suspense fallback={<div className="empty" aria-busy="true">加载成员详情中…</div>}>

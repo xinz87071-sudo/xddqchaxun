@@ -1,8 +1,27 @@
 import type { JoinedMember } from '../api/types'
 import { formatDate, formatNumber } from '../utils/format'
 import { PowerText } from './PowerText'
+import { MemberListRow, type MemberView } from './MemberListRow'
 
-export function JoinedMembersTable({ members }: { members: JoinedMember[] }) {
+function joinedMemberStatus(member: JoinedMember) {
+  return member.current_member == null ? '待确认' : member.current_member ? '在盟' : '已退盟'
+}
+
+export function JoinedMembersTable({ members, view = 'table' }: { members: JoinedMember[]; view?: MemberView }) {
+  if (view === 'list') {
+    return (
+      <ol className="guild-member-list" aria-label="新入盟成员">
+        {members.map((m, i) => (
+          <MemberListRow key={m.id} index={i} name={m.role_name} power={m.joined_power} powerLabel="入盟时战力"
+            badge={<span className="guild-list-status">{joinedMemberStatus(m)}</span>}>
+            <span>入盟时 Lv.{m.role_level ?? '—'}</span>
+            <span>{formatDate(m.joined_at, true)}</span>
+          </MemberListRow>
+        ))}
+        {!members.length && <li className="empty">近 30 日暂无已确认的新入盟记录</li>}
+      </ol>
+    )
+  }
   return (
     <div className="table-wrap">
       <table className="data">
@@ -16,7 +35,7 @@ export function JoinedMembersTable({ members }: { members: JoinedMember[] }) {
             <td className="num">{formatNumber(member.role_level)}</td>
             <td className="num"><PowerText value={member.joined_power} /></td>
             <td>{formatDate(member.joined_at, true)}</td>
-            <td>{member.current_member == null ? '待确认' : member.current_member ? '在盟' : '已退盟'}</td>
+            <td>{joinedMemberStatus(member)}</td>
           </tr>)}
           {!members.length && <tr><td colSpan={5} className="empty">近 30 日暂无已确认的新入盟记录</td></tr>}
         </tbody>

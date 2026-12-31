@@ -8,11 +8,12 @@ const source = fs.readFileSync(
   'utf8',
 )
 
-describe('GuildPage manual guild ratings', () => {
-  it('loads and saves administrator manual ratings without source-status or quota copy', () => {
-    expect(source).toContain('setCrossGuildManualRatings')
-    expect(source).toContain('manualRatingManagement')
-    expect(source).toContain('manualRatingEditor')
+describe('GuildPage member display', () => {
+  it('uses the shared member section without manual rating edits', () => {
+    expect(source).toContain('<GuildMemberSection')
+    expect(source).not.toContain('setCrossGuildManualRatings')
+    expect(source).not.toContain('manualRatingManagement')
+    expect(source).not.toContain('manualRatingEditor')
     expect(source).toContain('rating_has_quota')
     expect(source).not.toContain('当前使用：')
     expect(source).not.toContain('超额')

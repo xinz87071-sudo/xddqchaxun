@@ -34,7 +34,6 @@ import type {
   LocalSearchScope,
   LocalStatus,
   LoginCollectInput,
-  ManualGuildRating,
   ManualRatingBackfillJob,
   ManualRatingBlockBatch,
   ManualRatingBlockBatchStatus,
@@ -430,24 +429,6 @@ export async function fetchPlayerComparison(players: readonly string[], init?: P
   const params = new URLSearchParams()
   for (const player of players) params.append('player', player)
   return fetchJson<{ rows: { member: Member; guildName: string; capturedAt?: string }[] }>(`/local-data/compare?${params}`, pointsRead(init))
-}
-
-export async function setCrossGuildManualRatings(
-  regionId: number,
-  unionId: number | string,
-  input: { memberIds: string[]; rating: ManualGuildRating },
-) {
-  return fetchJson<{
-    ok: true
-    rating: ManualGuildRating
-    matched: number
-    changed: number
-    unchanged: number
-    assignments: Record<string, ManualGuildRating>
-  }>(
-    `/local-data/cross/${encodeURIComponent(String(regionId))}/union/${encodeURIComponent(String(unionId))}/manual-ratings/batch`,
-    { method: 'POST', body: JSON.stringify(input) },
-  )
 }
 
 export async function downloadOwnedCrossExport(
