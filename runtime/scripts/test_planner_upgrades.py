@@ -14,6 +14,43 @@ from xddq_planner import reserve
 
 
 class PlannerUpgradeTests(unittest.TestCase):
+    def test_shrinking_roster_waits_for_vacancies_before_admitting_a_recruit(self):
+        s, r, b = snapshot(), request(), bundle()
+        s['members'] = [
+            dict(id='member_'+c*32, name=c, power=str(power), rate=rate, own=i<3)
+            for i, (c, power, rate) in enumerate(zip('abcde', [1300,1200,1190,1180,1170], [4,3,2,0,0]))
+        ]
+        b['rating']['prefixes'] = [1, 2, 3, 3]
+        r.update(mode='named', counts=[0]*5, namedIds=[s['members'][3]['id']],
+                 protectedIds=[s['members'][0]['id']], budgetMs=1500)
+        for reserved in (0, 1):
+            with self.subTest(reserved=reserved):
+                s['reservedOwn'] = reserved
+                r['capacity'] = 2 + reserved
+                result = run_plan(s, r, b)
+                self.assertEqual(result['status'], 'succeeded')
+                self.assertTrue(all(result['verification'].values()))
+                self.assertEqual(result['timeline'][0]['events'], [])
+                # An unverified seat may also occupy the recruit's grade,
+                # postponing admission beyond the two retirements.
+                events = [e for step in result['timeline'] for e in step['events']]
+                self.assertEqual([e['type'] for e in events], ['retire', 'retire', 'arrival'])
+                self.assertEqual({m['id'] for m in result['finalRoster']},
+                                 set(r['protectedIds'] + r['namedIds']))
+                self.assertEqual(len(result['finalRoster']) + reserved, r['capacity'])
+
+    def test_replay_rejects_arrival_before_retirement_even_if_final_size_fits(self):
+        s, r, b = snapshot(), request(), bundle()
+        s['reservedOwn'] = 1
+        r.update(mode='named', counts=[0]*5, namedIds=[s['members'][2]['id']], capacity=3)
+        env = prepare(_planner_input(s, r, b))
+        state = admit(env, initial_state(env), 0, env.currentRates)
+        plan = dict(timeline=state['timeline'], finalTeam=state['team'])
+        self.assertTrue(verify_sequential(env, plan)['admissionsAndSlotsChecked'])
+        plan['timeline'][0]['events'].reverse()
+        with self.assertRaisesRegex(ValueError, '入盟的等级、名额或人数'):
+            verify_sequential(env, plan)
+
     def test_member_that_becomes_cloud_in_a_later_month_can_free_a_seat(self):
         s, r, b = snapshot(), request(), bundle()
         s['members'] = [

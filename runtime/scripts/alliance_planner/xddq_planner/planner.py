@@ -1100,14 +1100,16 @@ def verify_sequential(env: Env, plan: dict) -> dict:
                     raise ValueError("目标入盟的等级、名额或人数条件不满足")
                 team.add(e["id"])
                 arrived.add(e["id"])
-        if len(team) + env.reserved_own > p["capacity"]:
-            raise ValueError("妖盟总人数超限")
         next_holds = set(steps[index+1].get("holds", [])) if index+1 < len(steps) else set()
         pending, paid = reserve.settle(pending, team, next_holds, env.release_percent(index))
         if at.get("reserveReleases", {}) != paid or at.get("reserveBalance", {}) != reserve.available(pending, team):
             raise ValueError("储备释放日期、人员或金额与卡增长记录不一致")
         powers = reserve.after(powers, paid)
 
+    # A shrinking roster may start above its target. Each arrival already
+    # requires a free seat, so only retirements can change an oversized team.
+    if len(team) + env.reserved_own > p["capacity"]:
+        raise ValueError("妖盟总人数超限")
     if not special.special_use_meets_goals(
         env.specials, plan.get("timeline") or [],
         lambda at, mid: possible_grades(env.rates(at["month"], at["powers"]), mid),

@@ -245,9 +245,10 @@ function PlannerWorkspace() {
     if (!validRecruits) return future ? '请从两个位面点名至少 1 位外盟成员。' : mode === 'named' ? '请选择同跨服的其他妖盟，并点名至少 1 位成员。' : '请输入各评级人数，合计 1–200 人。'
     if (!validCapacity) return '最终容量应为 1–200 的整数。'
     const retained = ownMembers.length + reservedOwn - potentialRetire
-    const maximum = Math.max(0, Number(capacity) - retained)
-    if (recruitCount > maximum) {
-      return `还差 ${recruitCount - maximum} 个位置。当前容量最多招募 ${maximum} 人，接齐所选成员至少需要 ${retained + recruitCount} 个位置。`
+    const required = retained + recruitCount
+    if (required > Number(capacity)) {
+      const maximum = Math.max(0, Number(capacity) - retained)
+      return `还差 ${required - Number(capacity)} 个位置。当前容量最多招募 ${maximum} 人，接齐所选成员至少需要 ${required} 个位置。`
     }
     if (overrides.some(day=>!/^\d{1,3}$/.test(release[day]) || Number(release[day]) > 100)) return '储备释放比例应为 0–100 的整数。'
     if (!hold.trim() || !Number.isFinite(Number(hold)) || Number(hold) < 0 || Number(hold) > 100) return '卡增长比例应在 0–100% 之间。'
