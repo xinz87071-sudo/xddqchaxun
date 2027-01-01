@@ -138,9 +138,22 @@ def predict_catalog(scopes, observations, as_of, *, power_scales=None):
         scope = scope_by_id.get(row['scopeId'])
         if scope and not scope.get('expanded'):
             rows_by_key[_key(scope)].append(row)
+    def boundary_power(row):
+        latest = _exact_power(row.get('latestPower'))
+        return latest if latest is not None else row['anchorPower']
+
+    def local_time(value):
+        try:
+            parsed = dt.datetime.fromisoformat(str(value).replace(' ', 'T'))
+        except (TypeError, ValueError):
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=now.tzinfo)
+        return parsed.astimezone(now.tzinfo)
+
     fits = {}
     for key, rows in rows_by_key.items():
-        fit = fit_boundary([(r['grade'], r['anchorPower']) for r in rows])
+        fit = fit_boundary([(r['grade'], boundary_power(r)) for r in rows])
         if fit is not None: fits[key] = fit
     models, segments = {}, []
     for key, regs in groups.items():
@@ -160,7 +173,6 @@ def predict_catalog(scopes, observations, as_of, *, power_scales=None):
             # fabricated observed growth measurement.
             growth = 0.0; flags = [*flags, 'persistence_trend']
         if recent is None: recent = growth
-        growth_spread=_rate_spread(growth_rows or source_rows)
         recent_spread=_rate_spread(growth_rows or source_rows,recent=True)
         flags = list(dict.fromkeys(flags+(fit['flags'] if fit else [])))
         if any(r.get('anchorBackcast') for r in source_rows): flags.append('model_backcast_anchor')
@@ -168,8 +180,18 @@ def predict_catalog(scopes, observations, as_of, *, power_scales=None):
         if latest and latest[:10] < now.date().isoformat(): flags.append('older_observations_extrapolated')
         firsts = sorted(regs, key=lambda s:s['bid'])
         if any(a['eid']+1 != b['bid'] for a,b in zip(firsts, firsts[1:])): flags.append('physical_gap')
-        today_gain = growth*(now-anchor).total_seconds()/86400
-        next_gain = today_gain+recent*(target-now).total_seconds()/86400
+        latest_dt = local_time(latest) if latest else None
+        elapsed_days = max(0.0, (now-latest_dt).total_seconds()/86400) if latest_dt else 0.0
+        remaining_days = max(0.0, (target-now).total_seconds()/86400)
+        today_gain = recent*elapsed_days
+        next_gain = recent*(elapsed_days+remaining_days)
+        source_for_fit = source_rows or own_rows
+        backcast_share = (
+            sum(1 for r in source_for_fit if r.get('anchorBackcast'))/len(source_for_fit)
+            if source_for_fit else 0.0
+        )
+        fit_ber = fit['ber'] if fit and fit.get('ber') is not None else 0.05
+        uncertainty = min(0.085, max(0.04+0.45*fit_ber+0.03*backcast_share, 0.0))
         for scope in regs:
             model_flags = list(dict.fromkeys(flags+(['expanded_scope'] if scope.get('expanded') else [])))
             def line(day, gain, spread):
@@ -177,18 +199,20 @@ def predict_catalog(scopes, observations, as_of, *, power_scales=None):
                     return dict(targetDate=day, power=None, range=None, status='insufficient',
                                 message='同序列当前可用历史尚不能识别战力边界；未填造数值。')
                 center = _scale(fit['power'], gain)
+                base_lower = min(fit['lower'], _scale(fit['power'], -uncertainty))
+                base_upper = max(fit['upper'], _scale(fit['power'], uncertainty))
                 return dict(targetDate=day, power=str(center),
-                            range=dict(lower=str(min(center, _scale(fit['lower'], gain-spread))),
-                                       upper=str(max(center, _scale(fit['upper'], gain+spread)))),
+                            range=dict(lower=str(min(center, _scale(base_lower, gain-spread))),
+                                       upper=str(max(center, _scale(base_upper, gain+spread)))),
                             status='estimated', message='分段共享模型预测，核算标记仅作诊断，不按人数或误差阈值隐藏。')
             models[str(scope['id'])] = dict(
                 scope={k:scope[k] for k in ('id','name','mergeSize','sequenceKey','bid','eid')}, asOfDay=now.date().isoformat(),
                 latestPowerAt=latest, anchorAt=anchor.strftime('%Y-%m-%d %H:%M:%S'), anchorKind='monthly',
                 sampleCount=(fit['peakCount']+fit['supremeCount']) if fit else 0,
                 supremeCount=fit['supremeCount'] if fit else 0, growthSampleCount=growth_count,
-                today=line(now.date().isoformat(), today_gain,growth_spread*(now-anchor).total_seconds()/86400),
-                nextMonth=line(target.date().isoformat(), next_gain,growth_spread*(now-anchor).total_seconds()/86400+recent_spread*(target-now).total_seconds()/86400),
-                assumptions='评级标签按每月1日锚定；本跨服样本少时共享分段、借用同序列同档邻段；无本档样本时按已观测档位拟合。仅适用于当前合区范围，不是官方门槛。',
+                today=line(now.date().isoformat(), today_gain,recent_spread*elapsed_days),
+                nextMonth=line(target.date().isoformat(), next_gain,recent_spread*(elapsed_days+remaining_days)),
+                assumptions='评级标签按每月1日锚定；边界按最新已采集战力拟合，并按近10日增速向目标日外推；本跨服样本少时共享分段、借用同序列同档邻段；无本档样本时按已观测档位拟合。仅适用于当前合区范围，不是官方门槛。',
                 model=dict(method='shared_segments_v1', sequenceKey=key[0], segment=[key[2],key[3]],
                            sourceSegments=[list(k) for k in sources], flags=model_flags,
                            balancedError=fit['ber'] if fit else None,

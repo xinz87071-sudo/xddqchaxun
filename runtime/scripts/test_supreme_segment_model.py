@@ -194,6 +194,26 @@ class SegmentModelTests(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
                 loader.assert_not_called()
 
+    def test_boundary_is_fitted_on_latest_observed_powers_not_scaled_anchor(self):
+        rows = []
+        for grade, anchor_power, latest_power, recent_power in (
+            (3, 100, 150, 140),
+            (4, 200, 240, 230),
+        ):
+            rows.append(dict(
+                scopeId=1, grade=grade, anchorPower=anchor_power, latestPower=latest_power,
+                latestAt='2026-11-12 00:00:00', anchorAt='2026-11-01 00:00:00',
+                recentPower=recent_power, recentAt='2026-11-09 00:00:00',
+            ))
+        result = predict_catalog([scope(1, 1)], rows, '2026-11-12T00:00:00+08:00')
+        line = result['byScope']['1']
+        expected = fit_boundary([(3, 150), (4, 240)])['power']
+        self.assertEqual(line['today']['power'], str(expected))
+        center = int(line['today']['power'])
+        self.assertLessEqual(int(line['today']['range']['lower']), center)
+        self.assertGreaterEqual(int(line['today']['range']['upper']), center)
+        self.assertGreater(int(line['nextMonth']['power']), center)
+
     def test_loader_uses_monthly_labels_and_same_identity_without_writing_database(self):
         with tempfile.TemporaryDirectory() as folder:
             file=Path(folder)/'history.sqlite3'; conn=sqlite3.connect(file)
