@@ -3872,6 +3872,18 @@ class JiuyouBlockCollectionTests(unittest.TestCase):
         # A role's own range keeps the exact 209501 type for every target.
         self.assertEqual(collector.infer_weekly_game_type(100002, 6, {100002: 1}), 1)
         self.assertEqual(collector.infer_weekly_game_type(100006, 6, {100006: 2}), 2)
+        # Week 1 (2026-12 & 2027-01): only 神威A/B exist, at the first two offsets.
+        self.assertEqual(collector.infer_weekly_game_type(100001, 11, week_index=1), 2)
+        self.assertEqual(collector.infer_weekly_game_type(100002, 11, week_index=1), 2)
+        self.assertEqual(collector.infer_weekly_game_type(100003, 11, week_index=1), 1)
+        self.assertEqual(collector.infer_weekly_game_type(100011, 11, week_index=1), 1)
+        self.assertEqual(collector.infer_weekly_game_type(2100003, 3, week_index=1), 1)
+        # Week 2 (2026-12): the last three offsets are 神威A-C.
+        self.assertEqual(collector.infer_weekly_game_type(100008, 11, week_index=2), 1)
+        self.assertEqual(collector.infer_weekly_game_type(100009, 11, week_index=2), 2)
+        self.assertEqual(collector.infer_weekly_game_type(100011, 11, week_index=2), 2)
+        # Explicit week 1 still never overrides a role's own authoritative type.
+        self.assertEqual(collector.infer_weekly_game_type(100001, 11, {100001: 1}, week_index=1), 1)
 
 
 class JiuyouGroupPointHistoryTests(unittest.TestCase):

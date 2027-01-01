@@ -77,11 +77,17 @@ JIUYOU_FINAL_RANGE_ZONE_OVERRIDES: dict[str, dict[int, int]] = {
         14: 1, 15: 2, 16: 3, 17: 4, 18: 5, 19: 6, 20: 7, 21: 8,
     },
 }
-# Observed across every range of war zones 1-16 (2026-12, week 3): each half
-# zone always ends with four gameType=2 (神威) groups; any earlier offsets are
-# gameType=1 (精锐).  209502 ignores its gameType argument and does not echo
-# it, so ranges other than the role's own half zone can only be inferred from
-# this structure (the role's own range always uses 209501's exact targets).
+# Observed across every range of war zones 1-16: the number and position of
+# gameType=2 (神威) groups changes with the week of the month.  209502 ignores
+# its gameType argument and does not echo it, so ranges other than the role's
+# own half zone can only be inferred from this structure (the role's own range
+# always uses 209501's exact targets).
+#   week 1 (2026-12 & 2027-01): 神威A/B are the first two offsets; all later
+#     offsets are 精锐.
+#   week 2 (2026-12): 神威A-C are the last three offsets.
+#   week 3+ (2026-12): each half zone ends with four 神威 groups.
+JIUYOU_FIRST_WEEK_DIVINE_GROUPS = 2
+JIUYOU_SECOND_WEEK_DIVINE_GROUPS = 3
 JIUYOU_DIVINE_GROUPS_PER_RANGE = 4
 # One block capture reads four half zones and then every alliance's member
 # power, roughly four times the request volume of a single-half capture.
@@ -874,19 +880,28 @@ def infer_weekly_game_type(
     group_id: int,
     range_group_count: int,
     known_types: dict[int, int] | None = None,
+    week_index: int | None = None,
 ) -> int:
     """Resolve gameType for a weekly group discovered outside 209501 targets.
 
     The role's own half zone comes from 209501 and is authoritative.  For the
-    other three half zones of its block, the last four offsets are 神威
-    (gameType 2) and every earlier offset is 精锐 (gameType 1).
+    other three half zones of its block:
+      * week 1: the first two offsets are 神威 (gameType 2), the rest 精锐;
+      * week 2: the last three offsets are 神威;
+      * week 3+: the last four offsets are 神威.
+    When ``week_index`` is unknown the legacy week 3+ tail rule is kept.
     """
     if known_types:
         known = known_types.get(group_id)
         if known in (1, 2):
             return known
     offset = int(group_id) % 100000
-    if offset > int(range_group_count) - JIUYOU_DIVINE_GROUPS_PER_RANGE:
+    count = int(range_group_count)
+    if week_index == 1:
+        return 2 if 1 <= offset <= JIUYOU_FIRST_WEEK_DIVINE_GROUPS else 1
+    if week_index == 2:
+        return 2 if offset > count - JIUYOU_SECOND_WEEK_DIVINE_GROUPS else 1
+    if offset > count - JIUYOU_DIVINE_GROUPS_PER_RANGE:
         return 2
     return 1
 
@@ -3478,6 +3493,7 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                 for game_type, group_id in targets
                 if game_type in (1, 2)
             }
+            current_week_index = event_schedule()[1]
             discovered: dict[int, list[tuple[int, dict[str, Any]]]] = {}
             for range_position, range_index in enumerate(sweep_ranges, 1):
                 cells: list[tuple[int, dict[str, Any]]] = []
@@ -3510,6 +3526,7 @@ async def collect_live(args: argparse.Namespace, update: Callable[[int, str], No
                     response['groupId'] = group_id
                     response['gameType'] = infer_weekly_game_type(
                         group_id, total_in_range, known_types,
+                        week_index=current_week_index,
                     )
                     groups.append(response)
             direct_targets = [
