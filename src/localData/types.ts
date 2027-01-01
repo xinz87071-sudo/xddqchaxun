@@ -1223,6 +1223,18 @@ export interface JiuyouCaptureList {
     eventMonth: string
     weekIndex: number
   }
+  /** Present when the list is scoped to a period; years/months are summary-only. */
+  months?: string[]
+  zones?: number[]
+  scope?: {
+    eventMonth: string
+    weekIndex: number | null
+    zone: number | null
+  }
+  latestPeriod?: {
+    eventMonth: string
+    weekIndex: number
+  } | null
 }
 
 /** Credentials and protocol identifiers are intentionally absent from this option. */

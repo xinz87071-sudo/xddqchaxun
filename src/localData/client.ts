@@ -838,10 +838,21 @@ export async function publishJiuyouForecasts(captureIds: string[]) {
   return response
 }
 
-export async function fetchJiuyouCaptures() {
-  return fetchJson<JiuyouCaptureList>(
-    '/local-admin/jiuyou/captures',
-  )
+export async function fetchJiuyouCaptures(options?: {
+  scope?: 'week' | 'month'
+  eventMonth?: string
+  weekIndex?: number
+  zone?: number | null
+}) {
+  if (!options) {
+    return fetchJson<JiuyouCaptureList>('/local-admin/jiuyou/captures')
+  }
+  const params = new URLSearchParams()
+  params.set('scope', options.scope ?? 'week')
+  if (options.eventMonth) params.set('eventMonth', options.eventMonth)
+  if (options.weekIndex != null) params.set('weekIndex', String(options.weekIndex))
+  if (options.zone != null) params.set('zone', String(options.zone))
+  return fetchJson<JiuyouCaptureList>(`/local-admin/jiuyou/captures?${params.toString()}`)
 }
 
 export async function fetchJiuyouAccounts() {

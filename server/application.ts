@@ -513,6 +513,46 @@ let jiuyouCapturesResponseCache: {
     defaultPeriod: ReturnType<typeof currentJiuyouPeriod>
   }
 } | null = null
+type JiuyouPublicPagePayload = {
+  capture: ReturnType<typeof buildJiuyouPublicCapture>
+  navigation: ReturnType<typeof buildJiuyouPublicNavigation>
+  monthly: ReturnType<typeof buildJiuyouMonthlyBoard>
+  zonePower?: unknown
+  forecast?: unknown
+}
+let jiuyouCaptureStoreCache: { version: string; store: JiuyouCaptureStore } | null = null
+let jiuyouCaptureStorePending: { version: string; promise: Promise<JiuyouCaptureStore> } | null = null
+let jiuyouPublicPageStoreVersion = ''
+const jiuyouPublicPageCache = new Map<string, JiuyouPublicPagePayload>()
+const crossSnapshotCacheIds = new WeakMap<readonly LocalCrossSnapshot[], number>()
+let nextCrossSnapshotCacheId = 1
+function crossSnapshotCacheKey(snapshots: readonly LocalCrossSnapshot[]) {
+  let id = crossSnapshotCacheIds.get(snapshots)
+  if (id == null) {
+    id = nextCrossSnapshotCacheId++
+    crossSnapshotCacheIds.set(snapshots, id)
+  }
+  return id
+}
+function clearJiuyouPublicPageCache() {
+  jiuyouPublicPageCache.clear()
+  jiuyouPublicPageStoreVersion = ''
+}
+function lookupJiuyouPublicPage(version: string, key: string) {
+  if (jiuyouPublicPageStoreVersion !== version) {
+    jiuyouPublicPageCache.clear()
+    jiuyouPublicPageStoreVersion = version
+  }
+  return jiuyouPublicPageCache.get(key)
+}
+function rememberJiuyouPublicPage(version: string, key: string, value: JiuyouPublicPagePayload) {
+  lookupJiuyouPublicPage(version, key)
+  if (jiuyouPublicPageCache.size >= 24) {
+    const oldest = jiuyouPublicPageCache.keys().next().value
+    if (oldest !== undefined) jiuyouPublicPageCache.delete(oldest)
+  }
+  jiuyouPublicPageCache.set(key, value)
+}
 let crossCoverageCache: {
   regions: unknown
   snapshots: unknown
@@ -3123,21 +3163,52 @@ async function resolveJiuyouCaptureAccount(input: Record<string, unknown>) {
   return (await saveJiuyouCredential({ account: accountText, password: passwordText })).account.id
 }
 
+async function jiuyouCaptureStoreVersion() {
+  const [database, legacy] = await Promise.all([
+    fileVersion(LOCAL_JIUYOU_DATABASE),
+    fileVersion(LOCAL_JIUYOU_CAPTURES_FILE),
+  ])
+  return `${database}|${legacy}`
+}
+
 async function loadJiuyouCaptureStore(): Promise<JiuyouCaptureStore> {
-  const legacyStore = normalizeJiuyouCaptureStore(await readJson(LOCAL_JIUYOU_CAPTURES_FILE, null))
-  return loadJiuyouDatabaseStore(LOCAL_JIUYOU_DATABASE, legacyStore)
+  const version = await jiuyouCaptureStoreVersion()
+  if (jiuyouCaptureStoreCache?.version === version) return jiuyouCaptureStoreCache.store
+  if (jiuyouCaptureStorePending?.version === version) return jiuyouCaptureStorePending.promise
+  const promise = (async () => {
+    const legacyStore = normalizeJiuyouCaptureStore(await readJson(LOCAL_JIUYOU_CAPTURES_FILE, null))
+    const store = loadJiuyouDatabaseStore(LOCAL_JIUYOU_DATABASE, legacyStore)
+    // Only publish the cache when the files did not change while parsing.
+    if (await jiuyouCaptureStoreVersion() === version) {
+      jiuyouCaptureStoreCache = { version, store }
+    }
+    return store
+  })()
+  jiuyouCaptureStorePending = { version, promise }
+  try {
+    return await promise
+  } finally {
+    if (jiuyouCaptureStorePending?.promise === promise) jiuyouCaptureStorePending = null
+  }
 }
 
 async function saveJiuyouCaptureStore(store: JiuyouCaptureStore) {
   saveJiuyouDatabaseStoreAtPath(LOCAL_JIUYOU_DATABASE, store)
+  jiuyouCaptureStoreCache = null
+  clearJiuyouPublicPageCache()
 }
 
 let jiuyouCaptureStoreMutation = Promise.resolve()
 
 function withJiuyouCaptureStoreMutation<T>(operation: () => Promise<T>): Promise<T> {
+  jiuyouCaptureStoreCache = null
+  clearJiuyouPublicPageCache()
   const result = jiuyouCaptureStoreMutation.then(operation, operation)
   jiuyouCaptureStoreMutation = result.then(() => undefined, () => undefined)
-  return result
+  return result.finally(() => {
+    jiuyouCaptureStoreCache = null
+    clearJiuyouPublicPageCache()
+  })
 }
 
 async function loadJiuyouLocalExportUsage(): Promise<Array<Record<string, unknown>>> {
@@ -5477,79 +5548,101 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             if (weekIndexText && (weekIndex == null || weekIndex < 1 || weekIndex > 4)) {
               return sendJson(res, 400, { error: 'invalid_week_index', message: '九幽周次无效' })
             }
-            const [store, regions, snapshots] = await Promise.all([
-              loadJiuyouCaptureStore(),
-              loadRoutingRegions(),
-              loadCrossSnapshots(),
-            ])
-            const guildPathResolver = createJiuyouGuildPathResolver(
-              regions,
-              snapshots,
-              siteAuth.excludedAllianceIds(),
-            )
-            const periodFilter = {
-              eventMonth: eventMonth || undefined,
-              weekIndex: weekIndex ?? undefined,
-            }
-            const navigation = buildJiuyouPublicNavigation(store.captures, periodFilter)
-            const result = {
-              capture: buildJiuyouPublicCapture(store.captures, {
-                ...periodFilter,
-                zone: zone ?? undefined,
-                half: halfText === 'upper' || halfText === 'lower' || halfText === 'final' ? halfText : undefined,
-                group: cleanText(url.searchParams.get('group'))
-                  || cleanText(url.searchParams.get('groupLabel'))
-                  || undefined,
-              }, { guildPathResolver }),
-              navigation,
-              monthly: buildJiuyouMonthlyBoard(
-                store.captures,
-                navigation.eventMonth || undefined,
-                { guildPathResolver },
-              ),
+            const viewText = cleanText(url.searchParams.get('view'))
+            const groupText = cleanText(url.searchParams.get('group'))
+              || cleanText(url.searchParams.get('groupLabel'))
+            const storeVersion = await jiuyouCaptureStoreVersion()
+            const snapshots = await loadCrossSnapshots()
+            const excludedUnionIds = siteAuth.excludedAllianceIds()
+            const scopeKey = [
+              storeVersion,
+              crossSnapshotCacheKey(snapshots),
+              [...excludedUnionIds].sort().join(','),
+              eventMonth,
+              weekIndex ?? '',
+              zoneText,
+              halfText,
+              groupText,
+              viewText,
+              viewText === 'power' && zone != null
+                ? `${await fileVersion(LOCAL_HISTORY_DB)}~${await fileVersion(LOCAL_MOUNTAIN_CATALOG_FILE)}`
+                : '',
+            ].join('|')
+            let result = lookupJiuyouPublicPage(storeVersion, scopeKey)
+            if (!result) {
+              const [store, regions] = await Promise.all([
+                loadJiuyouCaptureStore(),
+                loadRoutingRegions(),
+              ])
+              const guildPathResolver = createJiuyouGuildPathResolver(
+                regions,
+                snapshots,
+                excludedUnionIds,
+              )
+              const periodFilter = {
+                eventMonth: eventMonth || undefined,
+                weekIndex: weekIndex ?? undefined,
+              }
+              const navigation = buildJiuyouPublicNavigation(store.captures, periodFilter)
+              const base = {
+                capture: buildJiuyouPublicCapture(store.captures, {
+                  ...periodFilter,
+                  zone: zone ?? undefined,
+                  half: halfText === 'upper' || halfText === 'lower' || halfText === 'final' ? halfText : undefined,
+                  group: groupText || undefined,
+                }, { guildPathResolver }),
+                navigation,
+                monthly: buildJiuyouMonthlyBoard(
+                  store.captures,
+                  navigation.eventMonth || undefined,
+                  { guildPathResolver },
+                ),
+              }
+              if (zone != null && viewText === 'power') {
+                const [currentCatalog, mountainCatalog] = await Promise.all([
+                  loadCurrentRegionCatalog(),
+                  loadMountainCatalog(),
+                ])
+                const regionIdsByUnion = new Map<string, number[]>()
+                for (const identity of queryRankingAllianceIdentities(LOCAL_HISTORY_DB)) {
+                  const list = regionIdsByUnion.get(identity.unionId)
+                  if (list) list.push(identity.regionId)
+                  else regionIdsByUnion.set(identity.unionId, [identity.regionId])
+                }
+                const resolveCurrentGuild = createCurrentRegionGuildResolver(currentCatalog)
+                const zonePower = buildJiuyouZonePowerBoard(store.captures, {
+                  zone,
+                  eventMonth: navigation.eventMonth || eventMonth || undefined,
+                  guildPathResolver: (unionId) => guildPathResolver(unionId),
+                  resolveUnionRegionBounds: (unionId) => {
+                    for (const regionId of regionIdsByUnion.get(unionId) || []) {
+                      const resolved = resolveCurrentGuild(regionId, unionId)
+                      if (resolved && (resolved.minSid != null || resolved.maxSid != null)) return resolved
+                    }
+                    const indexed = currentCatalog.currentByUnionId?.get(unionId)
+                    return indexed && (indexed.minSid != null || indexed.maxSid != null) ? indexed : null
+                  },
+                  mountainNames: mountainCatalog.names,
+                })
+                const publicBoard = zonePower && {
+                  ...zonePower,
+                  rows: zonePower.rows.map(({ rank, name, power, tier, groupLabel, half, guildPath }) => (
+                    { rank, name, power, tier, groupLabel, half, guildPath }
+                  )),
+                }
+                result = { ...base, zonePower: publicBoard }
+              } else if (viewText === 'forecast') {
+                const forecast = base.capture && (!halfText || halfText === base.capture.half)
+                  && (!zone || base.capture.zone === zone)
+                  ? readGroupForecast(LOCAL_JIUYOU_DATABASE, store.captures, base.capture, guildPathResolver)
+                  : null
+                result = { ...base, forecast }
+              } else {
+                result = base
+              }
+              rememberJiuyouPublicPage(storeVersion, scopeKey, result)
             }
             if ((result.capture || result.navigation.rows.length || result.monthly.rows.length) && !spend('jiuyou')) return
-            if (zone != null && url.searchParams.get('view') === 'power') {
-              const [currentCatalog, mountainCatalog] = await Promise.all([
-                loadCurrentRegionCatalog(),
-                loadMountainCatalog(),
-              ])
-              const regionIdsByUnion = new Map<string, number[]>()
-              for (const identity of queryRankingAllianceIdentities(LOCAL_HISTORY_DB)) {
-                const list = regionIdsByUnion.get(identity.unionId)
-                if (list) list.push(identity.regionId)
-                else regionIdsByUnion.set(identity.unionId, [identity.regionId])
-              }
-              const resolveCurrentGuild = createCurrentRegionGuildResolver(currentCatalog)
-              const zonePower = buildJiuyouZonePowerBoard(store.captures, {
-                zone,
-                eventMonth: navigation.eventMonth || eventMonth || undefined,
-                guildPathResolver: (unionId) => guildPathResolver(unionId),
-                resolveUnionRegionBounds: (unionId) => {
-                  for (const regionId of regionIdsByUnion.get(unionId) || []) {
-                    const resolved = resolveCurrentGuild(regionId, unionId)
-                    if (resolved && (resolved.minSid != null || resolved.maxSid != null)) return resolved
-                  }
-                  const indexed = currentCatalog.currentByUnionId?.get(unionId)
-                  return indexed && (indexed.minSid != null || indexed.maxSid != null) ? indexed : null
-                },
-                mountainNames: mountainCatalog.names,
-              })
-              const publicBoard = zonePower && {
-                ...zonePower,
-                rows: zonePower.rows.map(({ rank, name, power, tier, groupLabel, half, guildPath }) => (
-                  { rank, name, power, tier, groupLabel, half, guildPath }
-                )),
-              }
-              return sendPointData({ ...result, zonePower: publicBoard })
-            }
-            if (url.searchParams.get('view') === 'forecast') {
-              const forecast = result.capture && (!halfText || halfText === result.capture.half)
-                && (!zone || result.capture.zone === zone)
-                ? readGroupForecast(LOCAL_JIUYOU_DATABASE, store.captures, result.capture, guildPathResolver)
-                : null
-              return sendPointData({ ...result, forecast })
-            }
             return sendPointData(result)
           }
 
@@ -6701,6 +6794,62 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                 defaultPeriod: currentJiuyouPeriod(),
               }
               jiuyouCapturesResponseCache = { version, value }
+            }
+            const scopeMode = cleanText(url.searchParams.get('scope'))
+            if (scopeMode === 'week' || scopeMode === 'month') {
+              const monthText = cleanText(url.searchParams.get('eventMonth'))
+              const weekText = cleanText(url.searchParams.get('weekIndex'))
+              const zoneText = cleanText(url.searchParams.get('zone'))
+              if (monthText && !/^\d{4}-\d{2}$/.test(monthText)) {
+                return sendJson(res, 400, { error: 'invalid_event_month', message: '九幽月份无效' })
+              }
+              const parsedWeek = weekText ? cleanInteger(weekText) : null
+              if (weekText && (parsedWeek == null || parsedWeek < 1 || parsedWeek > 4)) {
+                return sendJson(res, 400, { error: 'invalid_week_index', message: '九幽周次无效' })
+              }
+              const parsedZone = zoneText ? cleanInteger(zoneText) : null
+              if (zoneText && (parsedZone == null || parsedZone < 1 || parsedZone > JIUYOU_ZONE_COUNT)) {
+                return sendJson(res, 400, { error: 'invalid_zone', message: '战区编号无效' })
+              }
+              const months = [...new Set(value.rows.map((row) => row.eventMonth).filter(Boolean))]
+                .sort((left, right) => right.localeCompare(left))
+              let latestPeriod: { eventMonth: string; weekIndex: number } | null = null
+              for (const row of value.rows) {
+                if (!latestPeriod || row.eventMonth > latestPeriod.eventMonth
+                  || (row.eventMonth === latestPeriod.eventMonth && row.weekIndex > latestPeriod.weekIndex)) {
+                  latestPeriod = { eventMonth: row.eventMonth, weekIndex: row.weekIndex }
+                }
+              }
+              let targetMonth = monthText || period.eventMonth
+              let targetWeek = parsedWeek ?? period.weekIndex
+              if (!monthText) {
+                const hasCurrentMonth = scopeMode === 'month'
+                  ? value.rows.some((row) => row.eventMonth === targetMonth)
+                  : value.rows.some((row) => row.eventMonth === targetMonth && row.weekIndex === targetWeek)
+                if (!hasCurrentMonth && latestPeriod) {
+                  targetMonth = latestPeriod.eventMonth
+                  if (scopeMode === 'week' && parsedWeek == null) targetWeek = latestPeriod.weekIndex
+                }
+              }
+              const monthRows = value.rows.filter((row) => row.eventMonth === targetMonth)
+              const rows = scopeMode === 'month'
+                ? monthRows
+                : monthRows.filter((row) => row.weekIndex === targetWeek
+                  && (parsedZone == null || row.zone === parsedZone))
+              const zones = [...new Set(monthRows.map((row) => row.zone))].sort((left, right) => left - right)
+              return sendJsonCompact(res, 200, {
+                rows,
+                activeJobId: value.activeJobId,
+                defaultPeriod: value.defaultPeriod,
+                months,
+                zones,
+                scope: {
+                  eventMonth: targetMonth,
+                  weekIndex: scopeMode === 'month' ? null : targetWeek,
+                  zone: parsedZone,
+                },
+                latestPeriod,
+              })
             }
             return sendJsonCompact(res, 200, value)
           }

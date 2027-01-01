@@ -578,6 +578,9 @@ function JiuyouBatchEntryPlacement({ targetId, children }: { targetId?: string; 
 
 export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: string } = {}) {
   const [captures, setCaptures] = useState<JiuyouCapture[]>([])
+  const [monthCaptures, setMonthCaptures] = useState<JiuyouCapture[]>([])
+  const [captureMonths, setCaptureMonths] = useState<string[]>([])
+  const [captureZones, setCaptureZones] = useState<number[]>([])
   const [defaultPeriod, setDefaultPeriod] = useState<{ eventMonth: string; weekIndex: number } | null>(null)
   const [captureEventMonth, setCaptureEventMonth] = useState('')
   const [captureWeekIndex, setCaptureWeekIndex] = useState<number | null>(null)
@@ -616,6 +619,12 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
   const captureDeleteLocks = useRef(new Set<string>())
   const [deletingCaptureIds, setDeletingCaptureIds] = useState<Set<string>>(() => new Set())
   const captureLoadVersion = useRef(0)
+  const scopeKeyRef = useRef('')
+  const monthScopeRef = useRef('')
+  const selectionRef = useRef<{ eventMonth: string; weekIndex: number | null; zone: number | null }>({
+    eventMonth: '', weekIndex: null, zone: null,
+  })
+  selectionRef.current = { eventMonth: captureEventMonth, weekIndex: captureWeekIndex, zone: captureZone }
   const publishLock = useRef(false)
   const [publishProgress, setPublishProgress] = useState<{ id: string; current: number; total: number } | null>(null)
   const [publishReport, setPublishReport] = useState<{ succeeded: number; failures: string[] } | null>(null)
@@ -629,13 +638,37 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
   const [discussionError, setDiscussionError] = useState<string | null>(null)
   const [discussionOpen, setDiscussionOpen] = useState(false)
 
+  const loadMonthScope = useCallback((month: string) => {
+    if (!month) return
+    monthScopeRef.current = month
+    void fetchJiuyouCaptures({ scope: 'month', eventMonth: month })
+      .then((result) => {
+        if (monthScopeRef.current === month) setMonthCaptures(result.rows)
+      })
+      .catch(() => {
+        if (monthScopeRef.current === month) monthScopeRef.current = ''
+      })
+  }, [])
+
+  const patchCaptureLists = useCallback((updater: (items: JiuyouCapture[]) => JiuyouCapture[]) => {
+    setCaptures(updater)
+    setMonthCaptures(updater)
+  }, [])
+
   const load = useCallback(async () => {
     const version = ++captureLoadVersion.current
+    const selection = selectionRef.current
     setLoading(true)
     setAccountsLoading(true)
     setError(null)
     setAccountsError(null)
-    const capturesRequest = fetchJiuyouCaptures()
+    const capturesRequest = fetchJiuyouCaptures({
+      scope: 'week',
+      ...(selection.eventMonth
+        ? { eventMonth: selection.eventMonth, weekIndex: selection.weekIndex ?? undefined }
+        : {}),
+      ...(selection.zone != null ? { zone: selection.zone } : {}),
+    })
     const accountsRequest = fetchJiuyouAccounts()
     try {
       const result = await capturesRequest
@@ -643,6 +676,18 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
         setCaptures(result.rows)
         setActiveJobId(result.activeJobId)
         setDefaultPeriod(result.defaultPeriod)
+        if (result.months) setCaptureMonths(result.months)
+        if (result.zones) setCaptureZones(result.zones)
+        const effectiveMonth = result.scope?.eventMonth || result.defaultPeriod.eventMonth
+        const effectiveWeek = result.scope?.weekIndex ?? result.defaultPeriod.weekIndex
+        const effectiveZone = result.scope?.zone ?? null
+        scopeKeyRef.current = `${effectiveMonth}|${effectiveWeek}|${effectiveZone ?? ''}`
+        if (!selection.eventMonth && result.scope && result.scope.eventMonth !== result.defaultPeriod.eventMonth) {
+          setCaptureEventMonth(result.scope.eventMonth)
+          setCaptureWeekIndex(result.scope.weekIndex ?? null)
+        }
+        monthScopeRef.current = ''
+        loadMonthScope(effectiveMonth)
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '加载九幽分组失败')
@@ -667,6 +712,34 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
   }, [])
 
   useEffect(() => { void load() }, [load])
+
+  useEffect(() => {
+    if (!defaultPeriod) return
+    const month = captureEventMonth || defaultPeriod.eventMonth
+    const week = captureWeekIndex ?? defaultPeriod.weekIndex
+    const key = `${month}|${week}|${captureZone ?? ''}`
+    if (scopeKeyRef.current === key) return
+    scopeKeyRef.current = key
+    let cancelled = false
+    void fetchJiuyouCaptures({
+      scope: 'week',
+      eventMonth: month,
+      weekIndex: week,
+      ...(captureZone != null ? { zone: captureZone } : {}),
+    }).then((result) => {
+      if (cancelled) return
+      setCaptures(result.rows)
+      setActiveJobId(result.activeJobId)
+      if (result.months) setCaptureMonths(result.months)
+      if (result.zones) setCaptureZones(result.zones)
+      if (monthScopeRef.current !== month) loadMonthScope(month)
+    }).catch((reason: unknown) => {
+      if (cancelled) return
+      scopeKeyRef.current = ''
+      setError(reason instanceof Error ? reason.message : '加载九幽分组失败')
+    })
+    return () => { cancelled = true }
+  }, [captureEventMonth, captureWeekIndex, captureZone, defaultPeriod, loadMonthScope])
 
   useEffect(() => {
     if (!activeJobId) return
@@ -865,7 +938,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
         zone: Number(draft.zone),
         half: draft.half,
       })
-      setCaptures((current) => current.map((item) => item.id === capture.id ? result.capture : item))
+      patchCaptureLists((current) => current.map((item) => item.id === capture.id ? result.capture : item))
       setMessage('战区划分已保存，请重新审核并发布')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '保存战区划分失败')
@@ -896,7 +969,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
         groupId: group.groupId,
         factions: factionsFor(capture, group),
       })
-      setCaptures((current) => current.map((item) => item.id === capture.id ? result.capture : item))
+      patchCaptureLists((current) => current.map((item) => item.id === capture.id ? result.capture : item))
       setFactionDrafts((current) => {
         const next = { ...current }
         delete next[key]
@@ -913,7 +986,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
   function applyPublicationUpdate(updated: JiuyouCapture) {
     // A list request started before this write must not restore the previous status.
     captureLoadVersion.current += 1
-    setCaptures((current) => current.map((item) => item.id === updated.id ? updated : item))
+    patchCaptureLists((current) => current.map((item) => item.id === updated.id ? updated : item))
   }
 
   async function publishCaptures(selection: JiuyouCapture[]) {
@@ -962,7 +1035,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
     setMessage(null)
     try {
       const result = await revokeJiuyouPublication(capture.id)
-      setCaptures((current) => current.map((item) => item.id === capture.id ? result.capture : item))
+      patchCaptureLists((current) => current.map((item) => item.id === capture.id ? result.capture : item))
       setMessage('九幽分组已撤回发布，会员暂不可查看')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '撤回九幽分组发布失败')
@@ -1030,7 +1103,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
     try {
       await deleteJiuyouCapture(capture.id)
       captureLoadVersion.current += 1
-      setCaptures((current) => current.filter((item) => item.id !== capture.id))
+      patchCaptureLists((current) => current.filter((item) => item.id !== capture.id))
       setMessage('九幽分组已删除')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '删除九幽分组失败')
@@ -1121,9 +1194,11 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
   const selectedWeekIndex = captureWeekIndex || defaultPeriod?.weekIndex || 1
   const captureMonthOptions = useMemo(() => [...new Set([
     defaultPeriod?.eventMonth,
-    ...captures.map((capture) => capture.eventMonth),
-  ].filter((value): value is string => Boolean(value)))].sort((left, right) => right.localeCompare(left)), [captures, defaultPeriod])
-  const captureZoneOptions = useMemo(() => [...new Set(captures.map((capture) => capture.zone))].sort((left, right) => left - right), [captures])
+    ...(captureMonths.length ? captureMonths : captures.map((capture) => capture.eventMonth)),
+  ].filter((value): value is string => Boolean(value)))].sort((left, right) => right.localeCompare(left)), [captureMonths, captures, defaultPeriod])
+  const captureZoneOptions = useMemo(() => [...new Set(
+    captureZones.length ? captureZones : captures.map((capture) => capture.zone),
+  )].sort((left, right) => left - right), [captureZones, captures])
   const filteredCaptures = useMemo(() => selectedEventMonth
     ? filterAdminJiuyouCaptures(captures, {
       eventMonth: selectedEventMonth,
@@ -1443,7 +1518,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
       </section>
 
       <AdminJiuyouPredictionPanel
-        captures={captures}
+        captures={monthCaptures.length ? monthCaptures : captures}
         eventMonth={selectedEventMonth}
         zone={captureZone}
         disabled={isPublishing}
