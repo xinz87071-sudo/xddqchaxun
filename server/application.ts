@@ -112,7 +112,7 @@ import { latestPowerConcurrency } from '../shared/latestPower.ts'
 import { createGuildOverviewService, GuildOverviewError } from './guildOverview.ts'
 import { resolveGuildOverviewPoolAccount, type GuildOverviewAccountInput, type GuildOverviewAccountReference, type GuildOverviewAccountTarget } from './guildOverviewAccounts.ts'
 import { canUseGuildOverview, createGuildOverviewRouteHandler } from './guildOverviewRoutes.ts'
-import { buildJiuyouAllGroupsPlan, buildJiuyouPoolAccountOptions, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob, sanitizeJiuyouCapturedScopes, selectJiuyouBlockCaptureAccounts } from './jiuyouAllGroups.ts'
+import { buildJiuyouAllGroupsPlan, buildJiuyouPoolAccountOptions, failInterruptedJiuyouAllGroupsJob, resolveJiuyouBlockCapturePlan, sanitizeJiuyouAllGroupsJob, sanitizeJiuyouCapturedScopes, selectJiuyouBlockCaptureAccounts } from './jiuyouAllGroups.ts'
 import { buildJiuyouScopeRunPlan } from './jiuyouScheduleRun.ts'
 import { readJiuyouExportFile } from './jiuyouExportFiles.ts'
 import { buildJiuyouCaptureJsonExport } from './jiuyouCaptureExport.ts'
@@ -511,6 +511,7 @@ let jiuyouCapturesResponseCache: {
     rows: JiuyouCaptureStore['captures']
     activeJobId: string | null
     defaultPeriod: ReturnType<typeof currentJiuyouPeriod>
+    blockCapture: ReturnType<typeof resolveJiuyouBlockCapturePlan>
   }
 } | null = null
 type JiuyouPublicPagePayload = {
@@ -6792,6 +6793,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                 rows: [...store.captures].sort((left, right) => right.createdAt.localeCompare(left.createdAt)),
                 activeJobId: activeJiuyouJobId,
                 defaultPeriod: currentJiuyouPeriod(),
+                blockCapture: resolveJiuyouBlockCapturePlan(store.captures),
               }
               jiuyouCapturesResponseCache = { version, value }
             }
@@ -6841,6 +6843,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                 rows,
                 activeJobId: value.activeJobId,
                 defaultPeriod: value.defaultPeriod,
+                blockCapture: value.blockCapture,
                 months,
                 zones,
                 scope: {
@@ -7234,7 +7237,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_block_input', message: '请求内容无效' })
             }
             if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body as object).length) {
-              return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_block_input', message: '此入口无需额外参数，将自动使用 8 个区块账号' })
+              return sendJson(res, 400, { ok: false, error: 'invalid_jiuyou_block_input', message: '此入口无需额外参数，将自动选取区块账号' })
             }
             if (!enforceRateLimit(req, res, REQUEST_RATE_LIMITS.jiuyouAllGroups, browserAdmin)) return
 
@@ -7249,7 +7252,10 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                 if (accountId && loginName) loginKeys.set(accountId, `login:${loginName}`)
               }
               const options = await buildJiuyouExistingJsonPoolOptions(runtimeAccounts, regions, LOCAL_SECRETS_ROOT)
-              const selection = selectJiuyouBlockCaptureAccounts(captureStore.captures, options, 8, loginKeys)
+              const blockPlan = resolveJiuyouBlockCapturePlan(captureStore.captures)
+              const blockCount = finalBlockRequest ? 8 : blockPlan.blockCount
+              const zoneCount = finalBlockRequest ? 16 : blockPlan.zoneCount
+              const selection = selectJiuyouBlockCaptureAccounts(captureStore.captures, options, blockCount, loginKeys)
               if (selection.missingBlocks.length) {
                 return sendJson(res, 400, {
                   ok: false,
@@ -7271,8 +7277,8 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                 concurrency: 8, intervalSeconds: 0, exportPackages: isLocalJiuyouExportRequest(req),
                 blockMode: true, finalBlockMode: finalBlockRequest,
               })
-              auditRequest(req, finalBlockRequest ? 'admin_jiuyou_final_blocks_started' : 'admin_jiuyou_all_blocks_started', true, { jobId, blockCount: selection.accounts.length }, authUser)
-              return sendJson(res, 202, { ok: true, jobId, status: 'queued', blockCount: selection.accounts.length })
+              auditRequest(req, finalBlockRequest ? 'admin_jiuyou_final_blocks_started' : 'admin_jiuyou_all_blocks_started', true, { jobId, blockCount: selection.accounts.length, zoneCount }, authUser)
+              return sendJson(res, 202, { ok: true, jobId, status: 'queued', blockCount: selection.accounts.length, zoneCount })
             } catch (error) {
               const raw = error instanceof Error ? error.message : ''
               const busy = /正在执行|正在启动|稍后重试|完成后再采集/.test(raw)
@@ -7281,8 +7287,8 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                 ok: false,
                 error: busy ? 'collection_busy' : 'jiuyou_block_batch_unavailable',
                 message: busy ? '已有采集任务正在执行，请稍后重试'
-                  : finalBlockRequest ? '8 区块决赛并发采集暂不可用，请检查账号配置和采集器'
-                    : '8 区块并发采集暂不可用，请检查账号配置和采集器',
+                  : finalBlockRequest ? '决赛区块并发采集暂不可用，请检查账号配置和采集器'
+                    : '区块并发采集暂不可用，请检查账号配置和采集器',
               })
             }
           }

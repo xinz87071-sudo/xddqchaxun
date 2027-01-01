@@ -34,6 +34,38 @@ export interface JiuyouBlockCaptureAccount {
 }
 
 /**
+ * Resolve how many two-war-zone blocks the weekly all-block capture button
+ * should cover. New months can start with fewer open warzones than the legacy
+ * 16-zone layout (2027-01 opens 12 zones => 6 blocks), so follow the newest
+ * month's highest captured zone and keep the legacy count as fallback.
+ */
+export function resolveJiuyouBlockCapturePlan(
+  captures: ReadonlyArray<{ eventMonth?: unknown; zone?: unknown; half?: unknown }>,
+  fallbackZoneCount = JIUYOU_ZONE_COUNT,
+): { blockCount: number; zoneCount: number } {
+  const monthOf = (value: unknown) => typeof value === 'string' ? value.trim() : ''
+  let latestMonth = ''
+  for (const capture of captures) {
+    const month = monthOf(capture.eventMonth)
+    if (!/^\d{4}-\d{2}$/.test(month)) continue
+    if (String(capture.half || '') === 'final') continue
+    if (month > latestMonth) latestMonth = month
+  }
+  let maxZone = 0
+  if (latestMonth) {
+    for (const capture of captures) {
+      if (monthOf(capture.eventMonth) !== latestMonth) continue
+      if (String(capture.half || '') === 'final') continue
+      const zone = Number(capture.zone)
+      if (Number.isInteger(zone) && zone >= 1 && zone <= JIUYOU_ZONE_COUNT && zone > maxZone) maxZone = zone
+    }
+  }
+  const rawZones = maxZone > 0 ? maxZone : Math.min(fallbackZoneCount, 16)
+  const zoneCount = Math.min(16, Math.max(2, rawZones + (rawZones % 2)))
+  return { blockCount: Math.max(1, Math.ceil(zoneCount / 2)), zoneCount }
+}
+
+/**
  * Select one ready account for each two-war-zone block from the latest
  * captures. Existing login JSON materials only; missing blocks are returned
  * so the caller can reject an incomplete all-block batch instead of guessing.

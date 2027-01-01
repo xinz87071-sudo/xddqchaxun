@@ -905,14 +905,14 @@ export async function startJiuyouCapture(input:
 }
 
 export async function startJiuyouAllBlocksCapture() {
-  return fetchJson<{ ok: true; jobId: string; status: 'queued'; blockCount: number }>(
+  return fetchJson<{ ok: true; jobId: string; status: 'queued'; blockCount: number; zoneCount?: number }>(
     '/local-admin/jiuyou/block-captures',
     { method: 'POST', headers: MANUAL_GAME_LOGIN_HEADERS, body: '{}' },
   )
 }
 
 export async function startJiuyouFinalBlocksCapture() {
-  return fetchJson<{ ok: true; jobId: string; status: 'queued'; blockCount: number }>(
+  return fetchJson<{ ok: true; jobId: string; status: 'queued'; blockCount: number; zoneCount?: number }>(
     '/local-admin/jiuyou/final-block-captures',
     { method: 'POST', headers: MANUAL_GAME_LOGIN_HEADERS, body: '{}' },
   )

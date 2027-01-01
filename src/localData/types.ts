@@ -1226,6 +1226,11 @@ export interface JiuyouCaptureList {
   /** Present when the list is scoped to a period; years/months are summary-only. */
   months?: string[]
   zones?: number[]
+  /** Weekly all-block capture coverage derived from the newest month's open zones. */
+  blockCapture?: {
+    blockCount: number
+    zoneCount: number
+  }
   scope?: {
     eventMonth: string
     weekIndex: number | null

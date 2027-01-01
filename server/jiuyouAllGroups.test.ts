@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildJiuyouAllGroupsPlan, buildJiuyouPoolAccountOptions, failInterruptedJiuyouAllGroupsJob, sanitizeJiuyouAllGroupsJob, selectJiuyouBlockCaptureAccounts } from './jiuyouAllGroups.ts'
+import { buildJiuyouAllGroupsPlan, buildJiuyouPoolAccountOptions, failInterruptedJiuyouAllGroupsJob, resolveJiuyouBlockCapturePlan, sanitizeJiuyouAllGroupsJob, selectJiuyouBlockCaptureAccounts } from './jiuyouAllGroups.ts'
 
 it('projects bounded full-data coverage and settlement fields without leaking capture or login payloads', () => {
   const safe = sanitizeJiuyouAllGroupsJob({ status: 'success',
@@ -386,6 +386,26 @@ describe('eight-block all-zone account selection', () => {
     expect(result.accounts.map(row => row.block)).toEqual([1])
     expect(result.missingBlocks).toEqual([2, 3, 4, 5, 6, 7, 8])
   })
+})
+
+it('derives the weekly block capture plan from the newest month open zones', () => {
+  // 2027-01 opens 12 warzones => 6 two-zone blocks instead of the legacy 8/16.
+  expect(resolveJiuyouBlockCapturePlan([
+    { eventMonth: '2026-12', zone: 16, half: 'upper' },
+    { eventMonth: '2027-01', zone: 12, half: 'upper' },
+    { eventMonth: '2027-01', zone: 16, half: 'final' },
+    { eventMonth: '2027-01', zone: 2, half: 'lower' },
+  ])).toEqual({ blockCount: 6, zoneCount: 12 })
+  // Historical months alone keep the legacy 16-zone layout.
+  expect(resolveJiuyouBlockCapturePlan([
+    { eventMonth: '2026-12', zone: 16, half: 'upper' },
+    { eventMonth: '2026-12', zone: 9, half: 'lower' },
+  ])).toEqual({ blockCount: 8, zoneCount: 16 })
+  // Odd max zone rounds up to a complete two-zone block; empty stores fall back to 16.
+  expect(resolveJiuyouBlockCapturePlan([
+    { eventMonth: '2027-02', zone: 9, half: 'upper' },
+  ])).toEqual({ blockCount: 5, zoneCount: 10 })
+  expect(resolveJiuyouBlockCapturePlan([])).toEqual({ blockCount: 8, zoneCount: 16 })
 })
 
 it('keeps the final-block mode marker on the public batch job', () => {

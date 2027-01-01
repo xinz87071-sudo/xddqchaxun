@@ -211,7 +211,7 @@ it('starts all sixteen zones from one button without configuring schedule rows',
   vi.mocked(startJiuyouAllBlocksCapture).mockResolvedValue({ ok: true, jobId: 'blocks-job', status: 'queued', blockCount: 8 })
   vi.mocked(fetchJiuyouCaptureJob).mockResolvedValue({ id: 'blocks-job', type: 'jiuyou-all-group-capture', status: 'queued',
     createdAt: '', finishedAt: null, message: '等待启动', progress: 0 })
-  await act(async () => button('一键采集16战区')!.click())
+  await act(async () => button('一键采集当前全部战区')!.click())
   expect(startJiuyouAllBlocksCapture).toHaveBeenCalledTimes(1)
   expect(host.textContent).toContain('16 战区 8 区块并发采集已启动')
 })

@@ -581,6 +581,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
   const [monthCaptures, setMonthCaptures] = useState<JiuyouCapture[]>([])
   const [captureMonths, setCaptureMonths] = useState<string[]>([])
   const [captureZones, setCaptureZones] = useState<number[]>([])
+  const [blockCapture, setBlockCapture] = useState<{ blockCount: number; zoneCount: number } | null>(null)
   const [defaultPeriod, setDefaultPeriod] = useState<{ eventMonth: string; weekIndex: number } | null>(null)
   const [captureEventMonth, setCaptureEventMonth] = useState('')
   const [captureWeekIndex, setCaptureWeekIndex] = useState<number | null>(null)
@@ -678,6 +679,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
         setDefaultPeriod(result.defaultPeriod)
         if (result.months) setCaptureMonths(result.months)
         if (result.zones) setCaptureZones(result.zones)
+        if (result.blockCapture) setBlockCapture(result.blockCapture)
         const effectiveMonth = result.scope?.eventMonth || result.defaultPeriod.eventMonth
         const effectiveWeek = result.scope?.weekIndex ?? result.defaultPeriod.weekIndex
         const effectiveZone = result.scope?.zone ?? null
@@ -732,6 +734,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
       setActiveJobId(result.activeJobId)
       if (result.months) setCaptureMonths(result.months)
       if (result.zones) setCaptureZones(result.zones)
+      if (result.blockCapture) setBlockCapture(result.blockCapture)
       if (monthScopeRef.current !== month) loadMonthScope(month)
     }).catch((reason: unknown) => {
       if (cancelled) return
@@ -868,6 +871,9 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
     }
   }
 
+  const blockZoneCount = blockCapture?.zoneCount ?? 16
+  const blockAccountCount = blockCapture?.blockCount ?? 8
+
   async function startAllBlocksCapture() {
     if (busyKey) return
     setBusyKey('all-blocks-capture')
@@ -878,9 +884,10 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
       const result = await startJiuyouAllBlocksCapture()
       setJob(null)
       setActiveJobId(result.jobId)
-      setMessage(`16 战区 8 区块并发采集已启动（${result.blockCount ?? 8} 个区块账号，0.12 秒请求间隔）。`)
+      const zoneCount = result.zoneCount ?? blockZoneCount
+      setMessage(`${zoneCount} 战区 ${result.blockCount ?? blockAccountCount} 区块并发采集已启动（${result.blockCount ?? blockAccountCount} 个区块账号，0.12 秒请求间隔）。`)
     } catch (reason) {
-      setBatchError(reason instanceof Error ? reason.message : '启动 16 战区并发采集失败')
+      setBatchError(reason instanceof Error ? reason.message : `启动 ${blockZoneCount} 战区并发采集失败`)
     } finally {
       setBusyKey('')
     }
@@ -1442,9 +1449,9 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
             || (activeJobId != null && (job?.status === 'queued' || job?.status === 'running'))}
             onClick={() => void startAllBlocksCapture()}>
             <Play size={16} fill="currentColor" aria-hidden="true" />
-            {busyKey === 'all-blocks-capture' ? '正在启动…' : '一键采集16战区'}
+            {busyKey === 'all-blocks-capture' ? '正在启动…' : `一键采集${blockZoneCount}战区`}
           </button>
-          <p className="hint">自动选取 8 个区块账号并发采集 16 个战区（每账号 0.12 秒间隔），跑完后在下方核对/发布新增分组。</p>
+          <p className="hint">自动选取 {blockAccountCount} 个区块账号并发采集 {blockZoneCount} 个战区（每账号 0.12 秒间隔），跑完后在下方核对/发布新增分组。</p>
           {job?.type === 'jiuyou-all-group-capture' && job.blockMode === true && job.finalBlockMode !== true && <AdminJiuyouAllBlocksProgress job={job} />}
         </div>
         <div className="jiuyou-all-blocks-capture">

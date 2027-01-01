@@ -329,7 +329,8 @@ export function AdminJiuyouSchedulePanel() {
       const result = await startJiuyouAllBlocksCapture()
       const next = await fetchJiuyouCaptureJob(result.jobId).catch(() => null)
       if (next) setJob(next)
-      setMessage(`16 战区 8 区块并发采集已启动（${result.blockCount ?? 8} 个区块账号，0.12 秒请求间隔）；完成后请核对并发布新增结果。`)
+      const zoneCount = result.zoneCount ?? 16
+      setMessage(`${zoneCount} 战区 ${result.blockCount ?? 8} 区块并发采集已启动（${result.blockCount ?? 8} 个区块账号，0.12 秒请求间隔）；完成后请核对并发布新增结果。`)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '启动 8 区块并发采集失败')
     } finally {
@@ -476,7 +477,7 @@ export function AdminJiuyouSchedulePanel() {
           <p>每个账号一次采集覆盖所在区块的两个战区、四个半区（各自半区组数动态发现，不再假设固定 11/12 组）；按组自身归属分别入库。</p></div>
         <div className="jiuyou-workbench__actions">
           <button type="button" className="btn btn-secondary" disabled={actionBusy || blockStarting || blockCaptureActive || runningAccounts.size > 0} onClick={() => void startAllBlocks()}>
-            {blockStarting ? '正在启动…' : '一键采集16战区'}
+            {blockStarting ? '正在启动…' : '一键采集当前全部战区'}
           </button>
           {rows.length > 0 && <button type="button" className="btn" disabled={actionBusy || rows.some(row => refreshBusy(row.accountId) || runningAccounts.has(row.accountId))} onClick={() => void startRows(rows)}>
             {starting ? '正在启动…' : '立即启动全部'}
