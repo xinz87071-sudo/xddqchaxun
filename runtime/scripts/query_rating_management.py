@@ -13,6 +13,7 @@ import argparse
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 import json
 import pathlib
 import re
@@ -60,6 +61,11 @@ def _month_bounds(value: str) -> tuple[str, str] | None:
 
 
 def _positive_int(value: Any) -> int | None:
+    kind = type(value)
+    if kind is int:
+        return value if value > 0 else None
+    if kind is str and value and value.isascii() and value.isdigit() and value[0] != "0":
+        return int(value)
     if isinstance(value, bool):
         return None
     try:
@@ -105,10 +111,8 @@ def _normalize_targets(value: Any) -> tuple[list[dict[str, Any]], set[str]] | No
     return [normalized[key] for key in sorted(normalized)], conflicted
 
 
-def _timestamp_key(value: Any, default_timezone: timezone = timezone.utc) -> datetime | None:
-    text = str(value or "").strip()
-    if not text:
-        return None
+@lru_cache(maxsize=262144)
+def _parse_timestamp_key(text: str, default_timezone: timezone) -> datetime | None:
     normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
     try:
         parsed = datetime.fromisoformat(normalized)
@@ -119,10 +123,19 @@ def _timestamp_key(value: Any, default_timezone: timezone = timezone.utc) -> dat
     return parsed.astimezone(timezone.utc)
 
 
+def _timestamp_key(value: Any, default_timezone: timezone = timezone.utc) -> datetime | None:
+    text = value.strip() if type(value) is str else str(value or "").strip()
+    if not text:
+        return None
+    return _parse_timestamp_key(text, default_timezone)
+
+
 def _valid_rate(value: Any) -> bool:
     # history_db.py persists game ratings as INTEGER after rejecting booleans
     # and non-int payloads. SQLite's INTEGER affinity returns Python int for
     # those rows; do not coerce REAL (including 4.0) or textual lookalikes.
+    if type(value) is int:
+        return 0 <= value <= 4
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 4
 
 
@@ -242,10 +255,10 @@ def _query_monthly_rates(
     *,
     status_has_server_id: bool = False,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    monthly: dict[str, str] = {}
-    observations: dict[str, str] = {}
+    monthly_entries: dict[str, tuple[str, datetime]] = {}
+    observation_entries: dict[str, tuple[str, datetime]] = {}
     if not source_region_ids:
-        return monthly, observations
+        return {}, {}
     placeholders = ",".join("?" for _ in source_region_ids)
     server_lookup_monthly = (
         "(select status.server_id from member_union_status status "
@@ -284,11 +297,12 @@ def _query_monthly_rates(
         for row in rows:
             player_id = str(row[0] or "").strip()
             recorded_at = str(row[2] or "").strip()
-            if not player_id or not _valid_rate(row[1]) or _timestamp_key(recorded_at) is None:
+            recorded_key = _timestamp_key(recorded_at)
+            if not player_id or not _valid_rate(row[1]) or recorded_key is None:
                 continue
-            previous = monthly.get(player_id)
-            if previous is None or _timestamp_key(recorded_at) > _timestamp_key(previous):
-                monthly[player_id] = recorded_at
+            previous = monthly_entries.get(player_id)
+            if previous is None or recorded_key > previous[1]:
+                monthly_entries[player_id] = (recorded_at, recorded_key)
 
     if "member_rating_observations" in tables:
         validity = rating_validity_sql(
@@ -311,12 +325,16 @@ def _query_monthly_rates(
         for row in rows:
             player_id = str(row[0] or "").strip()
             recorded_at = str(row[2] or "").strip()
-            if not player_id or not _valid_rate(row[1]) or _timestamp_key(recorded_at) is None:
+            recorded_key = _timestamp_key(recorded_at)
+            if not player_id or not _valid_rate(row[1]) or recorded_key is None:
                 continue
-            previous = observations.get(player_id)
-            if previous is None or _timestamp_key(recorded_at) > _timestamp_key(previous):
-                observations[player_id] = recorded_at
-    return monthly, observations
+            previous = observation_entries.get(player_id)
+            if previous is None or recorded_key > previous[1]:
+                observation_entries[player_id] = (recorded_at, recorded_key)
+    return (
+        {player: entry[0] for player, entry in monthly_entries.items()},
+        {player: entry[0] for player, entry in observation_entries.items()},
+    )
 
 
 class SameServerTransferRatings:
@@ -462,8 +480,9 @@ def query_rating_management(
                 tables,
                 status_has_server_id=status_has_server_id,
             )
-            accepted_times: list[str] = []
             rated = 0
+            last_rated_at: str | None = None
+            last_rated_key: datetime | None = None
             for player_id, member in roster.items():
                 # A valid monthly snapshot wins. An in-month observation only
                 # fills a member not already represented in that table.
@@ -472,14 +491,17 @@ def query_rating_management(
                     recorded_at = transfer_ratings.find(union_id, player_id, member, source_ids)
                 if recorded_at:
                     rated += 1
-                    accepted_times.append(recorded_at)
+                    recorded_key = _timestamp_key(recorded_at)
+                    if recorded_key is not None and (last_rated_key is None or recorded_key > last_rated_key):
+                        last_rated_key = recorded_key
+                        last_rated_at = recorded_at
             aggregate.append({
                 "unionId": union_id,
                 "rosterKnown": True,
                 "totalMembers": len(roster),
                 "ratedMembers": rated,
                 "missingMembers": max(0, len(roster) - rated),
-                "lastRatedAt": max(accepted_times, key=lambda item: _timestamp_key(item) or datetime.min.replace(tzinfo=timezone.utc)) if accepted_times else None,
+                "lastRatedAt": last_rated_at,
             })
         if evidence_root is not None:
             quotas = quota_coverage(db, evidence_root, str(rating_month), [

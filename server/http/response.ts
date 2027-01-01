@@ -4,7 +4,10 @@ import { SiteAuthError } from '../siteAuth.ts'
 const PRIVATE_DATA_CACHE_CONTROL = 'private, max-age=30, stale-while-revalidate=30'
 
 function jsonBody(value: unknown) {
-  return Buffer.from(JSON.stringify(value, null, 2))
+  // Compact JSON for every API response: gzip already handles transport, and
+  // avoiding pretty-print whitespace cuts bytes and serialization time on the
+  // multi-megabyte admin payloads without changing any client contract.
+  return Buffer.from(JSON.stringify(value))
 }
 
 function appendVary(res: ServerResponse, token: string) {
@@ -24,6 +27,11 @@ function writeJson(res: ServerResponse, status: number, body: Buffer, cacheContr
 
 export function sendJson(res: ServerResponse, status: number, value: unknown) {
   writeJson(res, status, jsonBody(value), 'no-store')
+}
+
+/** Explicit compact alias for large read-only payloads. */
+export function sendJsonCompact(res: ServerResponse, status: number, value: unknown) {
+  sendJson(res, status, value)
 }
 
 export function sendPrivateJson(

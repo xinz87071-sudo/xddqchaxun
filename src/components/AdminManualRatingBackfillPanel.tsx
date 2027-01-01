@@ -10,6 +10,7 @@ import type {
   ManualRatingMissingRange,
 } from '../localData/types'
 import { formatDate, formatNumber } from '../utils/format'
+import { isPageHidden } from '../utils/pageVisibility'
 import { MountainRangeFilter } from './MountainRangeFilter'
 import type { MountainRangeValue } from './mountainRange'
 import {
@@ -111,6 +112,7 @@ export function AdminManualRatingBackfillPanel() {
     if (!jobId) return
     let active = true
     const poll = async () => {
+      if (isPageHidden()) return
       try {
         const result = await fetchManualRatingBackfillJob(jobId)
         if (!active) return

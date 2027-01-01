@@ -720,8 +720,14 @@ interface CoverageUnionObservation {
   queriedAt?: string
 }
 
+const unionObservationsCache = new WeakMap<LocalCrossTopOutput, CoverageUnionObservation[]>()
+const unionSummariesCache = new WeakMap<LocalCrossTopOutput, CrossCoverageUnionSummary[]>()
+
 function buildUnionObservations(output: LocalCrossTopOutput | undefined): CoverageUnionObservation[] {
-  return (output?.topUnions || []).map((union, index) => {
+  if (!output) return []
+  const cached = unionObservationsCache.get(output)
+  if (cached) return cached
+  const observations = (output.topUnions || []).map((union, index) => {
     const serverId = toNullableNumber(union.serverId)
     const power = unionPower(union)
     return {
@@ -739,10 +745,17 @@ function buildUnionObservations(output: LocalCrossTopOutput | undefined): Covera
       queriedAt: toStringValue(union.queried_at).trim() || undefined,
     }
   })
+  unionObservationsCache.set(output, observations)
+  return observations
 }
 
 function buildUnionSummaries(output: LocalCrossTopOutput | undefined): CrossCoverageUnionSummary[] {
-  return buildUnionObservations(output).map((observation) => observation.summary)
+  if (!output) return []
+  const cached = unionSummariesCache.get(output)
+  if (cached) return cached
+  const summaries = buildUnionObservations(output).map((observation) => observation.summary)
+  unionSummariesCache.set(output, summaries)
+  return summaries
 }
 
 function normalizeOptionalDate(value: unknown): string | undefined {
@@ -784,6 +797,24 @@ export function buildCrossCoverage(
     return ownershipRegion(region, bid, eid)
   })
   const resolveOwnership = createCurrentRegionOwnershipResolver(ownershipRegions)
+  const projectedSnapshots = new WeakMap<LocalCrossSnapshot, Map<number, LocalCrossSnapshot | null>>()
+  const projectForRegion = (
+    snapshot: LocalCrossSnapshot,
+    region: CurrentRegionOwnershipDefinition,
+    sourceIds: ReadonlySet<number>,
+  ) => {
+    let byRegion = projectedSnapshots.get(snapshot)
+    if (!byRegion) {
+      byRegion = new Map()
+      projectedSnapshots.set(snapshot, byRegion)
+    }
+    if (!byRegion.has(region.id)) {
+      byRegion.set(region.id, projectPhysicalAliasSnapshot(
+        snapshot, region, ownershipRegions, sourceIds, resolveOwnership,
+      ))
+    }
+    return byRegion.get(region.id) ?? null
+  }
   const capturedServers = snapshots.flatMap((snapshot) => snapshot.output.crossServers || [])
     .map((sid: number | string) => toNumber(sid))
     .filter((sid): sid is number => sid > 0)
@@ -798,16 +829,49 @@ export function buildCrossCoverage(
       const totalServerCount = bid != null && eid != null && eid >= bid
         ? eid - bid + 1
         : toNumber(region.size, 0)
-      const matchingSnapshots = snapshots.filter((snapshot) => (
-        snapshot.regionId != null
-        && (sourceIds.has(snapshot.regionId)
-          || projectPhysicalAliasSnapshot(
+      const scopedSummariesCache = new WeakMap<LocalCrossSnapshot, CrossCoverageUnionSummary[]>()
+      const scopedSummaries = (snapshot: LocalCrossSnapshot) => {
+        let cached = scopedSummariesCache.get(snapshot)
+        if (!cached) {
+          cached = buildUnionSummaries(snapshot.output)
+            .filter((summary) => summaryBelongsToRegion(
+              summary,
+              currentOwnershipRegion,
+              ownershipRegions,
+              snapshot.regionId ?? null,
+              resolveOwnership,
+            ))
+          scopedSummariesCache.set(snapshot, cached)
+        }
+        return cached
+      }
+      const capturedInRangeCache = new WeakMap<LocalCrossSnapshot, boolean>()
+      const capturedInRange = (snapshot: LocalCrossSnapshot) => {
+        let cached = capturedInRangeCache.get(snapshot)
+        if (cached === undefined) {
+          cached = (snapshot.output.crossServers || [])
+            .map((sid) => toNullableNumber(sid))
+            .some((sid) => serverInRange(sid, bid, eid))
+          capturedInRangeCache.set(snapshot, cached)
+        }
+        return cached
+      }
+      const latestAtCache = new WeakMap<LocalCrossSnapshot, string | undefined>()
+      const scopedLatestAt = (snapshot: LocalCrossSnapshot) => {
+        if (!latestAtCache.has(snapshot)) {
+          latestAtCache.set(snapshot, latestAtForScopedSnapshot(
             snapshot,
             currentOwnershipRegion,
             ownershipRegions,
-            sourceIds,
             resolveOwnership,
-          ) != null)
+          ))
+        }
+        return latestAtCache.get(snapshot)
+      }
+      const matchingSnapshots = snapshots.filter((snapshot) => (
+        snapshot.regionId != null
+        && (sourceIds.has(snapshot.regionId)
+          || projectForRegion(snapshot, currentOwnershipRegion, sourceIds) != null)
       ))
       const fallbackSnapshot = matchingSnapshots.length === 0
         && snapshots.length === 1
@@ -817,29 +881,12 @@ export function buildCrossCoverage(
       const candidateSnapshots = fallbackSnapshot
         ? [fallbackSnapshot]
         : matchingSnapshots.map((snapshot) => (
-            projectPhysicalAliasSnapshot(
-              snapshot,
-              currentOwnershipRegion,
-              ownershipRegions,
-              sourceIds,
-              resolveOwnership,
-            ) || snapshot
+            projectForRegion(snapshot, currentOwnershipRegion, sourceIds) || snapshot
           ))
       const regionSnapshots = unionScoped
-        ? candidateSnapshots.filter((snapshot) => {
-            const summaries = buildUnionSummaries(snapshot.output)
-              .filter((summary) => summaryBelongsToRegion(
-                summary,
-                currentOwnershipRegion,
-                ownershipRegions,
-                snapshot.regionId ?? null,
-               resolveOwnership,
-              ))
-            const capturedInRange = (snapshot.output.crossServers || [])
-              .map((sid) => toNullableNumber(sid))
-              .some((sid) => serverInRange(sid, bid, eid))
-            return summaries.length > 0 || capturedInRange
-          })
+        ? candidateSnapshots.filter((snapshot) => (
+            scopedSummaries(snapshot).length > 0 || capturedInRange(snapshot)
+          ))
         : candidateSnapshots
       const regionAccounts = accounts.filter((account) => (
         accountBelongsToRegion(account, region, sourceIds, ownershipRegions, resolveOwnership)
@@ -852,16 +899,7 @@ export function buildCrossCoverage(
         regionSnapshots.length
         && region.size != null
         && hasDeclaredBand
-        && (!unionScoped || regionSnapshots.some((snapshot) => (
-          buildUnionSummaries(snapshot.output)
-            .some((summary) => summaryBelongsToRegion(
-              summary,
-              currentOwnershipRegion,
-              ownershipRegions,
-              snapshot.regionId ?? null,
-              resolveOwnership,
-            ))
-        )))
+        && (!unionScoped || regionSnapshots.some((snapshot) => scopedSummaries(snapshot).length > 0))
       )
       const rawCoveredServerCount = fullPoolRegion
         ? toNumber(region.size, regionSnapshots[0]?.output.crossServers?.length || 0)
@@ -877,12 +915,7 @@ export function buildCrossCoverage(
         : rawCoveredServerCount
       const latestAt = unionScoped
         ? regionSnapshots
-          .map((snapshot) => latestAtForScopedSnapshot(
-            snapshot,
-            currentOwnershipRegion,
-            ownershipRegions,
-            resolveOwnership,
-          ))
+          .map((snapshot) => scopedLatestAt(snapshot))
           .filter((value): value is string => Boolean(value))
           .sort()
           .at(-1)
@@ -895,15 +928,7 @@ export function buildCrossCoverage(
       for (const snapshot of [...regionSnapshots].sort((left, right) => (
         toStringValue(left.output.createdAt).localeCompare(toStringValue(right.output.createdAt))
       ))) {
-        const summaries = buildUnionSummaries(snapshot.output)
-          .filter((summary) => summaryBelongsToRegion(
-            summary,
-            currentOwnershipRegion,
-            ownershipRegions,
-            snapshot.regionId ?? null,
-            resolveOwnership,
-          ))
-        for (const [index, summary] of summaries.entries()) {
+        for (const [index, summary] of scopedSummaries(snapshot).entries()) {
           unionById.set(summary.unionId || `${snapshot.regionId ?? 'unknown'}:${index}`, summary)
         }
       }

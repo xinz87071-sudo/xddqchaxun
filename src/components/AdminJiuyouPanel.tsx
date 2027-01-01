@@ -37,6 +37,7 @@ import type {
   JiuyouHalf,
 } from '../localData/types'
 import { formatDate, formatPower } from '../utils/format'
+import { isPageHidden } from '../utils/pageVisibility'
 import { JIUYOU_ZONE_COUNT } from '../../shared/jiuyouMapping'
 import {
   formatJiuyouBatchIntervalSeconds,
@@ -634,8 +635,10 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
     setAccountsLoading(true)
     setError(null)
     setAccountsError(null)
+    const capturesRequest = fetchJiuyouCaptures()
+    const accountsRequest = fetchJiuyouAccounts()
     try {
-      const result = await fetchJiuyouCaptures()
+      const result = await capturesRequest
       if (version === captureLoadVersion.current) {
         setCaptures(result.rows)
         setActiveJobId(result.activeJobId)
@@ -647,7 +650,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
       setLoading(false)
     }
     try {
-      const result = await fetchJiuyouAccounts()
+      const result = await accountsRequest
       setAccountOptions(result.rows)
       setBatchAccountOptions(result.batchRows || [])
       setExistingJsonBatchAccountOptions(result.existingJsonBatchRows || [])
@@ -669,6 +672,7 @@ export function AdminJiuyouPanel({ batchEntryTargetId }: { batchEntryTargetId?: 
     if (!activeJobId) return
     let cancelled = false
     const poll = async () => {
+      if (cancelled || isPageHidden()) return
       try {
         const next = await fetchJiuyouCaptureJob(activeJobId)
         if (cancelled) return

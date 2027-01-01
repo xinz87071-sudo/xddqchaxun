@@ -38,7 +38,7 @@ describe('AdminPage', () => {
   })
 
   it('mounts the independent manual game rating backfill panel after the legacy rating updater', () => {
-    expect(adminPageSource).toContain("import { AdminManualRatingBackfillPanel }")
+    expect(adminPageSource).toContain("import('../components/AdminManualRatingBackfillPanel')")
     const legacyRatingSection = adminPageSource.indexOf('成员评级更新')
     const manualBackfillPanel = adminPageSource.indexOf('<AdminManualRatingBackfillPanel />')
     expect(legacyRatingSection).toBeGreaterThan(-1)

@@ -45,7 +45,7 @@ import {
   type JiuyouDiscussionEntryKind,
   type JiuyouDiscussionScope,
 } from './siteAuth.ts'
-import { sendAuthError, sendJson, sendPrivateJson, sendXlsx } from './http/response.ts'
+import { sendAuthError, sendJson, sendJsonCompact, sendPrivateJson, sendXlsx } from './http/response.ts'
 import { AuditLogger, SecurityMonitor } from './auditLog.ts'
 import {
   expiredSessionCookie,
@@ -484,6 +484,25 @@ let overviewSharedPoolCache: OverviewSharedPoolSnapshot | null = null
 let overviewSharedPoolRead: Promise<OverviewSharedPoolSnapshot> | null = null
 const jsonFileCache = createJsonArtifactCache()
 const rankingRowsCache = new TtlCache<ReturnType<typeof queryLocalRankings>>(60_000)
+const registrationAllianceSnapshots = [
+  new AdminQuerySnapshot<RegistrationAlliance[]>(),
+  new AdminQuerySnapshot<RegistrationAlliance[]>(),
+]
+const ratingManagementSnapshot = new AdminQuerySnapshot<Awaited<ReturnType<typeof loadAdminRatingManagement>>>(20_000, 5_000)
+let jiuyouCapturesResponseCache: {
+  version: string
+  value: {
+    rows: JiuyouCaptureStore['captures']
+    activeJobId: string | null
+    defaultPeriod: ReturnType<typeof currentJiuyouPeriod>
+  }
+} | null = null
+let crossCoverageCache: {
+  regions: unknown
+  snapshots: unknown
+  accounts: unknown
+  value: ReturnType<typeof buildCrossCoverage>
+} | null = null
 const supremeDailyMode = process.env.XDDQ_SUPREME_LINES_MODE === 'daily'
 const supremeDailyStore = createSupremeDailyStore({
   file: process.env.XDDQ_SUPREME_DAILY_DB || path.join(RUNTIME_ROOT, 'data', 'supreme_daily.sqlite3'),
@@ -1899,6 +1918,23 @@ interface RegistrationAlliance extends SiteAllianceIdentity {
 }
 
 async function loadRegistrationAlliances(includeExcluded = false): Promise<RegistrationAlliance[]> {
+  const [referenceVersion, discoveredVersion, fullVersion, regionsVersion, catalogVersion, projection] = await Promise.all([
+    fileVersion(LOCAL_REFERENCE_INDEX_FILE),
+    fileVersion(LOCAL_REGISTRATION_DISCOVERIES_FILE),
+    fileVersion(LOCAL_FULL_UNION_FILE),
+    fileVersion(LOCAL_REGIONS_FILE),
+    fileVersion(LOCAL_MOUNTAIN_CATALOG_FILE),
+    getCrossProjectionCache().read().then((result) => result.snapshot.builtAt).catch(() => 'missing'),
+  ])
+  const excluded = includeExcluded ? '*' : [...siteAuth.excludedAllianceIds()].sort().join(',')
+  const version = [referenceVersion, discoveredVersion, fullVersion, regionsVersion, catalogVersion, projection, excluded].join('|')
+  return registrationAllianceSnapshots[includeExcluded ? 1 : 0].get(
+    version,
+    () => loadRegistrationAlliancesUncached(includeExcluded),
+  )
+}
+
+async function loadRegistrationAlliancesUncached(includeExcluded: boolean): Promise<RegistrationAlliance[]> {
   const [reference, discovered, full, regions, currentCatalog, mountains] = await Promise.all([
     readJson<{ unions?: RegistrationUnionSource[] }>(LOCAL_REFERENCE_INDEX_FILE, {}),
     readJson<{ unions?: RegistrationUnionSource[] }>(LOCAL_REGISTRATION_DISCOVERIES_FILE, {}),
@@ -6425,7 +6461,21 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               loadCrossSnapshots(),
               loadStoredAccounts(),
             ])
-            return sendJson(res, 200, buildCrossCoverage(currentCatalog.regions, snapshots, accounts))
+            // Projection generations and the cached accounts array are immutable
+            // until their files change; reuse the expensive aggregate verbatim.
+            if (crossCoverageCache?.regions === currentCatalog.regions
+              && crossCoverageCache.snapshots === snapshots
+              && crossCoverageCache.accounts === accounts) {
+              return sendJsonCompact(res, 200, crossCoverageCache.value)
+            }
+            const value = buildCrossCoverage(currentCatalog.regions, snapshots, accounts)
+            crossCoverageCache = {
+              regions: currentCatalog.regions,
+              snapshots,
+              accounts,
+              value,
+            }
+            return sendJsonCompact(res, 200, value)
           }
 
           if (req.method === 'GET' && pathname === '/local-admin/cross/region-merge-status') {
@@ -6468,7 +6518,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                   signal: adminQueryAbort.signal,
                 })
               })
-              return sendJson(res, 200, status)
+              return sendJsonCompact(res, 200, status)
             } catch {
               return sendJson(res, 503, {
                 error: 'admin_statistics_unavailable',
@@ -6618,12 +6668,27 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
           }
 
           if (req.method === 'GET' && pathname === '/local-admin/jiuyou/captures') {
-            const store = await loadJiuyouCaptureStore()
-            return sendJson(res, 200, {
-              rows: [...store.captures].sort((left, right) => right.createdAt.localeCompare(left.createdAt)),
-              activeJobId: activeJiuyouJobId,
-              defaultPeriod: currentJiuyouPeriod(),
-            })
+            const period = currentJiuyouPeriod()
+            const version = [
+              await fileVersion(LOCAL_JIUYOU_DATABASE),
+              await fileVersion(LOCAL_JIUYOU_CAPTURES_FILE),
+              activeJiuyouJobId ?? '',
+              period.eventMonth,
+              period.weekIndex,
+            ].join('|')
+            let value = jiuyouCapturesResponseCache?.version === version
+              ? jiuyouCapturesResponseCache.value
+              : null
+            if (!value) {
+              const store = await loadJiuyouCaptureStore()
+              value = {
+                rows: [...store.captures].sort((left, right) => right.createdAt.localeCompare(left.createdAt)),
+                activeJobId: activeJiuyouJobId,
+                defaultPeriod: currentJiuyouPeriod(),
+              }
+              jiuyouCapturesResponseCache = { version, value }
+            }
+            return sendJsonCompact(res, 200, value)
           }
 
           const jiuyouCaptureDeleteMatch = pathname.match(/^\/local-admin\/jiuyou\/captures\/([^/]+)$/)
@@ -7792,7 +7857,18 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
                 message: '评级管理只显示当月',
               })
             }
-            return sendJson(res, 200, await loadAdminRatingManagement())
+            const month = currentManualRatingMonth()
+            const accountsVersion = await fileVersion(LOCAL_ACCOUNTS_FILE)
+            const excluded = [...siteAuth.excludedAllianceIds()].sort()
+            // Aggregating thousands of guilds from the history database takes
+            // seconds. Operators switch between admin panels far more often
+            // than a minute, so retain one short-lived snapshot per viewer
+            // policy; fresh DB writes surface after the 20s window at most.
+            const management = await ratingManagementSnapshot.get(
+              `${month}|${accountsVersion}|${excluded.join(',')}`,
+              () => loadAdminRatingManagement(),
+            )
+            return sendJsonCompact(res, 200, management)
           }
 
           if (pathname === '/local-admin/manual-rating/blocks' && req.method === 'GET') {
@@ -8710,7 +8786,7 @@ function apiMiddleware(): HttpMiddleware {
               && (!query || `${row.allianceName} ${row.unionId} ${row.regionName} ${row.regionId}`
                 .toLocaleLowerCase().includes(query))
             ))
-            return sendJson(res, 200, {
+            return sendJsonCompact(res, 200, {
               rows,
               total: rows.length,
               active: allRows.filter((row) => row.status === 'active').length,
@@ -8949,9 +9025,10 @@ function apiMiddleware(): HttpMiddleware {
               sidMin: requestUrl.searchParams.get('sid_min'),
               sidMax: requestUrl.searchParams.get('sid_max'),
             }, mountains)
+            const resolveGuild = createCurrentRegionGuildResolver(catalog)
             const matched = filterAllianceTagRows(
               projectAllianceTagRows(alliances, currentSourceRegionRows(catalog), tagMap, (alliance) => {
-                const current = currentRegionForGuild(catalog, alliance.regionId, alliance.unionId)
+                const current = resolveGuild(alliance.regionId, alliance.unionId)
                 return current ? {
                   id: alliance.regionId,
                   name: current.displayName,
@@ -8961,7 +9038,7 @@ function apiMiddleware(): HttpMiddleware {
               }),
               filter,
             )
-            return sendJson(res, 200, {
+            return sendJsonCompact(res, 200, {
               rows: matched.slice(0, 400),
               total: matched.length,
               selectionDigest: allianceTagSelectionDigest(matched),
