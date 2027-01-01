@@ -52,7 +52,7 @@ describe('MemberTable', () => {
     expect(html).toContain('aria-label="成员排序字段"')
     expect(html).toContain('按战力')
     expect(html).toContain('显示属性')
-    expect(html).toContain('7 项')
+    expect(html).toContain('2 项')
     expect(html).not.toContain('member-attribute-picker__options')
   })
 

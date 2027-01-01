@@ -48,11 +48,18 @@ export function MemberTable({
 }) {
   const [q, setQ] = useState('')
   const [sort, setSort] = useState<{ key: string; asc: boolean }>({ key: 'latest_power', asc: false })
-  const [selectedAttributes, setSelectedAttributes] = useState<Set<string>>(loadMemberAttributeSelection)
+  const [attributeSelection, setAttributeSelection] = useState<{ table: Set<string>; list: Set<string> }>(() => ({
+    table: loadMemberAttributeSelection('table'),
+    list: loadMemberAttributeSelection('list'),
+  }))
   useEffect(() => {
-    saveMemberAttributeSelection(selectedAttributes)
-  }, [selectedAttributes])
+    saveMemberAttributeSelection('table', attributeSelection.table)
+  }, [attributeSelection.table])
+  useEffect(() => {
+    saveMemberAttributeSelection('list', attributeSelection.list)
+  }, [attributeSelection.list])
 
+  const selectedAttributes = view === 'list' ? attributeSelection.list : attributeSelection.table
   const visibleAttributeDefinitions = useMemo(
     () => MEMBER_ATTRIBUTE_OPTIONS.filter(option => selectedAttributes.has(option.key)),
     [selectedAttributes],
@@ -102,13 +109,11 @@ export function MemberTable({
 
   function toggleAttribute(key: string) {
     const next = new Set(selectedAttributes)
-    if (next.has(key)) {
-      next.delete(key)
-      if (sort.key === key) setSort({ key: 'latest_power', asc: false })
-    } else {
-      next.add(key)
-    }
-    setSelectedAttributes(next)
+    const removing = next.has(key)
+    if (removing) next.delete(key)
+    else next.add(key)
+    if (removing && sort.key === key) setSort({ key: 'latest_power', asc: false })
+    setAttributeSelection(current => ({ ...current, [view]: next }))
   }
 
   function th(key: string, label: string) {

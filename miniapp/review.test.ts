@@ -31,8 +31,23 @@ function miniPage(relative: string, dependencies: Record<string, unknown> = {}) 
   } as Record<string, any>
 }
 
+function reviewMemberAttributes() {
+  const format = { module: { exports: {} } }
+  vm.runInNewContext(read('services/format.js'), format)
+  const extra = { module: { exports: {} } }
+  vm.runInNewContext(read('services/extraAttributes.js'), extra)
+  const service = { module: { exports: {} }, exports: {} }
+  vm.runInNewContext(read('services/memberAttributes.js'), {
+    module: service.module, exports: service.module.exports,
+    require: (name: string) => name.endsWith('/format') ? format.module.exports : extra.module.exports,
+  })
+  return service.module.exports
+}
+
 function pageDependencies(overrides: Record<string, unknown> = {}) {
+  const memberAttributes = reviewMemberAttributes()
   return {
+    '../../services/memberAttributes': memberAttributes,
     '../../services/api': { get: vi.fn(async () => ({})), post: vi.fn(async () => ({})) },
     '../../services/auth': {
       ensureLogin: vi.fn(async () => null),

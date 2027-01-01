@@ -4,29 +4,19 @@ const { formatAttrPercent, formatNumber, formatPower, formatTrillionPower } = re
 const theme = require('../../services/theme')
 const share = require('../../services/share')
 const mobileExport = require('../../services/mobileExport')
+const memberAttributes = require('../../services/memberAttributes')
 
 const GUILD_HISTORY_RANGES = [7, 15, 30, 60, 90]
 const RANK_LIMITS = [0, 5, 10, 20, 30]
 const NO_COMPARISON_ALLIANCE = 'none'
 const COMPARISON_VISIBLE_LIMIT = 120
 const MEMBER_VIEW_KEY = 'guild.memberView'
-const MEMBER_ATTRIBUTES = [
-  { key: 'damage_buff', label: '增伤' },
-  { key: 'damage_reduction', label: '减伤' },
-  { key: 'bonus_sum', label: '增减和' },
-  { key: 'strong_spirit', label: '强灵' },
-  { key: 'weak_spirit', label: '弱灵' },
-  { key: 'strong_heal', label: '强疗' },
-  { key: 'weak_heal', label: '弱疗' },
-]
-const MEMBER_SORT_OPTIONS = [
+const BASE_MEMBER_SORT_OPTIONS = [
   { key: 'role_name', label: '角色' },
   { key: 'rate', label: '评级' },
   { key: 'role_level', label: '等级' },
   { key: 'latest_power', label: '战力' },
-  ...MEMBER_ATTRIBUTES,
 ]
-const DEFAULT_MEMBER_SORT = MEMBER_SORT_OPTIONS.findIndex(option => option.key === 'latest_power')
 
 function displayDate(value) {
   if (!value) return '—'
@@ -134,10 +124,7 @@ function normalizeMember(member) {
     rateText: rateLabel(rate),
     hasRate: rate !== null,
     rateClass: rate === null ? 'member-rate' : `member-rate player-rating--${rate}`,
-    attributes: MEMBER_ATTRIBUTES.map(({ key, label }) => {
-      const value = formatAttrPercent(key === 'bonus_sum' ? bonusSum : member[key])
-      return { label, value, compact: String(value).replace(/\.00%$/, '%').replace(/(\.\d)0%$/, '$1%') }
-    }),
+    attributes: memberAttributes.buildMemberAttributes(member),
   }
 }
 
@@ -608,12 +595,17 @@ Page({
     members: [],
     visibleMembers: [],
     memberView: 'list',
-    memberSortOptions: MEMBER_SORT_OPTIONS,
-    memberSortIndex: DEFAULT_MEMBER_SORT,
-    memberExtraIndex: -1,
+    memberSortOptions: [],
+    memberSortLabel: '战力',
     memberQuery: '',
     memberSortField: 'latest_power',
     memberSortDirection: 'desc',
+    memberAttributesOpen: false,
+    memberSortOpen: false,
+    memberAttributeGroups: [],
+    memberAttributeCount: 0,
+    memberVisibleAttributes: [],
+    memberTableWidth: 944,
     departed: [],
     joined: [],
     changes: { days: 30, joined: 0, left: 0 },
@@ -666,6 +658,7 @@ Page({
     try {
       if (wx.getStorageSync(MEMBER_VIEW_KEY) === 'table') this.setData({ memberView: 'table' })
     } catch { /* Storage is optional; use the compact view. */ }
+    this.ensureMemberAttributeSelections()
     this._pointsVisit = api.newVisit?.()
     this._regionId = Number(options.regionId)
     this._unionId = String(options.unionId || '')
@@ -727,6 +720,8 @@ Page({
         memberQuery: '',
         memberSortField: 'latest_power',
         memberSortDirection: 'desc',
+        memberAttributesOpen: false,
+        memberSortOpen: false,
       }, () => {
          this.applyMemberFilters()
          this.drawCharts()
@@ -808,7 +803,7 @@ Page({
   selectMemberView(event) {
     const view = event.currentTarget.dataset.view
     if ((view !== 'list' && view !== 'table') || view === this.data.memberView) return
-    this.setData({ memberView: view })
+    this.setData({ memberView: view, memberAttributesOpen: false, memberSortOpen: false }, () => this.applyMemberFilters())
     try { wx.setStorageSync(MEMBER_VIEW_KEY, view) } catch { /* Keep the choice for this page. */ }
   },
 
@@ -818,14 +813,53 @@ Page({
     this.setData({ activeTab: tab })
   },
 
+  ensureMemberAttributeSelections() {
+    if (this._memberAttributeSelections) return this._memberAttributeSelections
+    const readStorage = (key) => {
+      try {
+        return typeof wx !== 'undefined' && typeof wx.getStorageSync === 'function' ? wx.getStorageSync(key) : undefined
+      } catch {
+        return undefined
+      }
+    }
+    this._memberAttributeSelections = {
+      table: memberAttributes.loadSelection('table', readStorage),
+      list: memberAttributes.loadSelection('list', readStorage),
+    }
+    return this._memberAttributeSelections
+  },
+
+  memberAttributeState() {
+    const selections = this.ensureMemberAttributeSelections()
+    const view = this.data.memberView === 'table' ? 'table' : 'list'
+    const selected = selections[view]
+    const visibleAttributes = memberAttributes.MEMBER_ATTRIBUTE_DEFINITIONS
+      .filter((definition) => selected.has(definition.key))
+      .map(({ key, label }) => ({ key, label }))
+    const sortOptions = [...BASE_MEMBER_SORT_OPTIONS, ...visibleAttributes]
+    const requestedField = String(this.data.memberSortField || 'latest_power')
+    const requestedDirection = this.data.memberSortDirection === 'asc' ? 'asc' : 'desc'
+    const activeSort = sortOptions.find((option) => option.key === requestedField)
+    const sortField = activeSort ? activeSort.key : 'latest_power'
+    const sortDirection = activeSort ? requestedDirection : 'desc'
+    const sortLabel = (activeSort || BASE_MEMBER_SORT_OPTIONS.find(option => option.key === 'latest_power')).label
+    return {
+      view, selected, visibleAttributes, sortOptions, sortField, sortDirection, sortLabel,
+      groups: memberAttributes.MEMBER_ATTRIBUTE_GROUPS.map((group) => ({
+        id: group.id,
+        name: group.name,
+        options: group.options.map(({ key, label }) => ({ key, label, checked: selected.has(key) })),
+      })),
+      count: selected.size,
+      tableWidth: 664 + visibleAttributes.length * 140,
+    }
+  },
+
   applyMemberFilters() {
     const query = String(this.data.memberQuery || '').trim().toLowerCase()
-    const selectedIndex = MEMBER_SORT_OPTIONS.findIndex(option => option.key === this.data.memberSortField)
-    const memberSortIndex = selectedIndex < 0 ? DEFAULT_MEMBER_SORT : selectedIndex
-    const sortField = MEMBER_SORT_OPTIONS[memberSortIndex].key
-    // The first two attributes (增伤、减伤) are always visible in compact rows.
-    const memberExtraIndex = MEMBER_ATTRIBUTES.findIndex((option, index) => index >= 2 && option.key === sortField)
-    const sortDirection = this.data.memberSortDirection === 'asc' ? 'asc' : 'desc'
+    const state = this.memberAttributeState()
+    const sortField = state.sortField
+    const sortDirection = state.sortDirection
     const multiplier = sortDirection === 'asc' ? 1 : -1
     const visibleMembers = [...(this.data.members || [])]
       .filter((member) => !query || String(member.role_name || '').toLowerCase().includes(query))
@@ -843,18 +877,76 @@ Page({
           }
           return (leftRate - rightRate) * multiplier
         }
-        return (numeric(left[sortField]) - numeric(right[sortField])) * multiplier
+        if (sortField === 'role_level') return (numeric(left.role_level) - numeric(right.role_level)) * multiplier
+        if (memberAttributes.isMemberAttributeKey(sortField)) {
+          const leftValue = memberAttributes.attributeSortValue(left, sortField)
+          const rightValue = memberAttributes.attributeSortValue(right, sortField)
+          if (leftValue == null || rightValue == null) {
+            if (leftValue === rightValue) return 0
+            return leftValue == null ? 1 : -1
+          }
+          return memberAttributes.compareAttributeValues(leftValue, rightValue) * multiplier
+        }
+        return 0
       })
-    this.setData({ visibleMembers, memberSortIndex, memberExtraIndex })
+      .map((member) => ({
+        ...member,
+        visibleAttributes: (member.attributes || []).filter((attribute) => state.selected.has(attribute.key)),
+      }))
+    this.setData({
+      visibleMembers,
+      memberAttributeGroups: state.groups,
+      memberAttributeCount: state.count,
+      memberVisibleAttributes: state.visibleAttributes,
+      memberSortOptions: state.sortOptions,
+      memberSortField: state.sortField,
+      memberSortDirection: state.sortDirection,
+      memberSortLabel: state.sortLabel,
+      memberTableWidth: state.tableWidth,
+    })
   },
 
   onMemberQuery(event) {
     this.setData({ memberQuery: String(event.detail.value || '') }, () => this.applyMemberFilters())
   },
 
-  onMemberSortPick(event) {
-    const option = MEMBER_SORT_OPTIONS[Number(event.detail.value)]
-    if (option && option.key !== this.data.memberSortField) this.setMemberSort(option.key)
+  toggleMemberAttributePicker() {
+    this.setData({ memberAttributesOpen: !this.data.memberAttributesOpen, memberSortOpen: false })
+  },
+
+  toggleMemberSortMenu() {
+    if (this.data.memberView !== 'list') return
+    this.setData({ memberSortOpen: !this.data.memberSortOpen, memberAttributesOpen: false })
+  },
+
+  closeMemberPopovers() {
+    if (!this.data.memberAttributesOpen && !this.data.memberSortOpen) return
+    this.setData({ memberAttributesOpen: false, memberSortOpen: false })
+  },
+
+  keepPopoverOpen() {},
+
+  toggleMemberAttribute(event) {
+    const key = event.currentTarget.dataset.key
+    if (!memberAttributes.isMemberAttributeKey(key)) return
+    const selections = this.ensureMemberAttributeSelections()
+    const view = this.data.memberView === 'table' ? 'table' : 'list'
+    const selected = selections[view]
+    const next = new Set(selected)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    selections[view] = next
+    if (typeof wx !== 'undefined' && typeof wx.setStorageSync === 'function') {
+      memberAttributes.saveSelection(view, next, (storageKey, keys) => wx.setStorageSync(storageKey, keys))
+    }
+    this.applyMemberFilters()
+  },
+
+  selectMemberSortOption(event) {
+    const key = event.currentTarget.dataset.key
+    if (!this.data.memberSortOptions.some((option) => option.key === key)) return
+    this.setData({ memberSortOpen: false })
+    if (key !== this.data.memberSortField) this.setMemberSort(key)
   },
 
   toggleMemberSort(event) {
@@ -862,11 +954,11 @@ Page({
   },
 
   setMemberSort(sortField) {
-    if (!MEMBER_SORT_OPTIONS.some(option => option.key === sortField)) return
+    if (!this.memberAttributeState().sortOptions.some(option => option.key === sortField)) return
     const memberSortDirection = this.data.memberSortField === sortField
       ? (this.data.memberSortDirection === 'asc' ? 'desc' : 'asc')
       : (sortField === 'role_name' ? 'asc' : 'desc')
-    this.setData({ memberSortField: sortField, memberSortDirection }, () => this.applyMemberFilters())
+    this.setData({ memberSortField: sortField, memberSortDirection, memberSortOpen: false }, () => this.applyMemberFilters())
   },
 
   openMember(event) {

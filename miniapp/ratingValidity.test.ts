@@ -31,6 +31,20 @@ function loadPage(sourcePath: string, apiGet: (requestPath: string) => Promise<u
           formatRawAttributeValue: (value: unknown) => String(value),
         }
       }
+      if (request.endsWith('/memberAttributes')) {
+        const extra = { module: { exports: {} } }
+        vm.runInNewContext(fs.readFileSync(path.join(miniappRoot, 'services/extraAttributes.js'), 'utf8'), extra)
+        const service = { module: { exports: {} }, exports: {} }
+        const formatMock = {
+          formatAttrPercent: (value: unknown) => value == null ? '—' : `${Number(value) / 10}%`,
+          formatRawAttributeValue: (value: unknown) => String(value),
+        }
+        vm.runInNewContext(fs.readFileSync(path.join(miniappRoot, 'services/memberAttributes.js'), 'utf8'), {
+          module: service.module, exports: service.module.exports,
+          require: (name: string) => name.endsWith('/format') ? formatMock : extra.module.exports,
+        })
+        return service.module.exports
+      }
       if (request.endsWith('/theme')) return { syncPage: () => undefined }
       if (request.endsWith('/share')) return { createShareMessage: () => ({}) }
       return {}

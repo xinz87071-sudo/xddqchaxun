@@ -13,11 +13,16 @@ function page(route: string, get = vi.fn(), identity: any = { bound: true, siteU
   vm.runInNewContext(read('./services/playerCompareChart.js'), { module: playerCompareChart })
   const extraAttributes = { exports: {} }
   vm.runInNewContext(read('./services/extraAttributes.js'), { module: extraAttributes })
+  const memberAttributes = { exports: {} }
+  vm.runInNewContext(read('./services/memberAttributes.js'), {
+    module: memberAttributes, exports: memberAttributes.exports,
+    require: (name: string) => name.endsWith('/format') ? format.exports : extraAttributes.exports,
+  })
   const deps: Record<string, object> = {
     api: { get, post: async (_path: string, body: unknown) => body },
     auth: { ensureLogin: async () => identity, readStoredIdentity: () => identity }, theme: { syncPage() {} }, format: format.exports,
     share: { createShareMessage: () => ({ title: '问鼎台', path: '/pages/index/index' }) }, mobileExport: exporter, crossRegionCards: crossRegionCards.exports, playerCompareChart: playerCompareChart.exports,
-    extraAttributes: extraAttributes.exports,
+    extraAttributes: extraAttributes.exports, memberAttributes: memberAttributes.exports,
   }
   vm.runInNewContext(read(`./pages/${route}/index.js`), {
     Page: (value: object) => { definition = value }, wx,

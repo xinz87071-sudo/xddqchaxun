@@ -97,7 +97,9 @@ export const MEMBER_ATTRIBUTE_OPTIONS: readonly MemberAttributeDefinition[] = [
 
 const optionsByKey = new Map(MEMBER_ATTRIBUTE_OPTIONS.map(option => [option.key, option]))
 
-export const DEFAULT_VISIBLE_MEMBER_ATTRIBUTE_KEYS = [
+export type MemberAttributeView = 'table' | 'list'
+
+export const DEFAULT_TABLE_MEMBER_ATTRIBUTE_KEYS = [
   'damage_buff',
   'damage_reduction',
   'bonus_sum',
@@ -105,6 +107,11 @@ export const DEFAULT_VISIBLE_MEMBER_ATTRIBUTE_KEYS = [
   'weak_spirit',
   'strong_heal',
   'weak_heal',
+] as const
+
+export const DEFAULT_LIST_MEMBER_ATTRIBUTE_KEYS = [
+  'damage_buff',
+  'damage_reduction',
 ] as const
 
 export const MEMBER_ATTRIBUTE_GROUPS: readonly MemberAttributeGroup[] = [
@@ -158,10 +165,18 @@ export function compareMemberAttributeValues(left: string, right: string): numbe
 
 const STORAGE_KEY = 'wendingtai.member-attribute-columns.v1'
 
-export function loadMemberAttributeSelection(): Set<string> {
-  if (typeof window === 'undefined') return new Set(DEFAULT_VISIBLE_MEMBER_ATTRIBUTE_KEYS)
+function defaultMemberAttributeKeys(view: MemberAttributeView): readonly string[] {
+  return view === 'list' ? DEFAULT_LIST_MEMBER_ATTRIBUTE_KEYS : DEFAULT_TABLE_MEMBER_ATTRIBUTE_KEYS
+}
+
+function memberAttributeStorageKey(view: MemberAttributeView) {
+  return `${STORAGE_KEY}.${view}`
+}
+
+export function loadMemberAttributeSelection(view: MemberAttributeView = 'table'): Set<string> {
+  if (typeof window === 'undefined') return new Set(defaultMemberAttributeKeys(view))
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
+    const raw = window.localStorage.getItem(memberAttributeStorageKey(view))
     if (raw != null) {
       const parsed: unknown = JSON.parse(raw)
       if (Array.isArray(parsed)) {
@@ -169,12 +184,12 @@ export function loadMemberAttributeSelection(): Set<string> {
       }
     }
   } catch { /* Storage is optional; fall back to the default columns. */ }
-  return new Set(DEFAULT_VISIBLE_MEMBER_ATTRIBUTE_KEYS)
+  return new Set(defaultMemberAttributeKeys(view))
 }
 
-export function saveMemberAttributeSelection(keys: Iterable<string>): void {
+export function saveMemberAttributeSelection(view: MemberAttributeView, keys: Iterable<string>): void {
   if (typeof window === 'undefined') return
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify([...keys]))
+    window.localStorage.setItem(memberAttributeStorageKey(view), JSON.stringify([...keys]))
   } catch { /* Storage is optional. */ }
 }

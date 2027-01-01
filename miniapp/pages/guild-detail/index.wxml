@@ -1,4 +1,4 @@
-<page-meta page-style="{{memberTarget || comparisonOpen || ratingDialogOpen ? 'overflow:hidden;' : ''}}" />
+<page-meta page-style="{{memberTarget || comparisonOpen || ratingDialogOpen || memberAttributesOpen ? 'overflow:hidden;' : ''}}" />
 <template name="member-power">
   <view class="member-compact__power">{{item.powerValue}}<text wx:if="{{item.powerUnit}}">{{item.powerUnit}}</text></view>
 </template>
@@ -184,18 +184,31 @@
           </view>
         </view>
         <view wx:if="{{activeTab === 'active'}}" class="{{memberView === 'list' ? 'member-plain' : 'surface member-list'}}">
-          <view class="{{memberView === 'list' ? 'member-plain__tools' : 'member-list-controls'}}">
-            <icon wx:if="{{memberView === 'list'}}" type="search" size="15" color="#708187" />
+          <view wx:if="{{memberView === 'list'}}" class="member-plain__tools">
+            <icon type="search" size="15" color="#708187" />
             <input class="member-search" value="{{memberQuery}}" placeholder="检索成员" bindinput="onMemberQuery" />
-            <block wx:if="{{memberView === 'list'}}">
-              <picker mode="selector" range="{{memberSortOptions}}" range-key="label" value="{{memberSortIndex}}" bindchange="onMemberSortPick">
-                <view class="member-plain__field">按{{memberSortOptions[memberSortIndex].label}}<text>⌄</text></view>
-              </picker>
+          </view>
+          <view wx:else class="member-list-controls">
+            <input class="member-search" value="{{memberQuery}}" placeholder="检索成员" bindinput="onMemberQuery" />
+            <view class="member-list-controls__footer">
+              <text class="member-list-count">显示 {{visibleMembers.length}} / {{members.length}} 人</text>
+              <button class="member-attribute-trigger" aria-label="显示属性" bindtap="toggleMemberAttributePicker"><text aria-hidden="true">☷</text><text>显示属性</text><text class="tone-muted">{{memberAttributeCount}} 项</text></button>
+            </view>
+          </view>
+          <view wx:if="{{memberView === 'list'}}" class="member-plain__toolbar">
+            <text wx:if="{{memberQuery}}" class="member-plain__count">显示 {{visibleMembers.length}} / {{members.length}} 人</text>
+            <view class="member-plain__actions">
+              <button class="member-attribute-trigger" aria-label="显示属性" bindtap="toggleMemberAttributePicker"><text aria-hidden="true">☷</text><text>显示属性</text><text class="tone-muted">{{memberAttributeCount}} 项</text></button>
+              <view class="member-sort-control">
+                <button class="member-plain__field member-sort-trigger" aria-label="成员排序字段" bindtap="toggleMemberSortMenu"><text>按{{memberSortLabel}}</text><text aria-hidden="true">⌄</text></button>
+                <view wx:if="{{memberSortOpen}}" class="member-sort-menu" catchtap="keepPopoverOpen">
+                  <button wx:for="{{memberSortOptions}}" wx:key="key" class="member-sort-option {{item.key === memberSortField ? 'is-selected' : ''}}" data-key="{{item.key}}" aria-label="按{{item.label}}{{item.key === memberSortField ? '，已选' : ''}}" bindtap="selectMemberSortOption"><text>按{{item.label}}</text><text wx:if="{{item.key === memberSortField}}">✓</text></button>
+                </view>
+              </view>
               <button class="member-plain__direction" data-sort-key="{{memberSortField}}" bindtap="toggleMemberSort">{{memberSortDirection === 'asc' ? '↑ 升序' : '↓ 降序'}}</button>
-            </block>
+            </view>
           </view>
           <block wx:if="{{memberView === 'list'}}">
-            <view wx:if="{{memberQuery}}" class="member-plain__count">显示 {{visibleMembers.length}} / {{members.length}} 人</view>
             <button wx:for="{{visibleMembers}}" wx:key="id" class="member-compact" hover-class="member-compact--pressed" data-member="{{item}}" bindtap="openMember">
               <text class="member-compact__rank {{index < 3 ? 'member-compact__rank--top' : ''}}">{{index + 1}}</text>
               <view class="member-compact__identity">
@@ -203,35 +216,27 @@
                 <text wx:if="{{item.hasRate}}" class="{{item.rateClass}}">{{item.rateText}}</text>
               </view>
               <template is="member-power" data="{{item}}" />
-              <view class="member-compact__stats {{memberExtraIndex >= 0 ? 'member-compact__stats--extra' : ''}}">
+              <view class="member-compact__stats">
                 <text>Lv.{{item.role_level || item.levelText}}</text>
-                <text>增伤 {{item.attributes[0].compact}}</text>
-                <text>减伤 {{item.attributes[1].compact}}</text>
-                <text wx:if="{{memberExtraIndex >= 0}}">{{item.attributes[memberExtraIndex].label}} {{item.attributes[memberExtraIndex].compact}}</text>
+                <text wx:for="{{item.visibleAttributes}}" wx:for-item="attribute" wx:key="key">{{attribute.label}} {{attribute.compact}}</text>
               </view>
             </button>
             <view wx:if="{{!visibleMembers.length}}" class="empty">暂无匹配成员</view>
           </block>
           <scroll-view wx:else scroll-x enable-flex class="member-table-scroll">
-            <view class="member-table">
+            <view class="member-table" style="width:{{memberTableWidth}}rpx">
               <view class="member-table__header">
                 <button class="member-table__cell member-table__cell--name member-table__header-button" data-sort-key="role_name" bindtap="toggleMemberSort"><text>角色</text><text class="member-table__sort-indicator">{{memberSortField === 'role_name' ? (memberSortDirection === 'asc' ? '↑' : '↓') : '↕'}}</text></button>
                 <button class="member-table__cell member-table__cell--rating member-table__header-button" data-sort-key="rate" bindtap="toggleMemberSort"><text>评级</text><text class="member-table__sort-indicator">{{memberSortField === 'rate' ? (memberSortDirection === 'asc' ? '↑' : '↓') : '↕'}}</text></button>
                 <button class="member-table__cell member-table__cell--level member-table__header-button" data-sort-key="role_level" bindtap="toggleMemberSort"><text>等级</text><text class="member-table__sort-indicator">{{memberSortField === 'role_level' ? (memberSortDirection === 'asc' ? '↑' : '↓') : '↕'}}</text></button>
                 <button class="member-table__cell member-table__cell--power member-table__header-button" data-sort-key="latest_power" bindtap="toggleMemberSort"><text>战力</text><text class="member-table__sort-indicator">{{memberSortField === 'latest_power' ? (memberSortDirection === 'asc' ? '↑' : '↓') : '↕'}}</text></button>
-                <button class="member-table__cell member-table__cell--attribute member-table__header-button" data-sort-key="damage_buff" bindtap="toggleMemberSort"><text>增伤</text><text class="member-table__sort-indicator">{{memberSortField === 'damage_buff' ? (memberSortDirection === 'asc' ? '↑' : '↓') : '↕'}}</text></button>
-                <button class="member-table__cell member-table__cell--attribute member-table__header-button" data-sort-key="damage_reduction" bindtap="toggleMemberSort"><text>减伤</text><text class="member-table__sort-indicator">{{memberSortField === 'damage_reduction' ? (memberSortDirection === 'asc' ? '↑' : '↓') : '↕'}}</text></button>
-                <button class="member-table__cell member-table__cell--attribute member-table__header-button" data-sort-key="bonus_sum" bindtap="toggleMemberSort"><text>增减和</text><text class="member-table__sort-indicator">{{memberSortField === 'bonus_sum' ? (memberSortDirection === 'asc' ? '↑' : '↓') : '↕'}}</text></button>
-                <button class="member-table__cell member-table__cell--attribute member-table__header-button" data-sort-key="strong_spirit" bindtap="toggleMemberSort"><text>强灵</text><text class="member-table__sort-indicator">{{memberSortField === 'strong_spirit' ? (memberSortDirection === 'asc' ? '↑' : '↓') : '↕'}}</text></button>
-                <button class="member-table__cell member-table__cell--attribute member-table__header-button" data-sort-key="weak_spirit" bindtap="toggleMemberSort"><text>弱灵</text><text class="member-table__sort-indicator">{{memberSortField === 'weak_spirit' ? (memberSortDirection === 'asc' ? '↑' : '↓') : '↕'}}</text></button>
-                <button class="member-table__cell member-table__cell--attribute member-table__header-button" data-sort-key="strong_heal" bindtap="toggleMemberSort"><text>强疗</text><text class="member-table__sort-indicator">{{memberSortField === 'strong_heal' ? (memberSortDirection === 'asc' ? '↑' : '↓') : '↕'}}</text></button>
-                <button class="member-table__cell member-table__cell--attribute member-table__header-button" data-sort-key="weak_heal" bindtap="toggleMemberSort"><text>弱疗</text><text class="member-table__sort-indicator">{{memberSortField === 'weak_heal' ? (memberSortDirection === 'asc' ? '↑' : '↓') : '↕'}}</text></button>
+                <button wx:for="{{memberVisibleAttributes}}" wx:key="key" class="member-table__cell member-table__cell--attribute member-table__header-button" data-sort-key="{{item.key}}" bindtap="toggleMemberSort" aria-label="按{{item.label}}排序"><text>{{item.label}}</text><text class="member-table__sort-indicator">{{memberSortField === item.key ? (memberSortDirection === 'asc' ? '↑' : '↓') : '↕'}}</text></button>
               </view>
               <button wx:for="{{visibleMembers}}" wx:key="id" data-member="{{item}}" class="member-table__row" bindtap="openMember">
                 <view class="member-table__cell member-table__cell--name"><strong>{{item.role_name}}</strong><text>Lv.{{item.levelText}}</text></view>
                 <view class="member-table__cell member-table__cell--rating"><text wx:if="{{item.hasRate}}" class="{{item.rateClass}}">{{item.rateText}}</text><text wx:else>—</text></view>
                 <text class="member-table__cell member-table__cell--level">{{item.levelText}}</text><text class="member-table__cell member-table__cell--power">{{item.powerText}}</text>
-                <text wx:for="{{item.attributes}}" wx:key="label" class="member-table__cell member-table__cell--attribute">{{item.value}}</text>
+                <text wx:for="{{item.visibleAttributes}}" wx:for-item="attribute" wx:key="key" class="member-table__cell member-table__cell--attribute">{{attribute.value}}</text>
               </button>
               <view wx:if="{{!visibleMembers.length}}" class="empty">暂无匹配成员</view>
             </view>
@@ -298,6 +303,20 @@
       <input class="comparison-search" password value="{{ratingPassword}}" placeholder="游戏密码" bindinput="onRatingPasswordInput" />
       <button class="button-primary" loading="{{ratingSubmitting}}" disabled="{{ratingSubmitting}}" bindtap="submitRatingAccount">加入采集账号池</button>
     </view>
+  </view>
+  <view wx:if="{{memberAttributesOpen || memberSortOpen}}" class="member-popover-dismiss" bindtap="closeMemberPopovers"></view>
+  <view wx:if="{{memberAttributesOpen}}" class="member-attribute-panel" catchtap="keepPopoverOpen">
+    <view class="member-attribute-panel__title"><text>显示属性</text><button class="member-attribute-close" aria-label="关闭显示属性" bindtap="closeMemberPopovers">×</button></view>
+    <scroll-view scroll-y class="member-attribute-scroll">
+      <view wx:for="{{memberAttributeGroups}}" wx:key="id" class="member-attribute-group">
+        <text class="member-attribute-group-title">{{item.name}}</text>
+        <view class="member-attribute-options">
+          <button wx:for="{{item.options}}" wx:for-item="option" wx:key="key" data-key="{{option.key}}" class="member-attribute-option {{option.checked ? 'is-checked' : ''}}" aria-label="{{option.label}}{{option.checked ? '，已选' : '，未选'}}" bindtap="toggleMemberAttribute">
+            <view class="member-checkbox {{option.checked ? 'checked' : ''}}" aria-hidden="true">{{option.checked ? '✓' : ''}}</view><text>{{option.label}}</text>
+          </button>
+        </view>
+      </view>
+    </scroll-view>
   </view>
 </view>
 <member-dialog wx:if="{{memberTarget}}" target="{{memberTarget}}" bind:close="closeMember" />

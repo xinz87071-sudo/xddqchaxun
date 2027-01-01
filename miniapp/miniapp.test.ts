@@ -78,6 +78,17 @@ function miniPage(relative: string, dependencies: Record<string, unknown> = {}) 
         vm.runInNewContext(read('services/crossRegionCards.js'), service)
         return service.module.exports
       }
+      if (request === '../../services/memberAttributes') {
+        const service = { module: { exports: {} }, exports: {} }
+        const format = dependencies['../../services/format'] || miniFormatters()
+        const extra = { module: { exports: {} } }
+        vm.runInNewContext(read('services/extraAttributes.js'), extra)
+        vm.runInNewContext(read('services/memberAttributes.js'), {
+          module: service.module, exports: service.module.exports,
+          require: (name: string) => name.endsWith('/format') ? format : extra.module.exports,
+        })
+        return service.module.exports
+      }
       return {}
     },
   }
@@ -1283,9 +1294,14 @@ describe('miniapp project', () => {
     expect(guildView).toContain('class="surface comparison-list"')
     expect(guildView).not.toContain('<button wx:for="{{comparisonVisible}}"')
     expect(guildView).toContain('wx:if="{{!comparisonOpen && !ratingDialogOpen && !memberTarget}}"')
-    expect(guildStyles).toContain('.member-table { width: 1644rpx; min-width: 1644rpx; }')
+    expect(guildStyles).toContain('.member-table { min-width: 100%; }')
+    expect(guildView).toContain('style="width:{{memberTableWidth}}rpx"')
     expect(guildStyles).toContain('.member-table__header, .member-table__row { display: flex !important; flex-wrap: nowrap;')
     expect(guildStyles).toContain('.member-table__cell--attribute { flex: 0 0 140rpx; }')
+    expect(guildStyles).toContain('.member-attribute-panel {')
+    expect(guildStyles).toContain('.member-sort-menu {')
+    expect(guildView).toContain('bindtap="toggleMemberAttributePicker"')
+    expect(guildView).toContain('bindtap="toggleMemberAttribute"')
     expect(guildStyles).toContain('.comparison-mask--center')
     expect(guildStyles).toContain('.comparison-filter-panel, .comparison-result-scroll { flex: 1;')
     expect(guildStyles).toContain('.guild-rating-action, .chart-actions .detail-outline-action, .comparison-confirm button')
@@ -1725,7 +1741,12 @@ describe('guild member layouts', () => {
     expect(open('three').data.memberView).toBe('list')
     const view = read('pages/guild-detail/index.wxml')
     expect(view).toContain("memberView === 'list' ? 'member-plain' : 'surface member-list'")
-    expect(view).toContain('bindchange="onMemberSortPick"')
+    expect(view).toContain('aria-label="成员排序字段"')
+    expect(view).toContain('bindtap="toggleMemberSortMenu"')
+    expect(view).toContain('bindtap="selectMemberSortOption"')
+    expect(view).toContain('bindtap="toggleMemberAttributePicker"')
+    expect(view).toContain('bindtap="toggleMemberAttribute"')
+    expect(view).not.toContain('<picker mode="selector"')
     expect(view).toMatch(/class="member-compact"[^>]*bindtap="openMember"/)
     expect(view).toContain('is="member-history" data="{{rows: joined, isJoined: true, memberView}}"')
     expect(view).toContain('is="member-history" data="{{rows: departed, isJoined: false, memberView}}"')
@@ -1755,16 +1776,26 @@ describe('guild member layouts', () => {
     expect(host.data.members[0].rateText).toBe('云游')
     expect(host.data.members[2]).toMatchObject({ powerValue: '75.43', powerUnit: '万亿', hasRate: false })
     host.onMemberQuery({ detail: { value: '青' } })
-    host.onMemberSortPick({ detail: { value: '4' } })
-    expect(ids()).toEqual(['a', 'b'])
+    expect(host.data.memberAttributeCount).toBe(2)
+    expect(host.data.memberVisibleAttributes.map((item: { label: string }) => item.label)).toEqual(['增伤', '减伤'])
     host.selectMemberView(tap({ view: 'table' }))
     host.toggleMemberSort(tap({ sortKey: 'damage_buff' }))
     host.selectMemberView(tap({ view: 'list' }))
-    expect(host.data).toMatchObject({ memberQuery: '青', memberSortIndex: 4, memberSortDirection: 'asc', memberExtraIndex: -1 })
+    expect(host.data).toMatchObject({ memberQuery: '青', memberSortField: 'damage_buff', memberSortDirection: 'desc', memberSortLabel: '增伤' })
+    expect(ids()).toEqual(['a', 'b'])
+    host.toggleMemberSort(tap({ sortKey: 'damage_buff' }))
     expect(ids()).toEqual(['b', 'a'])
-    host.onMemberSortPick({ detail: { value: 9 } })
+    host.toggleMemberAttributePicker()
+    expect(host.data.memberAttributesOpen).toBe(true)
+    host.toggleMemberAttribute(tap({ key: 'strong_heal' }))
+    expect(host.data.memberAttributeCount).toBe(3)
+    host.toggleMemberAttributePicker()
+    host.toggleMemberSortMenu()
+    expect(host.data.memberSortOpen).toBe(true)
+    host.selectMemberSortOption(tap({ key: 'strong_heal' }))
+    expect(host.data.memberSortOpen).toBe(false)
     expect(host.data.memberSortField).toBe('strong_heal')
-    expect(host.data.visibleMembers[0].attributes[host.data.memberExtraIndex]).toMatchObject({ label: '强疗', compact: '25%' })
+    expect(host.data.visibleMembers[0].visibleAttributes.find((item: { key: string }) => item.key === 'strong_heal')).toMatchObject({ label: '强疗', compact: '25%' })
     host.openMember(tap({ member: host.data.visibleMembers[0] }))
     expect(host.data.memberTarget).toMatchObject({ memberId: 'b', visit: 'sample-visit' })
     host.closeMember()
@@ -1773,6 +1804,76 @@ describe('guild member layouts', () => {
       expect(host.data).toMatchObject({ activeTab: tab, memberView: 'list', memberQuery: '青', memberSortField: 'strong_heal' })
     }
     expect(requests).toEqual(['/api/mini/data/cross/8/union/one'])
+  })
+
+  it('offers the same display-attribute picker in both member views with independent defaults and saved selections', async () => {
+    const saved = new Map<string, unknown>()
+    const host = detailHost('guild-detail/index', {
+      __wx: {
+        getStorageSync: (key: string) => saved.get(key),
+        setStorageSync: (key: string, value: unknown) => saved.set(key, value),
+      },
+      '../../services/auth': { ensureLogin: async () => undefined },
+      '../../services/api': { get: async () => ({
+        access: { pointsRead: true }, guild: { has_rating: true },
+        members: [
+          { id: 'a', role_name: '甲', latest_power: '100', rate: 4, damage_buff: 21410, damage_reduction: 21131,
+            parry: '1200', extra_attributes: { attack: '9999', crit: '1234' } },
+          { id: 'b', role_name: '乙', latest_power: '200', rate: 0, damage_buff: 11003, damage_reduction: 0, extra_attributes: { attack: '8888' } },
+        ],
+      }) },
+    })
+    Object.assign(host, { _regionId: 8, _unionId: 'one', _pointsVisit: '', drawCharts() {}, loadHistory() {} })
+    await host.load()
+    expect(host.data.memberAttributeCount).toBe(2)
+    expect(host.data.memberAttributeGroups).toHaveLength(9)
+    expect(host.data.memberAttributeGroups.reduce((sum: number, group: { options: unknown[] }) => sum + group.options.length, 0)).toBe(59)
+    expect(host.data.memberVisibleAttributes.map((item: { label: string }) => item.label)).toEqual(['增伤', '减伤'])
+    expect(host.data.visibleMembers[0].visibleAttributes).toHaveLength(2)
+    expect(host.data.memberTableWidth).toBe(944)
+    expect(host.data.memberSortOptions.map((item: { key: string }) => item.key)).toEqual([
+      'role_name', 'rate', 'role_level', 'latest_power', 'damage_buff', 'damage_reduction',
+    ])
+    host.toggleMemberAttributePicker()
+    host.toggleMemberAttribute(tap({ key: 'parry' }))
+    host.toggleMemberAttribute(tap({ key: 'extra.attack' }))
+    host.toggleMemberAttribute(tap({ key: 'extra.crit' }))
+    expect(host.data.memberAttributeCount).toBe(5)
+    expect(saved.get('guild.memberAttributes.list')).toEqual(
+      expect.arrayContaining(['damage_buff', 'damage_reduction', 'parry', 'extra.attack', 'extra.crit']),
+    )
+    const first = host.data.visibleMembers.find((member: { id: string }) => member.id === 'a')
+    expect(first.visibleAttributes.find((item: { key: string }) => item.key === 'parry')).toMatchObject({ label: '格挡', value: '1200', compact: '1200' })
+    expect(first.visibleAttributes.find((item: { key: string }) => item.key === 'extra.attack')).toMatchObject({ label: '攻击', value: '9999' })
+    expect(first.visibleAttributes.find((item: { key: string }) => item.key === 'extra.crit')).toMatchObject({ label: '暴击', value: '123.4%' })
+
+    host.selectMemberView(tap({ view: 'table' }))
+    expect(host.data.memberAttributeCount).toBe(7)
+    expect(host.data.memberVisibleAttributes.map((item: { label: string }) => item.label)).toEqual([
+      '增伤', '减伤', '增减和', '强灵', '弱灵', '强疗', '弱疗',
+    ])
+    expect(host.data.memberTableWidth).toBe(1644)
+    expect(host.data.visibleMembers[0].visibleAttributes).toHaveLength(7)
+    expect(host.data.memberSortOptions.some((item: { key: string }) => item.key === 'parry')).toBe(false)
+    host.toggleMemberAttribute(tap({ key: 'parry' }))
+    expect(host.data.memberAttributeCount).toBe(8)
+    expect(saved.get('guild.memberAttributes.table')).toEqual(expect.arrayContaining(['parry']))
+    expect(host.data.memberSortOptions.some((item: { key: string }) => item.key === 'parry')).toBe(true)
+    host.toggleMemberSort(tap({ sortKey: 'parry' }))
+    expect(host.data.memberSortField).toBe('parry')
+    expect(host.data.visibleMembers[0]).toMatchObject({ id: 'a' })
+    host.toggleMemberAttribute(tap({ key: 'parry' }))
+    expect(host.data.memberSortField).toBe('latest_power')
+    expect(host.data.memberSortDirection).toBe('desc')
+
+    host.selectMemberView(tap({ view: 'list' }))
+    expect(host.data.memberAttributeCount).toBe(5)
+    expect(host.data.memberSortField).toBe('latest_power')
+    const second = host.data.visibleMembers.find((member: { id: string }) => member.id === 'b')
+    expect(second.visibleAttributes.find((item: { key: string }) => item.key === 'parry')).toMatchObject({ value: '—' })
+    host.toggleMemberAttributePicker()
+    host.closeMemberPopovers()
+    expect(host.data.memberAttributesOpen).toBe(false)
   })
 })
 

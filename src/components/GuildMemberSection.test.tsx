@@ -72,6 +72,7 @@ describe('GuildMemberSection', () => {
     expect(host.querySelector('.guild-members-plain .guild-list-search input')).not.toBeNull()
     expect(host.querySelector('select')).toBeNull()
     expect(host.querySelector('button[aria-label="成员排序字段"]')?.textContent).toContain('按增伤')
+    expect(host.querySelector('.member-attribute-picker__trigger')?.textContent).toContain('2 项')
     expect(names()).toEqual(['青竹', '🔥青云'])
     await click('button[aria-label="切换为增伤升序"]')
     expect(names()).toEqual(['🔥青云', '青竹'])
@@ -107,6 +108,10 @@ describe('GuildMemberSection', () => {
   it('shows the active extra sort attribute and shares its order with the table', async () => {
     await render()
     await click(listButton)
+    await click('.member-attribute-picker__trigger')
+    await click('.member-attribute-picker__options input[aria-label="强疗"]')
+    expect(host.querySelector('.member-attribute-picker__trigger')?.textContent).toContain('3 项')
+    await click('.member-attribute-picker__trigger')
     await click('button[aria-label="成员排序字段"]')
     const option = Array.from(host.querySelectorAll<HTMLButtonElement>('.guild-list-sort .jiuyou-filter-menu button'))
       .find(button => button.textContent?.trim() === '按强疗')!
@@ -132,7 +137,7 @@ describe('GuildMemberSection', () => {
     await click('.member-attribute-picker__options input[aria-label="攻击"]')
     await click('.member-attribute-picker__options input[aria-label="暴击"]')
     expect(host.querySelector('.member-attribute-picker__trigger')?.textContent).toContain('10 项')
-    expect(JSON.parse(window.localStorage.getItem('wendingtai.member-attribute-columns.v1') ?? '[]')).toEqual(
+    expect(JSON.parse(window.localStorage.getItem('wendingtai.member-attribute-columns.v1.table') ?? '[]')).toEqual(
       expect.arrayContaining(['parry', 'extra.attack', 'extra.crit']),
     )
     const headerTexts = Array.from(host.querySelectorAll('table thead th'), th => th.textContent ?? '')
@@ -143,9 +148,20 @@ describe('GuildMemberSection', () => {
     const attackColumn = headerTexts.findIndex(text => text.includes('攻击')) + 1
     expect(host.querySelector(`tbody tr:nth-child(2) td:nth-child(${attackColumn})`)?.textContent).toBe('9999')
     await click(listButton)
+    expect(host.querySelector('.member-attribute-picker__trigger')?.textContent).toContain('2 项')
+    expect(host.querySelector('.guild-list-meta')?.textContent).not.toContain('格挡')
+    await click('.member-attribute-picker__trigger')
+    await click('.member-attribute-picker__options input[aria-label="格挡"]')
+    await click('.member-attribute-picker__options input[aria-label="攻击"]')
+    await click('.member-attribute-picker__options input[aria-label="暴击"]')
+    expect(host.querySelector('.member-attribute-picker__trigger')?.textContent).toContain('5 项')
+    expect(JSON.parse(window.localStorage.getItem('wendingtai.member-attribute-columns.v1.list') ?? '[]')).toEqual(
+      expect.arrayContaining(['parry', 'extra.attack', 'extra.crit']),
+    )
     expect(host.querySelector('.guild-list-meta')?.textContent).toContain('格挡 1200')
     expect(host.querySelector('.guild-list-meta')?.textContent).toContain('攻击 9999')
     expect(host.querySelector('.guild-list-meta')?.textContent).toContain('暴击 123.4%')
+    await click('.member-attribute-picker__trigger')
     // Sort by 增伤, then hide 增伤: the sort falls back to 战力.
     await click('button[aria-label="成员排序字段"]')
     const damageOption = Array.from(host.querySelectorAll<HTMLButtonElement>('.guild-list-sort .jiuyou-filter-menu button'))
@@ -154,7 +170,7 @@ describe('GuildMemberSection', () => {
     expect(host.querySelector('button[aria-label="成员排序字段"]')?.textContent).toContain('按增伤')
     await click('.member-attribute-picker__trigger')
     await click('.member-attribute-picker__options input[aria-label="增伤"]')
-    expect(host.querySelector('.member-attribute-picker__trigger')?.textContent).toContain('9 项')
+    expect(host.querySelector('.member-attribute-picker__trigger')?.textContent).toContain('4 项')
     expect(host.querySelector('button[aria-label="成员排序字段"]')?.textContent).toContain('按战力')
     expect(names()).toEqual(['🔥青云', '青竹', '明月'])
     expect(host.querySelector('.guild-list-meta')?.textContent).not.toContain('增伤 ')
