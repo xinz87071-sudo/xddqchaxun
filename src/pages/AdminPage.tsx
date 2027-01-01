@@ -3,21 +3,7 @@ import '../styles/adminUpdates.css'
 import { updateConcurrencyLimits, validUpdateConcurrency, type UpdateKind } from '../../shared/collectionConcurrency'
 import { Link } from '../router'
 import { useAuth } from '../auth/AuthContext'
-import { AdminMembershipPanel } from '../components/AdminMembershipPanel'
-import { AdminManualRatingBackfillPanel } from '../components/AdminManualRatingBackfillPanel'
-import { AdminManualRatingBlockLauncher } from '../components/AdminManualRatingBlockLauncher'
-import { AdminRatingManagementPanel } from '../components/AdminRatingManagementPanel'
-import { AdminAllianceTagPanel } from '../components/AdminAllianceTagPanel'
-import { AdminDailyUpdatePanel } from '../components/AdminDailyUpdatePanel'
-import { AdminAllianceManagementPanel } from '../components/AdminAllianceManagementPanel'
-import { AdminCrossAccountPanel } from '../components/AdminCrossAccountPanel'
-import { AdminGuildOverviewsPanel } from '../components/AdminGuildOverviewsPanel'
-import { AdminJiuyouPanel } from '../components/AdminJiuyouPanel'
-import { AdminGuixuPanel } from '../components/AdminGuixuPanel'
-import { AdminReleaseNotesPanel } from '../components/AdminReleaseNotesPanel'
-import { AdminSiteAnnouncementsPanel } from '../components/AdminSiteAnnouncementsPanel'
 import { AdminSidebar, type AdminSectionId } from '../components/AdminSidebar'
-import { AdminUserPanel } from '../components/AdminUserPanel'
 import { PoolValidationProgress } from '../components/PoolValidationProgress'
 import { fetchAdminSiteStats } from '../api/endpoints'
 import type { AdminSiteStats } from '../api/types'
@@ -52,8 +38,23 @@ import type {
   RatingUpdateMode,
 } from '../localData/types'
 import { formatDate, formatNumber } from '../utils/format'
+import { isPageHidden } from '../utils/pageVisibility'
 
 const AdminLatestPowerPanel = lazy(() => import('../components/AdminLatestPowerPanel').then(module => ({ default: module.AdminLatestPowerPanel })))
+const AdminMembershipPanel = lazy(() => import('../components/AdminMembershipPanel').then(module => ({ default: module.AdminMembershipPanel })))
+const AdminManualRatingBackfillPanel = lazy(() => import('../components/AdminManualRatingBackfillPanel').then(module => ({ default: module.AdminManualRatingBackfillPanel })))
+const AdminManualRatingBlockLauncher = lazy(() => import('../components/AdminManualRatingBlockLauncher').then(module => ({ default: module.AdminManualRatingBlockLauncher })))
+const AdminRatingManagementPanel = lazy(() => import('../components/AdminRatingManagementPanel').then(module => ({ default: module.AdminRatingManagementPanel })))
+const AdminAllianceTagPanel = lazy(() => import('../components/AdminAllianceTagPanel').then(module => ({ default: module.AdminAllianceTagPanel })))
+const AdminDailyUpdatePanel = lazy(() => import('../components/AdminDailyUpdatePanel').then(module => ({ default: module.AdminDailyUpdatePanel })))
+const AdminAllianceManagementPanel = lazy(() => import('../components/AdminAllianceManagementPanel').then(module => ({ default: module.AdminAllianceManagementPanel })))
+const AdminCrossAccountPanel = lazy(() => import('../components/AdminCrossAccountPanel').then(module => ({ default: module.AdminCrossAccountPanel })))
+const AdminGuildOverviewsPanel = lazy(() => import('../components/AdminGuildOverviewsPanel').then(module => ({ default: module.AdminGuildOverviewsPanel })))
+const AdminJiuyouPanel = lazy(() => import('../components/AdminJiuyouPanel').then(module => ({ default: module.AdminJiuyouPanel })))
+const AdminGuixuPanel = lazy(() => import('../components/AdminGuixuPanel').then(module => ({ default: module.AdminGuixuPanel })))
+const AdminReleaseNotesPanel = lazy(() => import('../components/AdminReleaseNotesPanel').then(module => ({ default: module.AdminReleaseNotesPanel })))
+const AdminSiteAnnouncementsPanel = lazy(() => import('../components/AdminSiteAnnouncementsPanel').then(module => ({ default: module.AdminSiteAnnouncementsPanel })))
+const AdminUserPanel = lazy(() => import('../components/AdminUserPanel').then(module => ({ default: module.AdminUserPanel })))
 
 function initialAdminSection(): AdminSectionId {
   if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('section') === 'admin-cross-accounts') return 'admin-cross-accounts'
@@ -130,7 +131,7 @@ export function AdminPage() {
     let pending = false
     setCollectionControlReady(false)
     const restore = async () => {
-      if (pending) return
+      if (pending || isPageHidden()) return
       pending = true
       try {
         const { jobs, ratingJob: rating, concurrencyLimits, concurrencyDefaults } = await fetchActiveFullPoolJobs()
@@ -247,10 +248,22 @@ export function AdminPage() {
   useEffect(() => {
     if (!isAdmin) return
     const timer = window.setInterval(() => {
+      if (isPageHidden()) return
       if (activeSection === 'admin-overview') void refreshSiteStats().catch(() => undefined)
       if (activeSection === 'admin-daily-updates') void refreshDailyUpdateStatus().catch(() => undefined)
     }, 30_000)
     return () => window.clearInterval(timer)
+  }, [activeSection, isAdmin, refreshDailyUpdateStatus, refreshSiteStats])
+
+  useEffect(() => {
+    if (!isAdmin) return
+    const onVisible = () => {
+      if (isPageHidden()) return
+      if (activeSection === 'admin-overview') void refreshSiteStats().catch(() => undefined)
+      if (activeSection === 'admin-daily-updates') void refreshDailyUpdateStatus().catch(() => undefined)
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
   }, [activeSection, isAdmin, refreshDailyUpdateStatus, refreshSiteStats])
 
   useEffect(() => {
@@ -259,7 +272,7 @@ export function AdminPage() {
     let cancelled = false
     let pending = false
     const poll = async () => {
-      if (pending || cancelled) return
+      if (pending || cancelled || isPageHidden()) return
       pending = true
       try {
         const job = await fetchRatingUpdateJob(jobId)
@@ -303,7 +316,7 @@ export function AdminPage() {
     let cancelled = false
     let pending = false
     const poll = async () => {
-      if (pending || cancelled) return
+      if (pending || cancelled || isPageHidden()) return
       pending = true
       try {
         const job = await fetchFullUnionUpdateJob(jobId)
@@ -337,7 +350,7 @@ export function AdminPage() {
     let cancelled = false
     let pending = false
     const poll = async () => {
-      if (pending || cancelled) return
+      if (pending || cancelled || isPageHidden()) return
       pending = true
       try {
         const job = await fetchFullMemberUpdateJob(jobId)
@@ -569,6 +582,7 @@ export function AdminPage() {
         message && <p className="error" role="alert" key={kind}>{message}</p>)}
       {ok && <p className="hint">{ok}</p>}
 
+      <Suspense fallback={<p className="hint" role="status">正在加载管理模块…</p>}>
       {activeSection === 'admin-overview' && <section className="section admin-site-overview">
         <div className="toolbar admin-site-overview__header">
           <div>
@@ -643,11 +657,12 @@ export function AdminPage() {
         </>
       )}
       {activeSection === 'admin-guixu' && <AdminGuixuPanel />}
-      {activeSection === 'admin-latest-power' && <Suspense fallback={<p role="status">加载最新战力模块…</p>}><AdminLatestPowerPanel /></Suspense>}
+      {activeSection === 'admin-latest-power' && <AdminLatestPowerPanel />}
       {activeSection === 'admin-announcements' && <AdminSiteAnnouncementsPanel />}
       {activeSection === 'admin-release-notes' && (
         <AdminReleaseNotesPanel />
       )}
+      </Suspense>
 
       {activeSection === 'admin-collection' && <div className="admin-collection-page">
       <section className="section">
@@ -877,8 +892,8 @@ export function AdminPage() {
           </div>
         )}
       </section>
-      <AdminManualRatingBlockLauncher />
-      <AdminManualRatingBackfillPanel />
+      <Suspense fallback={null}><AdminManualRatingBlockLauncher /></Suspense>
+      <Suspense fallback={null}><AdminManualRatingBackfillPanel /></Suspense>
       </div>}
       </div>
     </div>

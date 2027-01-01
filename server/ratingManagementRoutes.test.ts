@@ -13,7 +13,8 @@ describe('current-month rating management integration', () => {
     const route = source.slice(start, end)
     expect(route).toContain("url.searchParams.has('month')")
     expect(route).toContain("url.searchParams.has('ratingMonth')")
-    expect(route).toContain('await loadAdminRatingManagement()')
+    expect(route).toContain('() => loadAdminRatingManagement()')
+    expect(route).toContain('ratingManagementSnapshot.get(')
     expect(route).not.toContain('writeJson')
   })
   it('joins targets to the complete current catalog and uses an asynchronous read-only query', () => {

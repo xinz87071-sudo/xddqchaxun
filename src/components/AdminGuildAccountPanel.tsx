@@ -32,6 +32,7 @@ import { AdminLoginTaskStatus } from './AdminLoginTaskStatus'
 import { loginTaskTarget, matchesAccountTask } from './adminLoginTaskTarget'
 import { useAdminAccountOperations, type AccountJobAction, type CardOperation } from './useAdminAccountOperations'
 import { findAdminCrossRegionMountainRange } from '../localData/adminCrossRegionOptions'
+import { isPageHidden } from '../utils/pageVisibility'
 import { effectiveAccountLoginMethod } from '../localData/loginGateway'
 import type { AdminCrossRegionOption, PrivateCrossCredential, SafeCrossAccount } from '../localData/types'
 import { formatDate } from '../utils/format'
@@ -351,6 +352,7 @@ export function AdminGuildAccountPanel({ view }: { view: 'alliances' | 'accounts
     if (!discoveryJobId) return
     let cancelled = false
     const poll = async () => {
+      if (cancelled || isPageHidden()) return
       try {
         const job = await fetchManagedAllianceDiscovery(discoveryJobId)
         if (cancelled) return
