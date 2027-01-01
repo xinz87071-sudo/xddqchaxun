@@ -8,6 +8,8 @@ import { GuildMemberSection } from './GuildMemberSection'
 const first: Member = {
   id: 1, role_name: '🔥青云', role_level: 3554, rate: 4, latest_power: '75430000000000',
   damage_buff: 21410, damage_reduction: 21131, strong_heal: 100, weak_heal: 0, strong_spirit: 5, weak_spirit: 4,
+  parry: '1200', reduce_parry: '800', breaking_armor: '640', reduce_breaking_armor: '600',
+  extra_attributes: { attack: '9999', crit: '1234' },
 }
 const second: Member = { ...first, id: 2, role_name: '青竹', rate: 0, latest_power: '37600000000000', damage_buff: 25330 }
 const third: Member = { ...first, id: 3, role_name: '明月', rate: null, latest_power: '12040000000000', strong_heal: 200 }
@@ -24,6 +26,7 @@ const onSelect = vi.fn()
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('fetch', vi.fn())
+  window.localStorage.clear()
   onSelect.mockClear()
   host = document.createElement('div')
   document.body.append(host)
@@ -67,7 +70,8 @@ describe('GuildMemberSection', () => {
     await click(listButton)
     expect(host.querySelector('table, .guild-members-panel, .member-table-controls')).toBeNull()
     expect(host.querySelector('.guild-members-plain .guild-list-search input')).not.toBeNull()
-    expect(host.querySelector('select')?.value).toBe('damage_buff')
+    expect(host.querySelector('select')).toBeNull()
+    expect(host.querySelector('button[aria-label="成员排序字段"]')?.textContent).toContain('按增伤')
     expect(names()).toEqual(['青竹', '🔥青云'])
     await click('button[aria-label="切换为增伤升序"]')
     expect(names()).toEqual(['🔥青云', '青竹'])
@@ -94,7 +98,7 @@ describe('GuildMemberSection', () => {
     await click('.guild-member-list li:nth-child(2) button')
     expect(onSelect).toHaveBeenCalledExactlyOnceWith(second)
     await render(false)
-    expect(host.querySelector('.badge, option[value=rate]')).toBeNull()
+    expect(host.querySelector('.badge')).toBeNull()
     await search('不存在的成员')
     expect(host.querySelector('.empty')?.textContent).toBe('无匹配成员')
     expect(host.querySelector('.guild-list-row')).toBeNull()
@@ -103,16 +107,57 @@ describe('GuildMemberSection', () => {
   it('shows the active extra sort attribute and shares its order with the table', async () => {
     await render()
     await click(listButton)
-    const sort = host.querySelector('select')!
-    await act(async () => {
-      sort.value = 'strong_heal'
-      sort.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await click('button[aria-label="成员排序字段"]')
+    const option = Array.from(host.querySelectorAll<HTMLButtonElement>('.guild-list-sort .jiuyou-filter-menu button'))
+      .find(button => button.textContent?.trim() === '按强疗')!
+    await act(async () => option.click())
+    expect(host.querySelector('button[aria-label="成员排序字段"]')?.textContent).toContain('按强疗')
+    expect(host.querySelector('.jiuyou-filter-menu')).toBeNull()
     expect(names()[0]).toBe('明月')
     expect(host.querySelector('.guild-list-meta')?.textContent).toContain('强疗 20%')
     await click(tableButton)
     expect(names()[0]).toBe('明月')
     expect(host.querySelector('th[aria-sort=descending]')?.textContent).toContain('强疗')
+  })
+
+  it('adds the display-attribute picker to both views, persists selection and resets a hidden sort column', async () => {
+    await render()
+    await click('.member-attribute-picker__trigger')
+    const boxes = () => Array.from(host.querySelectorAll<HTMLInputElement>('.member-attribute-picker__options input[type=checkbox]'))
+    expect(boxes()).toHaveLength(11 + 48)
+    expect(boxes().filter(box => box.checked)).toHaveLength(7)
+    expect(host.querySelector('.member-attribute-picker__options')?.textContent).toContain('基础属性')
+    expect(host.querySelector('.member-attribute-picker__options')?.textContent).toContain('战斗属性')
+    await click('.member-attribute-picker__options input[aria-label="格挡"]')
+    await click('.member-attribute-picker__options input[aria-label="攻击"]')
+    await click('.member-attribute-picker__options input[aria-label="暴击"]')
+    expect(host.querySelector('.member-attribute-picker__trigger')?.textContent).toContain('10 项')
+    expect(JSON.parse(window.localStorage.getItem('wendingtai.member-attribute-columns.v1') ?? '[]')).toEqual(
+      expect.arrayContaining(['parry', 'extra.attack', 'extra.crit']),
+    )
+    const headerTexts = Array.from(host.querySelectorAll('table thead th'), th => th.textContent ?? '')
+    expect(headerTexts.some(text => text.includes('格挡'))).toBe(true)
+    expect(headerTexts.some(text => text.includes('攻击'))).toBe(true)
+    const parryColumn = headerTexts.findIndex(text => text.includes('格挡')) + 1
+    expect(host.querySelector(`tbody tr:nth-child(2) td:nth-child(${parryColumn})`)?.textContent).toBe('1200')
+    const attackColumn = headerTexts.findIndex(text => text.includes('攻击')) + 1
+    expect(host.querySelector(`tbody tr:nth-child(2) td:nth-child(${attackColumn})`)?.textContent).toBe('9999')
+    await click(listButton)
+    expect(host.querySelector('.guild-list-meta')?.textContent).toContain('格挡 1200')
+    expect(host.querySelector('.guild-list-meta')?.textContent).toContain('攻击 9999')
+    expect(host.querySelector('.guild-list-meta')?.textContent).toContain('暴击 123.4%')
+    // Sort by 增伤, then hide 增伤: the sort falls back to 战力.
+    await click('button[aria-label="成员排序字段"]')
+    const damageOption = Array.from(host.querySelectorAll<HTMLButtonElement>('.guild-list-sort .jiuyou-filter-menu button'))
+      .find(button => button.textContent?.trim() === '按增伤')!
+    await act(async () => damageOption.click())
+    expect(host.querySelector('button[aria-label="成员排序字段"]')?.textContent).toContain('按增伤')
+    await click('.member-attribute-picker__trigger')
+    await click('.member-attribute-picker__options input[aria-label="增伤"]')
+    expect(host.querySelector('.member-attribute-picker__trigger')?.textContent).toContain('9 项')
+    expect(host.querySelector('button[aria-label="成员排序字段"]')?.textContent).toContain('按战力')
+    expect(names()).toEqual(['🔥青云', '青竹', '明月'])
+    expect(host.querySelector('.guild-list-meta')?.textContent).not.toContain('增伤 ')
   })
 
   it('uses the selected layout for both histories and does not link historical rows to current profiles', async () => {

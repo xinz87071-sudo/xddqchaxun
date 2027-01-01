@@ -4857,7 +4857,7 @@ table.data tr.clickable {
 }
 
 .guild-members-panel {
-  overflow: hidden;
+  overflow: visible;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--bg-s1);
@@ -4876,6 +4876,7 @@ table.data tr.clickable {
   min-height: 4.5rem;
   padding: 0.7rem 1rem;
   border-bottom: 1px solid var(--border);
+  border-radius: 12px 12px 0 0;
   background: linear-gradient(180deg, rgba(34, 42, 61, 0.7), rgba(26, 32, 48, 0.5));
 }
 
@@ -4930,7 +4931,7 @@ table.data tr.clickable {
 }
 
 .guild-member-switch button,
-.guild-list-sort button {
+.guild-list-sort > .guild-list-sort__direction {
   display: inline-flex;
   justify-content: center;
   align-items: center;
@@ -4946,7 +4947,7 @@ table.data tr.clickable {
 }
 
 .guild-member-switch button:hover,
-.guild-list-sort button:hover { background: var(--bg-s1); }
+.guild-list-sort > .guild-list-sort__direction:hover { background: var(--bg-s1); }
 
 .guild-member-switch button[aria-pressed='true'] {
   background: #196d60;
@@ -4989,17 +4990,42 @@ table.data tr.clickable {
   background: transparent;
 }
 .guild-list-sort { flex: none; gap: 0.3rem; }
-.guild-list-sort select,
-.guild-list-sort button {
+.guild-list-sort > .guild-list-sort__direction {
   min-height: 2.35rem;
   padding: 0 0.35rem;
   font-size: 0.875rem;
   cursor: pointer;
   border: none;
   background: transparent;
+  color: var(--primary);
+  gap: 0.15rem;
 }
-.guild-list-sort select option { color: var(--fg); background: var(--bg-s1); }
-.guild-list-sort button { color: var(--primary); gap: 0.15rem; }
+.guild-list-sort .member-filter-select { flex: none; }
+.guild-list-sort .member-filter-select .jiuyou-filter-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem;
+  width: auto;
+  height: 2.35rem;
+  min-height: 2.35rem;
+  padding: 0 0.45rem 0 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-s1);
+  color: var(--fg);
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+.guild-list-sort .member-filter-select .jiuyou-filter-trigger:hover,
+.guild-list-sort .member-filter-select .jiuyou-filter-trigger[aria-expanded='true'] { border-color: var(--primary); }
+.guild-list-sort .member-filter-select .jiuyou-filter-menu {
+  right: 0;
+  left: auto;
+  min-width: 9rem;
+  width: max-content;
+  max-width: min(16rem, calc(100vw - 2rem));
+}
 .guild-member-switch button:focus-visible,
 .guild-list-search input:focus-visible,
 .guild-list-sort :focus-visible,
@@ -5076,20 +5102,9 @@ table.data tr.clickable {
 }
 .guild-list-meta span { white-space: nowrap; }
 .guild-member-list--active .guild-list-meta {
-  display: grid;
-  grid-template-columns: 4.8em;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-  max-width: 22em;
-  column-gap: 0;
-}
-.guild-member-list--active .guild-list-meta span + span::before {
-  content: '·';
-  margin-right: 0.6em;
-  color: var(--fg-tertiary);
-}
-@media (min-width: 511px) and (max-width: 899px) {
-  .guild-member-list--active .guild-list-meta:has(span:nth-child(4)) { max-width: 31em; }
+  flex-wrap: wrap;
+  gap: 0.14rem 0.9em;
+  max-width: none;
 }
 
 @media (min-width: 900px) {
@@ -5100,11 +5115,6 @@ table.data tr.clickable {
   }
   .guild-list-power { grid-column: 4; grid-row: 1; }
   .guild-list-meta { grid-column: 3; grid-row: 1; }
-  .guild-member-list--active .guild-list-meta {
-    grid-template-columns: 0.7fr;
-    max-width: none;
-  }
-  .guild-member-list--active .guild-list-meta span + span::before { content: none; }
 }
 
 @media (max-width: 700px) {
@@ -5113,27 +5123,17 @@ table.data tr.clickable {
   .guild-member-section .guild-section__header .tab { flex: 1; white-space: nowrap; padding-inline: 0.3rem; font-size: 0.8rem; }
   .member-view-tools { justify-content: space-between; width: 100%; gap: 0.4rem; }
   .member-view-tools .member-table-count { font-family: var(--font); font-size: 0.76rem; }
-  .guild-list-controls {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 0.25rem;
-  }
-  .guild-list-controls .member-view-tools { display: contents; }
-  .guild-list-controls .member-table-count { grid-column: 1 / -1; grid-row: 2; }
+  .guild-list-controls { flex-wrap: wrap; gap: 0.35rem 0.6rem; }
+  .guild-list-controls .guild-list-search { flex: 1 1 100%; width: 100%; }
+  .guild-list-controls .member-view-tools { flex: 1 1 100%; justify-content: space-between; }
+  .guild-list-controls .guild-list-sort { flex: 1 1 auto; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
   .guild-list-identity { gap: 0.4rem; }
 }
 
-@media (max-width: 510px) {
-  .guild-member-list--active .guild-list-meta:has(span:nth-child(4)) {
-    grid-auto-flow: row;
-    grid-template-columns: repeat(2, 1fr);
-  }
-  .guild-member-list--active .guild-list-meta:has(span:nth-child(4)) span::before { content: none; }
-}
-
 .guild-members-panel .table-wrap {
+  overflow: auto;
   border: 0;
-  border-radius: 0;
+  border-radius: 0 0 12px 12px;
   background: transparent;
 }
 

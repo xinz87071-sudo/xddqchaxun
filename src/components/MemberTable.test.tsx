@@ -45,6 +45,17 @@ describe('MemberTable', () => {
     }
   })
 
+  it('uses a custom sort menu and the attribute picker in the concise list', () => {
+    const html = renderToStaticMarkup(<MemberTable members={[member]} view="list" />)
+
+    expect(html).not.toContain('<select')
+    expect(html).toContain('aria-label="成员排序字段"')
+    expect(html).toContain('按战力')
+    expect(html).toContain('显示属性')
+    expect(html).toContain('7 项')
+    expect(html).not.toContain('member-attribute-picker__options')
+  })
+
   it('leaves a missing game rating cell empty while showing returned ratings', () => {
     const html = renderToStaticMarkup(
       <MemberTable
