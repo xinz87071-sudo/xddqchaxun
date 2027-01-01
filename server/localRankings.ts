@@ -123,6 +123,11 @@ function getReadDatabase(dbPath: string) {
   db.function('exact_decimal_integer_length', { useBigIntArguments: true }, (value) => exactDecimalSortParts(value)?.integerLength ?? null)
   db.function('exact_decimal_integer', { useBigIntArguments: true }, (value) => exactDecimalSortParts(value)?.integer ?? null)
   db.function('exact_decimal_fraction', { useBigIntArguments: true }, (value) => exactDecimalSortParts(value)?.fraction ?? null)
+  db.function('exact_decimal_key', { useBigIntArguments: true }, (value) => {
+    const parts = exactDecimalSortParts(value)
+    if (!parts) return null
+    return `${String(parts.integerLength).padStart(12, '0')}:${parts.integer}.${parts.fraction}`
+  })
   db.aggregate('exact_decimal_total', {
     useBigIntArguments: true,
     start: () => '0:0:0',
@@ -233,7 +238,7 @@ function number(value: unknown): number {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-function allianceFilter(query: LocalRankingQuery) {
+function allianceFilter(query: LocalRankingQuery, prefix = '') {
   const filter = query.allianceFilter
   if (!filter) return { sql: '', params: [] as string[] }
   if (!filter.keys.length) {
@@ -243,23 +248,23 @@ function allianceFilter(query: LocalRankingQuery) {
   }
   const operator = filter.mode === 'exclude' ? 'not in' : 'in'
   return {
-    sql: `and (cast(region_id as text) || ':' || cast(union_id as text)) ${operator}
+    sql: `and (cast(${prefix}region_id as text) || ':' || cast(${prefix}union_id as text)) ${operator}
       (select value from json_each(?))`,
     params: [JSON.stringify(filter.keys)],
   }
 }
 
-function memberLevelFilter(query: LocalRankingQuery) {
+function memberLevelFilter(query: LocalRankingQuery, prefix = '') {
   const range = query.levelRange
   if (!range) return { sql: '', params: [] as number[] }
   if (range.maxLevel === Number.POSITIVE_INFINITY) {
     return {
-      sql: 'and cast(realm_id as integer) >= ?',
+      sql: `and cast(${prefix}realm_id as integer) >= ?`,
       params: [Math.trunc(range.minLevel)],
     }
   }
   return {
-    sql: 'and cast(realm_id as integer) between ? and ?',
+    sql: `and cast(${prefix}realm_id as integer) between ? and ?`,
     params: [Math.trunc(range.minLevel), Math.trunc(range.maxLevel)],
   }
 }
@@ -298,8 +303,14 @@ function rankedAllianceSizes(db: DatabaseSync) {
   const cached = sizesByConnection.get(db)
   if (cached) return cached
   const sizes = new Map<string, number>()
-  const rows = db.prepare(`${latestAllianceRows}
-    select region_id, union_id, member_count ${eligibleAllianceRows}
+  // SQLite takes bare columns from the row holding the single max(); this
+  // scans the (region_id, union_id, recorded_at) index once instead of
+  // grouping into a CTE and joining the whole history table back.
+  const rows = db.prepare(`
+    select region_id, union_id, member_count, max(recorded_at) as recorded_at
+    from union_power_history
+    group by region_id, union_id
+    having cast(member_count as integer) >= ${MIN_RANKING_MEMBERS}
   `).all()
   for (const row of rows) sizes.set(`${row.region_id}:${row.union_id}`, Number(row.member_count))
   sizesByConnection.set(db, sizes)
@@ -329,49 +340,6 @@ function queryAlliancePower(db: DatabaseSync, query: LocalRankingQuery): LocalRa
     totalPower: text(row.total_power),
     leaderName: text(row.leader_name),
   }))
-}
-
-function currentMemberCte(mode: Exclude<PairedRankingAttributeMode, 'parry' | 'armor'> = 'damage') {
-  const columns = {
-    damage: ['damage_buff', 'damage_reduction'],
-    heal: ['strong_heal', 'weak_heal'],
-    spirit: ['strong_spirit', 'weak_spirit'],
-  } as const
-  const [first, second] = columns[mode]
-  return `
-  latest_unions as (
-    select region_id, union_id, union_name
-    from (
-      select region_id, union_id, union_name,
-             row_number() over (
-               partition by region_id, union_id
-               order by recorded_at desc
-             ) as name_rank
-      from union_power_history
-      where union_name is not null and union_name != ''
-    )
-    where name_rank = 1
-  ),
-  current_members as (
-    select status.region_id, status.union_id, status.player_id,
-           status.player_name,
-           coalesce(latest_unions.union_name, status.union_name) as union_name,
-           status.last_power, status.realm_id,
-           case
-             when attrs.updated_at is not null and attrs.updated_at > status.last_seen_at
-               then attrs.updated_at
-             else status.last_seen_at
-           end as last_seen_at,
-           valid_attribute(attrs.${first}) as damage_buff,
-           valid_attribute(attrs.${second}) as damage_reduction
-    from member_union_status as status
-    left join member_latest_attributes as attrs on attrs.player_id = status.player_id
-    left join latest_unions
-      on latest_unions.region_id = status.region_id
-     and latest_unions.union_id = status.union_id
-    where status.departed_at is null
-  )
-`
 }
 
 type CombatRankingAttributeMode = 'parry' | 'armor'
@@ -433,59 +401,31 @@ function extraAttributeValueExpression(
   end`
 }
 
-function currentExtraMemberCte(mode: ExtraRankingAttributeMode) {
-  return `
-  latest_unions as (
-    select region_id, union_id, union_name
-    from (
-      select region_id, union_id, union_name,
-             row_number() over (
-               partition by region_id, union_id
-               order by recorded_at desc
-             ) as name_rank
-      from union_power_history
-      where union_name is not null and union_name != ''
-    )
-    where name_rank = 1
-  ),
-  current_members as (
-    select status.region_id, status.union_id, status.player_id,
-           status.player_name,
-           coalesce(latest_unions.union_name, status.union_name) as union_name,
-           status.last_power, status.realm_id,
-           case
-             when attrs.updated_at is not null and attrs.updated_at > status.last_seen_at
-               then attrs.updated_at
-             else status.last_seen_at
-           end as last_seen_at,
-           exact_decimal(${extraAttributeValueExpression(mode)}) as attribute_value
-    from member_union_status as status
-    left join member_latest_attributes as attrs on attrs.player_id = status.player_id
-    left join latest_unions
-      on latest_unions.region_id = status.region_id
-     and latest_unions.union_id = status.union_id
-    where status.departed_at is null
-  )
-`
-}
-
 function queryLeaderExtraAttribute(
   db: DatabaseSync,
   query: LocalRankingQuery,
   mode: ExtraRankingAttributeMode,
 ): LocalRankingRow[] {
   if (!hasExtraAttributeColumn(db)) return []
-  const filter = allianceFilter(query)
-  const levelFilter = memberLevelFilter(query)
+  ensureRankingBase(db)
+  const filter = allianceFilter(query, 'rm.')
+  const levelFilter = memberLevelFilter(query, 'rm.')
   const rows = db.prepare(`
-    with ${currentExtraMemberCte(mode)}
+    with evaluated as materialized (
+      select rm.region_id, rm.union_id, rm.player_id, rm.player_name, rm.union_name,
+             rm.last_power, rm.realm_id, rm.last_seen_at,
+             exact_decimal(${extraAttributeValueExpression(mode)}) as attribute_value
+      from ranking_members rm
+      join member_latest_attributes attrs on attrs.player_id = rm.player_id
+      where attrs.extra_attributes is not null and attrs.extra_attributes != ''
+      ${filter.sql}
+      ${levelFilter.sql}
+    )
     select region_id, union_id, player_id, player_name, union_name,
            last_power, realm_id, attribute_value,
            last_seen_at as recorded_at, 1 as member_count
-    from current_members
+    from evaluated
     where attribute_value is not null
-    ${filter.sql}
-    ${levelFilter.sql}
     order by ${exactDecimalOrder('attribute_value', 'desc')},
              length(replace(coalesce(last_power, ''), ',', '')) desc,
              replace(coalesce(last_power, ''), ',', '') desc,
@@ -510,7 +450,8 @@ function queryAllianceExtraAverage(
   mode: ExtraRankingAttributeMode,
 ): LocalRankingRow[] {
   if (!hasExtraAttributeColumn(db)) return []
-  const filter = allianceFilter(query)
+  ensureRankingBase(db)
+  const filter = allianceFilter(query, 'rm.')
   const trim = Math.max(0, Math.min(20, Math.trunc(query.trim || 0)))
   const rankColumns = trim > 0
     ? `,
@@ -523,12 +464,18 @@ function queryAllianceExtraAverage(
   const trimWhere = trim > 0 ? 'where value_rank > ? and value_rank <= value_count - ?' : ''
   const trimParams = trim > 0 ? [trim, trim] : []
   const rows = db.prepare(`
-    with ${currentExtraMemberCte(mode)},
+    with evaluated as materialized (
+      select rm.region_id, rm.union_id, rm.union_name, rm.player_id, rm.last_seen_at,
+             exact_decimal(${extraAttributeValueExpression(mode)}) as attribute_value
+      from ranking_members rm
+      join member_latest_attributes attrs on attrs.player_id = rm.player_id
+      where attrs.extra_attributes is not null and attrs.extra_attributes != ''
+      ${filter.sql}
+    ),
     valid as (
       select *, attribute_value${rankColumns}
-      from current_members
+      from evaluated
       where attribute_value is not null
-      ${filter.sql}
     ),
     aggregated as (
       select region_id, union_id, max(union_name) as union_name,
@@ -567,48 +514,8 @@ function queryAllianceExtraAverage(
   })
 }
 
-function currentCombatMemberCte(mode: CombatRankingAttributeMode) {
-  const { first, second } = combatColumns(mode)
-  return `
-  latest_unions as (
-    select region_id, union_id, union_name
-    from (
-      select region_id, union_id, union_name,
-             row_number() over (
-               partition by region_id, union_id
-               order by recorded_at desc
-             ) as name_rank
-      from union_power_history
-      where union_name is not null and union_name != ''
-    )
-    where name_rank = 1
-  ),
-  current_members as (
-    select status.region_id, status.union_id, status.player_id,
-           status.player_name,
-           coalesce(latest_unions.union_name, status.union_name) as union_name,
-           status.last_power, status.realm_id,
-           case
-             when attrs.updated_at is not null and attrs.updated_at > status.last_seen_at
-               then attrs.updated_at
-             else status.last_seen_at
-           end as last_seen_at,
-           exact_decimal(attrs.${first}) as attribute_first,
-           exact_decimal(attrs.${second}) as attribute_second
-    from member_union_status as status
-    left join member_latest_attributes as attrs on attrs.player_id = status.player_id
-    left join latest_unions
-      on latest_unions.region_id = status.region_id
-     and latest_unions.union_id = status.union_id
-    where status.departed_at is null
-  )
-`
-}
-
 function exactDecimalOrder(column: string, direction: 'asc' | 'desc') {
-  return `exact_decimal_integer_length(${column}) ${direction},
-          exact_decimal_integer(${column}) ${direction},
-          exact_decimal_fraction(${column}) ${direction}`
+  return `exact_decimal_key(${column}) ${direction}`
 }
 
 function queryAllianceCombatAverage(
@@ -617,35 +524,46 @@ function queryAllianceCombatAverage(
   attributeMode: CombatRankingAttributeMode,
 ): LocalRankingRow[] {
   if (!hasCombatAttributeColumns(db, attributeMode)) return []
+  const { first, second } = combatColumns(attributeMode)
+  ensureRankingBase(db)
   const sortColumn = query.sort === 'buff'
     ? 'total_attribute_first'
     : query.sort === 'reduction'
       ? 'total_attribute_second'
       : 'total_bonus_sum'
   const trim = Math.max(0, Math.min(20, Math.trunc(query.trim || 0)))
-  const filter = allianceFilter(query)
+  const filter = allianceFilter(query, 'rm.')
   const rankColumns = trim > 0
     ? `,
              row_number() over (
                partition by region_id, union_id
-               order by ${exactDecimalOrder('exact_decimal_sum(attribute_first, attribute_second)', 'asc')}, player_id asc
+               order by ${exactDecimalOrder('bonus_sum', 'asc')}, player_id asc
              ) as value_rank,
              count(*) over (partition by region_id, union_id) as value_count`
     : ''
   const trimWhere = trim > 0 ? 'where value_rank > ? and value_rank <= value_count - ?' : ''
   const trimParams = trim > 0 ? [trim, trim] : []
   const rows = db.prepare(`
-    with ${currentCombatMemberCte(attributeMode)},
-    valid as (
-      select *, exact_decimal_sum(attribute_first, attribute_second) as bonus_sum${rankColumns}
-      from current_members
+    with evaluated as materialized (
+      select rm.region_id, rm.union_id, rm.union_name, rm.player_id, rm.last_seen_at,
+             exact_decimal(attrs.${first}) as attribute_first,
+             exact_decimal(attrs.${second}) as attribute_second
+      from ranking_members rm
+      join member_latest_attributes attrs on attrs.player_id = rm.player_id
+      where 1 = 1 ${filter.sql}
+    ),
+    scored as materialized (
+      select *, exact_decimal_sum(attribute_first, attribute_second) as bonus_sum
+      from evaluated
       where attribute_first is not null and attribute_second is not null
-      ${filter.sql}
+    ),
+    valid as (
+      select *, bonus_sum${rankColumns}
+      from scored
     ),
     aggregated as (
       select region_id, union_id, max(union_name) as union_name,
              count(*) as member_count,
-             exact_decimal_total(bonus_sum) as total_bonus_sum,
              exact_decimal_total(attribute_first) as total_attribute_first,
              exact_decimal_total(attribute_second) as total_attribute_second,
              max(last_seen_at) as recorded_at
@@ -655,7 +573,14 @@ function queryAllianceCombatAverage(
     )
     select * from aggregated
   `).all(...filter.params, ...trimParams) as DatabaseRow[]
-  const orderedRows = rows.sort((left, right) => {
+  const withSums = rows.map((row): DatabaseRow => ({
+    ...row,
+    total_bonus_sum: addExactDecimals(
+      text(row.total_attribute_first),
+      text(row.total_attribute_second),
+    ),
+  }))
+  const orderedRows = withSums.sort((left, right) => {
     const meanOrder = compareExactDecimalMeans(
       left[sortColumn], number(left.member_count), right[sortColumn], number(right.member_count),
     )
@@ -671,18 +596,18 @@ function queryAllianceCombatAverage(
   })
   return orderedRows.slice(0, query.limit).map((row) => {
     const memberCount = number(row.member_count)
-    const first = averageExactDecimal(row.total_attribute_first, memberCount)!
-    const second = averageExactDecimal(row.total_attribute_second, memberCount)!
+    const firstValue = averageExactDecimal(row.total_attribute_first, memberCount)!
+    const secondValue = averageExactDecimal(row.total_attribute_second, memberCount)!
     const sum = averageExactDecimal(row.total_bonus_sum, memberCount)!
     return {
       board: 'alliance_avg_bonus',
       ...common(row, query),
       avgBonusSum: sum,
-      avgDamageBuff: first,
-      avgDamageReduction: second,
+      avgDamageBuff: firstValue,
+      avgDamageReduction: secondValue,
       attributeMode,
-      attributeFirst: first,
-      attributeSecond: second,
+      attributeFirst: firstValue,
+      attributeSecond: secondValue,
       attributeSum: sum,
     }
   })
@@ -694,8 +619,10 @@ function queryLeaderCombatBonus(
   attributeMode: CombatRankingAttributeMode,
 ): LocalRankingRow[] {
   if (!hasCombatAttributeColumns(db, attributeMode)) return []
-  const filter = allianceFilter(query)
-  const levelFilter = memberLevelFilter(query)
+  const { first, second } = combatColumns(attributeMode)
+  ensureRankingBase(db)
+  const filter = allianceFilter(query, 'rm.')
+  const levelFilter = memberLevelFilter(query, 'rm.')
   const sortColumn = query.sort === 'buff'
     ? 'attribute_first'
     : query.sort === 'reduction'
@@ -705,15 +632,27 @@ function queryLeaderCombatBonus(
     ? ''
     : `, ${exactDecimalOrder('attribute_first', 'desc')}`
   const rows = db.prepare(`
-    with ${currentCombatMemberCte(attributeMode)}
+    with evaluated as materialized (
+      select rm.region_id, rm.union_id, rm.player_id, rm.player_name, rm.union_name,
+             rm.last_power, rm.realm_id, rm.last_seen_at,
+             exact_decimal(attrs.${first}) as attribute_first,
+             exact_decimal(attrs.${second}) as attribute_second
+      from ranking_members rm
+      join member_latest_attributes attrs on attrs.player_id = rm.player_id
+      where 1 = 1
+      ${filter.sql}
+      ${levelFilter.sql}
+    ),
+    scored as materialized (
+      select *, exact_decimal_sum(attribute_first, attribute_second) as bonus_sum
+      from evaluated
+      where attribute_first is not null and attribute_second is not null
+    )
     select region_id, union_id, player_id, player_name, union_name,
            last_power, realm_id, attribute_first, attribute_second,
-           exact_decimal_sum(attribute_first, attribute_second) as bonus_sum,
+           bonus_sum,
            last_seen_at as recorded_at, 1 as member_count
-    from current_members
-    where attribute_first is not null and attribute_second is not null
-    ${filter.sql}
-    ${levelFilter.sql}
+    from scored
     order by ${exactDecimalOrder(sortColumn, 'desc')}${tieFirst}, player_id asc
     limit ?
   `).all(...filter.params, ...levelFilter.params, query.limit) as DatabaseRow[]
@@ -755,10 +694,24 @@ function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRa
       ? 'avg_damage_reduction'
       : 'avg_bonus_sum'
   const trim = Math.max(0, Math.min(20, Math.trunc(query.trim || 0)))
-  const filter = allianceFilter(query)
+  ensureRankingBase(db)
+  const firstColumn = attributeMode === 'heal'
+    ? 'strong_heal'
+    : attributeMode === 'spirit' ? 'strong_spirit' : 'damage_buff'
+  const secondColumn = attributeMode === 'heal'
+    ? 'weak_heal'
+    : attributeMode === 'spirit' ? 'weak_spirit' : 'damage_reduction'
+  const filter = allianceFilter(query, 'rm.')
   const rows = trim === 0
     ? db.prepare(`
-      with ${currentMemberCte(attributeMode)},
+      with valid as materialized (
+        select rm.region_id, rm.union_id, rm.union_name, rm.player_id, rm.last_seen_at,
+               valid_attribute(attrs.${firstColumn}) as damage_buff,
+               valid_attribute(attrs.${secondColumn}) as damage_reduction
+        from ranking_members rm
+        join member_latest_attributes attrs on attrs.player_id = rm.player_id
+        where 1 = 1 ${filter.sql}
+      ),
       aggregated as (
         select region_id, union_id, max(union_name) as union_name,
                count(*) as member_count,
@@ -766,9 +719,8 @@ function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRa
                avg(damage_buff) as avg_damage_buff,
                avg(damage_reduction) as avg_damage_reduction,
                max(last_seen_at) as recorded_at
-        from current_members
+        from valid
         where damage_buff is not null and damage_reduction is not null
-        ${filter.sql}
         group by region_id, union_id
       )
       select * from aggregated
@@ -776,17 +728,23 @@ function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRa
       limit ?
     `).all(...filter.params, query.limit) as DatabaseRow[]
     : db.prepare(`
-    with ${currentMemberCte(attributeMode)},
-    valid as (
+    with valid as materialized (
+        select rm.region_id, rm.union_id, rm.union_name, rm.player_id, rm.last_seen_at,
+               valid_attribute(attrs.${firstColumn}) as damage_buff,
+               valid_attribute(attrs.${secondColumn}) as damage_reduction
+        from ranking_members rm
+        join member_latest_attributes attrs on attrs.player_id = rm.player_id
+        where 1 = 1 ${filter.sql}
+      ),
+    ranked as (
       select *, damage_buff + damage_reduction as bonus_sum,
              row_number() over (
                partition by region_id, union_id
                order by damage_buff + damage_reduction asc, player_id asc
              ) as value_rank,
              count(*) over (partition by region_id, union_id) as value_count
-      from current_members
+      from valid
       where damage_buff is not null and damage_reduction is not null
-      ${filter.sql}
     ),
     aggregated as (
       select region_id, union_id, max(union_name) as union_name,
@@ -795,7 +753,7 @@ function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRa
              avg(damage_buff) as avg_damage_buff,
              avg(damage_reduction) as avg_damage_reduction,
              max(last_seen_at) as recorded_at
-      from valid
+      from ranked
       where value_rank > ? and value_rank <= value_count - ?
       group by region_id, union_id
     )
@@ -818,35 +776,31 @@ function queryAllianceBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRa
 
 function queryAllianceLevel(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
   const trim = Math.max(0, Math.min(20, Math.trunc(query.trim || 0)))
+  ensureRankingBase(db)
   const filter = allianceFilter(query)
   const rows = trim === 0
     ? db.prepare(`
-      with ${currentMemberCte()},
-      aggregated as (
-        select region_id, union_id, max(union_name) as union_name,
-               count(*) as member_count,
-               avg(cast(realm_id as real)) as avg_level,
-               max(cast(realm_id as real)) as max_level,
-               max(last_seen_at) as recorded_at
-        from current_members
-        where realm_id is not null and cast(realm_id as real) > 0
-        ${filter.sql}
-        group by region_id, union_id
-      )
-      select * from aggregated
+      select region_id, union_id, max(union_name) as union_name,
+             count(*) as member_count,
+             avg(cast(realm_id as real)) as avg_level,
+             max(cast(realm_id as real)) as max_level,
+             max(last_seen_at) as recorded_at
+      from ranking_members
+      where realm_id is not null and cast(realm_id as real) > 0
+      ${filter.sql}
+      group by region_id, union_id
       order by avg_level desc, member_count desc, region_id asc, union_id asc
       limit ?
     `).all(...filter.params, query.limit) as DatabaseRow[]
     : db.prepare(`
-    with ${currentMemberCte()},
-    valid as (
+    with valid as (
       select *, cast(realm_id as real) as role_level,
              row_number() over (
                partition by region_id, union_id
                order by cast(realm_id as real) asc, player_id asc
              ) as value_rank,
              count(*) over (partition by region_id, union_id) as value_count
-      from current_members
+      from ranking_members
       where realm_id is not null and cast(realm_id as real) > 0
       ${filter.sql}
     ),
@@ -871,13 +825,13 @@ function queryAllianceLevel(db: DatabaseSync, query: LocalRankingQuery): LocalRa
 }
 
 function queryLeaderPower(db: DatabaseSync, query: LocalRankingQuery): LocalRankingRow[] {
+  ensureRankingBase(db)
   const filter = allianceFilter(query)
   const levelFilter = memberLevelFilter(query)
   const rows = db.prepare(`
-    with ${currentMemberCte()}
     select region_id, union_id, player_id, player_name, union_name,
            last_power, realm_id, last_seen_at as recorded_at, 1 as member_count
-    from current_members
+    from ranking_members
     where last_power is not null and last_power != ''
     ${filter.sql}
     ${levelFilter.sql}
@@ -908,19 +862,34 @@ function queryLeaderBonus(db: DatabaseSync, query: LocalRankingQuery): LocalRank
     return queryLeaderExtraAttribute(db, query, extraRankingAttributeMode(attributeMode)!)
   }
   const legacyMode = legacyPairedRankingMode(attributeMode)
-  const filter = allianceFilter(query)
-  const levelFilter = memberLevelFilter(query)
+  ensureRankingBase(db)
+  const firstColumn = legacyMode === 'heal'
+    ? 'strong_heal'
+    : legacyMode === 'spirit' ? 'strong_spirit' : 'damage_buff'
+  const secondColumn = legacyMode === 'heal'
+    ? 'weak_heal'
+    : legacyMode === 'spirit' ? 'weak_spirit' : 'damage_reduction'
+  const filter = allianceFilter(query, 'rm.')
+  const levelFilter = memberLevelFilter(query, 'rm.')
   const orderColumn = query.sort === 'buff' ? 'damage_buff' : query.sort === 'reduction' ? 'damage_reduction' : 'bonus_sum'
   const rows = db.prepare(`
-    with ${currentMemberCte(legacyMode)}
+    with valid as materialized (
+      select rm.region_id, rm.union_id, rm.player_id, rm.player_name, rm.union_name,
+             rm.last_power, rm.realm_id, rm.last_seen_at,
+             valid_attribute(attrs.${firstColumn}) as damage_buff,
+             valid_attribute(attrs.${secondColumn}) as damage_reduction
+      from ranking_members rm
+      join member_latest_attributes attrs on attrs.player_id = rm.player_id
+      where 1 = 1
+      ${filter.sql}
+      ${levelFilter.sql}
+    )
     select region_id, union_id, player_id, player_name, union_name,
            last_power, realm_id, damage_buff, damage_reduction,
            damage_buff + damage_reduction as bonus_sum,
            last_seen_at as recorded_at, 1 as member_count
-    from current_members
+    from valid
     where damage_buff is not null and damage_reduction is not null
-    ${filter.sql}
-    ${levelFilter.sql}
     order by ${orderColumn} desc, damage_buff desc, player_id asc
     limit ?
   `).all(...filter.params, ...levelFilter.params, query.limit) as DatabaseRow[]
@@ -946,50 +915,28 @@ function queryLeaderScalarAttribute(
   query: LocalRankingQuery,
   attributeMode: ScalarRankingAttributeMode,
 ): LocalRankingRow[] {
-  const filter = allianceFilter(query)
-  const levelFilter = memberLevelFilter(query)
+  ensureRankingBase(db)
+  const filter = allianceFilter(query, 'rm.')
+  const levelFilter = memberLevelFilter(query, 'rm.')
   const attributeColumn = attributeMode === 'universe'
     ? 'universe_level'
     : 'divine_spinal_level'
   const rows = db.prepare(`
-    with latest_unions as (
-      select region_id, union_id, union_name
-      from (
-        select region_id, union_id, union_name,
-               row_number() over (
-                 partition by region_id, union_id
-                 order by recorded_at desc
-               ) as name_rank
-        from union_power_history
-        where union_name is not null and union_name != ''
-      )
-      where name_rank = 1
-    ),
-    current_members as (
-      select status.region_id, status.union_id, status.player_id,
-             status.player_name,
-             coalesce(latest_unions.union_name, status.union_name) as union_name,
-             status.last_power, status.realm_id,
-             case
-               when attrs.updated_at is not null and attrs.updated_at > status.last_seen_at
-                 then attrs.updated_at
-               else status.last_seen_at
-             end as last_seen_at,
+    with evaluated as materialized (
+      select rm.region_id, rm.union_id, rm.player_id, rm.player_name, rm.union_name,
+             rm.last_power, rm.realm_id, rm.last_seen_at,
              valid_attribute(attrs.${attributeColumn}) as attribute_value
-      from member_union_status as status
-      left join member_latest_attributes as attrs on attrs.player_id = status.player_id
-      left join latest_unions
-        on latest_unions.region_id = status.region_id
-       and latest_unions.union_id = status.union_id
-      where status.departed_at is null
+      from ranking_members rm
+      join member_latest_attributes attrs on attrs.player_id = rm.player_id
+      where 1 = 1
+      ${filter.sql}
+      ${levelFilter.sql}
     )
     select region_id, union_id, player_id, player_name, union_name,
            last_power, realm_id, attribute_value,
            last_seen_at as recorded_at, 1 as member_count
-    from current_members
+    from evaluated
     where attribute_value is not null
-    ${filter.sql}
-    ${levelFilter.sql}
     order by attribute_value desc,
              length(replace(coalesce(last_power, ''), ',', '')) desc,
              replace(coalesce(last_power, ''), ',', '') desc,
@@ -1025,6 +972,57 @@ function tableColumnSet(db: DatabaseSync, table: string): Set<string> {
   } catch {
     return new Set()
   }
+}
+
+const rankingBaseReady = new WeakSet<DatabaseSync>()
+
+/**
+ * Materialize the shared "current members" projection once per read connection
+ * (i.e. once per database/WAL version). Every attribute board then scans a
+ * compact ~209k row temp table instead of rebuilding the union-name window and
+ * joining status×attributes for each query and filter.
+ */
+function ensureRankingBase(db: DatabaseSync) {
+  if (rankingBaseReady.has(db)) return
+  const unionColumns = tableColumnSet(db, 'union_power_history')
+  if (unionColumns.size > 0) {
+    // With a single max() aggregate, bare union_name comes from the latest row.
+    db.exec(`
+      create temp table latest_union_names as
+      select region_id, union_id, union_name, max(recorded_at) as recorded_at
+      from union_power_history
+      where union_name is not null and union_name != ''
+      group by region_id, union_id
+    `)
+  } else {
+    db.exec(`
+      create temp table latest_union_names (
+        region_id integer, union_id text, union_name text, recorded_at text
+      )
+    `)
+  }
+  const attrColumns = tableColumnSet(db, 'member_latest_attributes')
+  const hasAttrs = attrColumns.size > 0
+  const attrUpdatedAt = hasAttrs && attrColumns.has('updated_at') ? 'attrs.updated_at' : 'null'
+  db.exec(`
+    create temp table ranking_members as
+    select status.region_id, status.union_id, status.player_id, status.player_name,
+           coalesce(lu.union_name, status.union_name) as union_name,
+           status.last_power, status.realm_id,
+           case
+             when ${attrUpdatedAt} is not null and ${attrUpdatedAt} > status.last_seen_at
+               then ${attrUpdatedAt}
+             else status.last_seen_at
+           end as last_seen_at,
+           ${attrUpdatedAt} as attrs_updated_at
+    from member_union_status as status
+    ${hasAttrs ? 'left join member_latest_attributes as attrs on attrs.player_id = status.player_id' : ''}
+    left join latest_union_names as lu
+      on lu.region_id = status.region_id
+     and lu.union_id = status.union_id
+    where status.departed_at is null
+  `)
+  rankingBaseReady.add(db)
 }
 
 interface GrowthTrimItem {
@@ -1097,50 +1095,33 @@ function queryAllianceGrowth(db: DatabaseSync, query: LocalRankingQuery): LocalR
   const earliestDay = cutoffDay ? shiftIsoDay(cutoffDay, -GROWTH_BASELINE_GRACE_DAYS) : null
   if (!cutoffDay || !earliestDay) return []
 
-  const filter = allianceFilter(query)
+  ensureRankingBase(db)
+  const filter = allianceFilter(query, 'rm.')
   const trim = Math.max(0, Math.min(20, Math.trunc(query.trim || 0)))
   const rows = db.prepare(`
-    with latest_unions as (
-      select region_id, union_id, union_name
-      from (
-        select region_id, union_id, union_name,
-               row_number() over (
-                 partition by region_id, union_id
-                 order by recorded_at desc
-               ) as name_rank
-        from union_power_history
-        where union_name is not null and union_name != ''
-      )
-      where name_rank = 1
-    ),
-    growth_members as (
-      select status.region_id, status.union_id, status.player_id,
-             coalesce(latest_unions.union_name, status.union_name) as union_name,
-             attrs.updated_at as updated_at, status.last_seen_at as last_seen_at,
+    with growth_members as materialized (
+      select rm.region_id, rm.union_id, rm.player_id, rm.union_name,
+             rm.attrs_updated_at as updated_at, rm.last_seen_at as last_seen_at,
              ${latestFirst} as latest_first,
              ${baseFirst} as base_first,
              base.recorded_day as baseline_day
              ${paired ? `, ${latestSecond} as latest_second, ${baseSecond} as base_second` : ''}
-      from member_union_status as status
-      join member_latest_attributes as attrs on attrs.player_id = status.player_id
+      from ranking_members as rm
+      join member_latest_attributes as attrs on attrs.player_id = rm.player_id
       join member_daily_history as base on base.rowid = (
         select d.rowid from member_daily_history as d
-        where d.player_id = status.player_id
+        where d.player_id = rm.player_id
           and d.recorded_day <= ? and d.recorded_day >= ?
         order by d.recorded_day desc
         limit 1
       )
-      left join latest_unions
-        on latest_unions.region_id = status.region_id
-       and latest_unions.union_id = status.union_id
-      where status.departed_at is null
+      where 1 = 1
+      ${filter.sql}
     )
     select region_id, union_id, player_id, union_name, updated_at, last_seen_at,
            latest_first, base_first
            ${paired ? ', latest_second, base_second' : ''}
     from growth_members
-    where 1 = 1
-    ${filter.sql}
   `).all(cutoffDay, earliestDay, ...filter.params) as DatabaseRow[]
 
   const groups = new Map<string, GrowthGroup>()

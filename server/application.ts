@@ -484,6 +484,16 @@ let overviewSharedPoolCache: OverviewSharedPoolSnapshot | null = null
 let overviewSharedPoolRead: Promise<OverviewSharedPoolSnapshot> | null = null
 const jsonFileCache = createJsonArtifactCache()
 const rankingRowsCache = new TtlCache<ReturnType<typeof queryLocalRankings>>(60_000)
+let rankingCatalogSequence = 0
+const rankingCatalogIds = new WeakMap<object, number>()
+function rankingCatalogIdentity(catalog: object) {
+  let id = rankingCatalogIds.get(catalog)
+  if (id === undefined) {
+    id = ++rankingCatalogSequence
+    rankingCatalogIds.set(catalog, id)
+  }
+  return id
+}
 const registrationAllianceSnapshots = [
   new AdminQuerySnapshot<RegistrationAlliance[]>(),
   new AdminQuerySnapshot<RegistrationAlliance[]>(),
@@ -5290,9 +5300,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               limit,
               realm: selectedRealm,
               mountainRange: selectedMountainRange ?? null,
-              regions: [...regionNames.entries()],
-              guildRegions: [...(currentCatalog.currentByUnionId || [])]
-                .map(([id, region]) => [id, region.id, region.displayName]),
+              catalog: rankingCatalogIdentity(currentCatalog),
               allianceFilter: allianceFilter
                 ? { mode: allianceFilter.mode, keys: [...allianceFilter.keys].sort() }
                 : null,
@@ -5319,7 +5327,7 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
               const tag = allianceTags.get(`${row.regionId}:${row.unionId}`)
               const taggedRow = {
                 ...row,
-                regionName: currentRegionForGuild(currentCatalog, row.regionId, row.unionId)?.displayName
+                regionName: resolveCurrentGuild(row.regionId, row.unionId)?.displayName
                   || row.regionName,
                 allianceTag: tag ? { name: tag.tagName, color: tag.tagColor } : null,
               }
