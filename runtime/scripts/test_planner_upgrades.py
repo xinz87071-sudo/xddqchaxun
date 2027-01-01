@@ -14,6 +14,62 @@ from xddq_planner import reserve
 
 
 class PlannerUpgradeTests(unittest.TestCase):
+    def test_shrinking_roster_waits_for_vacancies_before_admitting_a_recruit(self):
+        s, r, b = snapshot(), request(), bundle()
+        s['members'] = [
+            dict(id='member_'+c*32, name=c, power=str(power), rate=rate, own=i<3)
+            for i, (c, power, rate) in enumerate(zip('abcde', [1300,1200,1190,1180,1170], [4,3,2,0,0]))
+        ]
+        b['rating']['prefixes'] = [1, 2, 3, 3]
+        r.update(mode='named', counts=[0]*5, namedIds=[s['members'][3]['id']],
+                 protectedIds=[s['members'][0]['id']], budgetMs=1500)
+        for reserved in (0, 1):
+            with self.subTest(reserved=reserved):
+                s['reservedOwn'] = reserved
+                r['capacity'] = 2 + reserved
+                result = run_plan(s, r, b)
+                self.assertEqual(result['status'], 'succeeded')
+                self.assertTrue(all(result['verification'].values()))
+                self.assertEqual(result['timeline'][0]['events'], [])
+                # An unverified seat may also occupy the recruit's grade,
+                # postponing admission beyond the two retirements.
+                events = [e for step in result['timeline'] for e in step['events']]
+                self.assertEqual([e['type'] for e in events], ['retire', 'retire', 'arrival'])
+                self.assertEqual({m['id'] for m in result['finalRoster']},
+                                 set(r['protectedIds'] + r['namedIds']))
+                self.assertEqual(len(result['finalRoster']) + reserved, r['capacity'])
+
+    def test_replay_rejects_arrival_before_retirement_even_if_final_size_fits(self):
+        s, r, b = snapshot(), request(), bundle()
+        s['reservedOwn'] = 1
+        r.update(mode='named', counts=[0]*5, namedIds=[s['members'][2]['id']], capacity=3)
+        env = prepare(_planner_input(s, r, b))
+        state = admit(env, initial_state(env), 0, env.currentRates)
+        plan = dict(timeline=state['timeline'], finalTeam=state['team'])
+        self.assertTrue(verify_sequential(env, plan)['admissionsAndSlotsChecked'])
+        plan['timeline'][0]['events'].reverse()
+        with self.assertRaisesRegex(ValueError, '入盟的等级、名额或人数'):
+            verify_sequential(env, plan)
+
+    def test_member_that_becomes_cloud_in_a_later_month_can_free_a_seat(self):
+        s, r, b = snapshot(), request(), bundle()
+        s['members'] = [
+            dict(id='member_'+'a'*32, name='A', power='1300', rate=4, own=True),
+            dict(id='member_'+'b'*32, name='B', power='1200', rate=3, own=True),
+            dict(id='member_'+'c'*32, name='C', power='1100', rate=2, own=True),
+            dict(id='member_'+'d'*32, name='D', power='1050', rate=0, own=False),
+        ]
+        b['rating']['prefixes'] = [1, 2, 3, 3]
+        r.update(mode='named', counts=[0]*5, namedIds=[s['members'][3]['id']],
+                 capacity=3, currentQuota=[1, 1, 1, 1], budgetMs=1500)
+        result = run_plan(s, r, b)
+        self.assertEqual((result['status'], result['month']), ('succeeded', 1))
+        self.assertTrue(all(result['verification'].values()))
+        self.assertEqual(result['timeline'][0]['events'], [])
+        self.assertEqual([e['type'] for e in result['timeline'][1]['events']], ['retire', 'arrival'])
+        self.assertEqual(result['timeline'][1]['events'][0]['id'], s['members'][2]['id'])
+        self.assertEqual(result['timeline'][1]['events'][1]['id'], r['namedIds'][0])
+
     def test_low_supreme_count_does_not_inflate_peak_or_delay_other_tiers(self):
         from xddq_planner.model import merged_rank_limits
         from planner_rank_audit import rank_boundaries

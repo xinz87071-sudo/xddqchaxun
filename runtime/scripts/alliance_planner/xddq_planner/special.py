@@ -116,6 +116,13 @@ def personal_step(*, rows: list[dict], member_id: str, month: int, power: Any, d
     releases = releases or set()
     used = used or set()
     boosts = boosts or set()
+    if not rows and member_id not in releases:
+        nxt = int(step_power(power, days, hold=hold, percent=percent,
+                             cohorts=cohorts, member_id=member_id))
+        if hold:
+            nxt = cohorts.get("trialCaps", {}).get((month, member_id), nxt)
+            nxt += int(power) * cohorts.get("holdSlipBps", 0) * days // 300000
+        return {"power": str(nxt), "actions": []}
     schedule = [r for r in rows if r["id"] == member_id]
     target = next((r for r in schedule if r["kind"] == "target" and r["month"] == month
                    and (r.get("required") or member_id in boosts)), None)

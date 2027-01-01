@@ -226,6 +226,10 @@ function PlannerWorkspace() {
   const reservedOwn = readiness?.counts.reservedOwn ?? 0
   const toFree = Math.max(0, ownMembers.length + reservedOwn + recruitCount - Number(capacity))
   const available = ownMembers.filter(m => m.rate === 0 && !protectedIds.includes(m.id)).length
+  // Any unprotected ordinary member may become 云游 in a later settlement
+  // month and then free a seat; only protected members and reserved unknown
+  // seats are permanently non-retirable.
+  const potentialRetire = ownMembers.filter(m => !protectedIds.includes(m.id)).length
   const startReason = (() => {
     if (busy) return job?.queuePosition ? '已加入规划队列，无需重复提交。' : '规划任务处理中…'
     if (loading) return '正在预检成员和名额，请稍候…'
@@ -240,10 +244,11 @@ function PlannerWorkspace() {
     if (mode === 'named' && !members.some(m => !m.own)) return '当前没有可点名的外盟成员。'
     if (!validRecruits) return future ? '请从两个位面点名至少 1 位外盟成员。' : mode === 'named' ? '请选择同跨服的其他妖盟，并点名至少 1 位成员。' : '请输入各评级人数，合计 1–200 人。'
     if (!validCapacity) return '最终容量应为 1–200 的整数。'
-    if (toFree > available) {
-      const retained = ownMembers.length + reservedOwn - available
+    const retained = ownMembers.length + reservedOwn - potentialRetire
+    const required = retained + recruitCount
+    if (required > Number(capacity)) {
       const maximum = Math.max(0, Number(capacity) - retained)
-      return `还差 ${toFree - available} 个位置。当前容量最多招募 ${maximum} 人，接齐所选成员至少需要 ${retained + recruitCount} 个位置。`
+      return `还差 ${required - Number(capacity)} 个位置。当前容量最多招募 ${maximum} 人，接齐所选成员至少需要 ${required} 个位置。`
     }
     if (overrides.some(day=>!/^\d{1,3}$/.test(release[day]) || Number(release[day]) > 100)) return '储备释放比例应为 0–100 的整数。'
     if (!hold.trim() || !Number.isFinite(Number(hold)) || Number(hold) < 0 || Number(hold) > 100) return '卡增长比例应在 0–100% 之间。'
@@ -400,7 +405,7 @@ function PlannerWorkspace() {
         </fieldset>
       </div>
       {readiness?.status === 'ready' && !!readiness.counts.missingMembers && <p className="ap-note">参考名单缺 {readiness.counts.missingMembers} 人，按已核实成员规划。{reservedOwn > 0 && `本盟另预留 ${reservedOwn} 个位置。`}</p>}
-      {ownMembers.length > 0 && validCapacity && validRecruits && <p className="ap-note">本盟 {ownMembers.length + reservedOwn} 人 · 招募 {recruitCount} 人 · 需腾位 {toFree} 人 · 当前未保护云游 {available} 人</p>}
+      {ownMembers.length > 0 && validCapacity && validRecruits && <p className="ap-note">本盟 {ownMembers.length + reservedOwn} 人 · 招募 {recruitCount} 人 · 需腾位 {toFree} 人 · 当前未保护云游 {available} 人{toFree > available && toFree <= potentialRetire ? ` · 另有 ${toFree - available} 人需在后续月份降为云游后腾位` : ''}</p>}
       <div className="ap-actions">
         {startReason && <p className="ap-note ap-start-reason" role="status" id="ap-start-reason">{error && !readiness ? '预检未完成，尚未开始规划。' : startReason}</p>}
         <button className="btn btn-ghost" disabled={busy || !canLoad || loading || (manualQuota && !validQuota)} onClick={() => void load(manualQuota ? quotas.map(Number) : undefined)}>重新预检</button>

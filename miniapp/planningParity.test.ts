@@ -58,7 +58,10 @@ describe('mini planning and simulation',()=>{
       page.openPicker(tap({kind:'protect'}))
       expect(page.data.picker.rows).toHaveLength(2)
       page.pickRow(tap({id:members[0].id}))
+      page.pickRow(tap({id:members[1].id}))
       page.pickConfirm()
+      page.field({...tap({key:'capacity'}),detail:{value:'3'}})
+      expect(page.data.form.reason).toContain('还差 3 个位置，当前最多招募 0 人')
       page.field({...tap({key:'capacity'}),detail:{value:'5'}})
       expect(page.data.form.reason).toContain('还差 1 个位置')
       page.field({...tap({key:'capacity'}),detail:{value:'6'}})
@@ -73,12 +76,21 @@ describe('mini planning and simulation',()=>{
       expect(page.data.jobStatus).toContain('正在推演')
       expect(api.post).toHaveBeenCalledTimes(1)
       expect(api.post.mock.calls[0][1]).toEqual({snapshotVersion:roster.readiness.snapshotVersion,mode:'named',counts:[0,0,0,0,0],
-        namedIds:[members[5].id,members[2].id],protectedIds:[members[0].id],capacity:6,currentQuota:null,holdGrowthPercent:1.5})
+        namedIds:[members[5].id,members[2].id],protectedIds:[members[0].id,members[1].id],capacity:6,currentQuota:null,holdGrowthPercent:1.5})
       api.request.mockResolvedValue({id:'abc',status:'cancelled'})
       await page.poll(true)
       expect(api.request.mock.calls.at(-1)?.[1].method).toBe('DELETE')
       expect(page.data.result.id).toBe('last')
     } finally {page.onUnload()}
+  })
+  it('allows future shrinkage but counts protected occupants above the target in the shortage',()=>{
+    const {modules}=harness('alliance-planner')
+    const rows=members.slice(0,4).map((m,i)=>({...m,own:i<3,rate:i<3?2:0}))
+    const form={target:own,ready:{...roster.readiness,counts:{reservedOwn:0}},quota:roster.currentQuota,
+      mode:'named',named:[rows[3].id],capacity:'2',hold:'1.5',protectedIds:[]}
+    expect(modules.plannerModel.planState(form,rows)).toMatchObject({reason:'',retire:2,available:0,potentialRetire:3})
+    const protectedIds=rows.slice(0,3).map(m=>m.id)
+    expect(modules.plannerModel.planState({...form,protectedIds},rows).reason).toContain('还差 2 个位置，当前最多招募 0 人')
   })
   it('uses Web-compatible exact settlement dates, optional quotas, and no hidden search-budget setting',async()=>{
     const {page,api,modules}=harness('alliance-planner')

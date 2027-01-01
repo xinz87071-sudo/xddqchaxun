@@ -72,7 +72,7 @@
       </view>
       <view wx:if="{{ready && ready.status==='ready'}}" class="mp-note">
         <view wx:if="{{ready.dataDay && ready.dataDay!==ready.asOfDay}}">名册日期 {{ready.dataDay}}</view>
-        本盟 {{form.occupied}} 人 · 招募 {{form.recruits}} 人 · 需腾位 {{form.retire}} 人 · 可腾位 {{form.available}} 人
+        本盟 {{form.occupied}} 人 · 招募 {{form.recruits}} 人 · 需腾位 {{form.retire}} 人 · 当前未保护云游 {{form.available}} 人{{form.retire > form.available && form.retire <= form.potentialRetire ? ' · 另有 ' + (form.retire - form.available) + ' 人需在后续月份降为云游后腾位' : ''}}
         <view wx:if="{{form.reserved}}">已为未核实的本盟成员预留 {{form.reserved}} 个位置</view>
       </view>
       <view class="mp-note" wx:if="{{jobStatus || form.reason}}">{{jobStatus || form.reason}}</view>

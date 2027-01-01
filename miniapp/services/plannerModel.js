@@ -39,8 +39,12 @@ function planState(data, members) {
   const own = members.filter(m=>m.own)
   const reserved = ready?.counts?.reservedOwn || 0
   const available = own.filter(m=>m.rate===0 && !protectedIds.includes(m.id)).length
+  const potentialRetire = own.filter(m=>!protectedIds.includes(m.id)).length
   const recruits = mode==='counts' ? counts.reduce((s,n)=>s+Number(n),0) : named.length
   const retire = Math.max(0,own.length+reserved+recruits-Number(capacity))
+  const retained = own.length + reserved - potentialRetire
+  const required = retained + recruits
+  const maxRecruit = Math.max(0, Number(capacity) - retained)
   const valid = v => /^\d{1,3}$/.test(String(v)) && Number(v)<=200
   const quotaValid = quota.length===4 && quota.every(valid)
   let reason = ''
@@ -55,10 +59,10 @@ function planState(data, members) {
   else if (mode==='counts' && !counts.every(valid)) reason='各档人数应为 0–200 的整数'
   else if (!recruits || recruits>200) reason=mode==='counts' ? '请输入 1–200 人' : '请点名至少 1 位外盟成员'
   else if (!valid(capacity) || !Number(capacity)) reason='最终容量应为 1–200 人'
-  else if (retire>available) reason='还差 '+(retire-available)+' 个位置，当前最多招募 '+Math.max(0,Number(capacity)-own.length-reserved+available)+' 人'
+  else if (required>Number(capacity)) reason='还差 '+(required-Number(capacity))+' 个位置，当前最多招募 '+maxRecruit+' 人'
   else if (!String(hold).trim() || !Number.isFinite(Number(hold)) || +hold<0 || +hold>100) reason='卡增长比例应在 0–100% 之间'
   else if (!releases.valid) reason='储备释放比例应为 0–100 的整数'
-  return {reason,releases,quotaValid,available,retire,recruits,occupied:own.length+reserved,reserved,
+  return {reason,releases,quotaValid,available,potentialRetire,retire,recruits,occupied:own.length+reserved,reserved,
     protectedMembers:members.filter(m=>protectedIds.includes(m.id)).map(m=>tagged(m)),
     selected:members.filter(m=>mode==='named' && named.includes(m.id)).map(m=>tagged(m))}
 }

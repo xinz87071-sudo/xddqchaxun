@@ -158,27 +158,32 @@ class WorkerTests(unittest.TestCase):
                 self.assertEqual(result['timeline'], [])
                 self.assertEqual(result['finalRoster'], [])
 
-    def test_shortage_is_exact_before_search_and_accounts_for_protected_cloud(self):
+    def test_shortage_is_exact_before_search_and_accounts_for_protected_members(self):
         s, r, b = snapshot(), request(), bundle()
         s['members'] = [dict(id='member_'+str(i).zfill(32), name=str(i), power=str(5000-i),
-                             own=i<65, rate=0 if i<27 or i>=65 else 2) for i in range(99)]
-        r.update(mode='named', counts=[0]*5, capacity=68, namedIds=[m['id'] for m in s['members'][65:]])
+                             own=i<5, rate=0 if i in (0, 1, 5, 6, 7) else 2) for i in range(8)]
+        r.update(mode='named', counts=[0]*5, capacity=6, namedIds=[m['id'] for m in s['members'][5:]])
+        own_ids = [m['id'] for m in s['members'] if m['own']]
+        r['protectedIds'] = own_ids
         result = self.module().run_plan(s, r, b)
         self.assertEqual(result['checked'], 0)
-        self.assertIn('还差 4 个位置', result['reason'])
-        self.assertIn('最多招募 30 人', result['reason'])
-        self.assertIn('72', result['reason'])
-        r['namedIds'] = r['namedIds'][:30]
-        self.assertTrue(self.module().run_plan(s, r, b)['complete'])
-        r['protectedIds'] = [s['members'][0]['id']]
-        self.assertIn('还差 1 个位置', self.module().run_plan(s, r, b)['reason'])
+        self.assertIn('还差 2 个位置', result['reason'])
+        self.assertIn('最多招募 1 人', result['reason'])
+        self.assertIn('8', result['reason'])
+        r['protectedIds'] = own_ids[:4]
+        guarded = self.module().run_plan(s, r, b)
+        self.assertIn('还差 1 个位置', guarded['reason'])
+        self.assertIn('最多招募 2 人', guarded['reason'])
+        self.assertIn('7', guarded['reason'])
+        r['namedIds'] = r['namedIds'][:2]
+        self.assertEqual(self.module().run_plan(s, r, b)['status'], 'succeeded')
 
     def test_unconfirmed_occupants_cannot_be_retired_or_supply_a_quota_slot(self):
         worker = self.module()
         s, r, b = snapshot(), request(), bundle()
         s['reservedOwn'] = 1
         r.update(mode='named', counts=[0]*5, namedIds=[s['members'][2]['id']])
-        r['protectedIds'] = [s['members'][1]['id']]
+        r['protectedIds'] = [s['members'][0]['id'], s['members'][1]['id']]
         self.assertIn('还差 1 个位置', worker.run_plan(s, r, b)['reason'])
         r['protectedIds'] = []
         plan = worker.run_plan(s, r, b)
@@ -196,7 +201,7 @@ class WorkerTests(unittest.TestCase):
         s, r, b = snapshot(), request(), bundle()
         s['reservedOwn'] = 12
         r.update(mode='named', counts=[0]*5, namedIds=[s['members'][2]['id']], capacity=14,
-                 protectedIds=[s['members'][1]['id']])
+                 protectedIds=[s['members'][0]['id'], s['members'][1]['id']])
         self.assertIn('还差 1 个位置', worker.run_plan(s, r, b)['reason'])
 
     def test_merge_day_is_an_extra_rating_before_peer_admission(self):
