@@ -488,7 +488,13 @@ const registrationAllianceSnapshots = [
   new AdminQuerySnapshot<RegistrationAlliance[]>(),
   new AdminQuerySnapshot<RegistrationAlliance[]>(),
 ]
-const ratingManagementSnapshot = new AdminQuerySnapshot<Awaited<ReturnType<typeof loadAdminRatingManagement>>>(20_000, 5_000)
+type RatingManagementData = Awaited<ReturnType<typeof loadAdminRatingManagement>>
+let ratingManagementSwr: {
+  key: string
+  value?: RatingManagementData
+  freshUntil: number
+  pending?: Promise<RatingManagementData>
+} | null = null
 let jiuyouCapturesResponseCache: {
   version: string
   value: {
@@ -7860,14 +7866,45 @@ function localDataMiddleware(plannerHandler: ReturnType<typeof createAlliancePla
             const month = currentManualRatingMonth()
             const accountsVersion = await fileVersion(LOCAL_ACCOUNTS_FILE)
             const excluded = [...siteAuth.excludedAllianceIds()].sort()
+            const key = `${month}|${accountsVersion}|${excluded.join(',')}`
+            const refresh = url.searchParams.get('refresh') === '1'
             // Aggregating thousands of guilds from the history database takes
-            // seconds. Operators switch between admin panels far more often
-            // than a minute, so retain one short-lived snapshot per viewer
-            // policy; fresh DB writes surface after the 20s window at most.
-            const management = await ratingManagementSnapshot.get(
-              `${month}|${accountsVersion}|${excluded.join(',')}`,
-              () => loadAdminRatingManagement(),
-            )
+            // seconds. Keep a fresh snapshot for a minute, then serve it stale
+            // while one background refresh runs; an explicit refresh waits for
+            // the new aggregate instead.
+            const startRefresh = (stale?: RatingManagementData) => {
+              let pending: Promise<RatingManagementData>
+              pending = loadAdminRatingManagement().then((value) => {
+                if (ratingManagementSwr?.pending === pending) {
+                  ratingManagementSwr = { key, value, freshUntil: Date.now() + 60_000 }
+                }
+                return value
+              }, (error: unknown) => {
+                if (ratingManagementSwr?.pending === pending) {
+                  ratingManagementSwr = stale
+                    ? { key, value: stale, freshUntil: 0 }
+                    : null
+                }
+                throw error
+              })
+              pending.catch(() => undefined)
+              ratingManagementSwr = { key, value: stale, freshUntil: 0, pending }
+              return pending
+            }
+            const cached = ratingManagementSwr?.key === key ? ratingManagementSwr : null
+            let management: RatingManagementData
+            if (!refresh && cached?.value) {
+              if (cached.freshUntil > Date.now()) {
+                management = cached.value
+              } else {
+                if (!cached.pending) startRefresh(cached.value)
+                management = cached.value
+              }
+            } else if (cached?.pending) {
+              management = await cached.pending
+            } else {
+              management = await startRefresh(cached?.value)
+            }
             return sendJsonCompact(res, 200, management)
           }
 
