@@ -66,29 +66,28 @@ class GuixuWorkbookTests(unittest.TestCase):
                 self.assertEqual(zero_summary[4], 0)
 
                 ranked_sheet = workbook.worksheets[2]
-                self.assertEqual(ranked_sheet.cell(2, 1).value, "playerId")
-                self.assertEqual(ranked_sheet.cell(3, 1).value, str(alliances[0]["members"][0]["playerId"]))
+                self.assertEqual(
+                    [ranked_sheet.cell(2, column).value for column in range(1, 6)],
+                    ["昵称", "归墟等级", "战力", "经验", "功勋"],
+                )
+                self.assertIsNone(ranked_sheet.cell(2, 6).value)
                 self.assertEqual(ranked_sheet.cell(3, 1).data_type, "s")
-                self.assertEqual(ranked_sheet.cell(3, 2).data_type, "s")
-                self.assertEqual(ranked_sheet.cell(3, 2).value, alliances[0]["members"][0]["nickName"])
-                self.assertNotEqual(ranked_sheet.cell(3, 2).data_type, "f")
-                self.assertEqual(ranked_sheet.cell(3, 13).data_type, "s")
-                self.assertEqual(ranked_sheet.cell(3, 13).value, "=1+2")
-                self.assertIsNone(ranked_sheet.cell(3, 5).value)
-                self.assertIsNone(ranked_sheet.cell(3, 14).value)
-                self.assertEqual(ranked_sheet.cell(3, 15).value, "900719925474099312345")
-                self.assertEqual(ranked_sheet.cell(2, 16).value, "归墟等级")
-                self.assertIsNone(ranked_sheet.cell(3, 16).value)
+                self.assertEqual(ranked_sheet.cell(3, 1).value, alliances[0]["members"][0]["nickName"])
+                self.assertNotEqual(ranked_sheet.cell(3, 1).data_type, "f")
+                self.assertIsNone(ranked_sheet.cell(3, 2).value)
+                self.assertEqual(ranked_sheet.cell(3, 3).value, "9007199254740993999")
+                self.assertIsNone(ranked_sheet.cell(3, 4).value)
+                self.assertEqual(ranked_sheet.cell(3, 5).value, 0)
 
-                zero_sheet = next(ws for ws in workbook.worksheets[2:] if ws.cell(3, 2).value == "成员1")
+                zero_sheet = next(ws for ws in workbook.worksheets[2:] if ws.cell(3, 1).value == "成员1")
+                self.assertEqual(zero_sheet.cell(3, 2).value, 1)
                 self.assertEqual(zero_sheet.cell(3, 3).value, 0)
                 self.assertEqual(zero_sheet.cell(3, 4).value, 0)
                 self.assertEqual(zero_sheet.cell(3, 5).value, 0)
-                self.assertEqual(zero_sheet.cell(3, 6).value, 0)
-                self.assertEqual(zero_sheet.cell(3, 7).value, 0)
+                self.assertEqual(zero_sheet.cell(3, 2).data_type, "n")
+                self.assertEqual(zero_sheet.cell(3, 3).data_type, "n")
+                self.assertEqual(zero_sheet.cell(3, 4).data_type, "n")
                 self.assertEqual(zero_sheet.cell(3, 5).data_type, "n")
-                self.assertEqual(zero_sheet.cell(3, 16).value, 1)
-                self.assertEqual(zero_sheet.cell(3, 16).data_type, "n")
             finally:
                 workbook.close()
 
@@ -111,16 +110,16 @@ class GuixuWorkbookTests(unittest.TestCase):
                     workbook = load_workbook(out, read_only=True, data_only=True)
                     try:
                         members = [
-                            next(sheet.iter_rows(min_row=3, max_row=3, min_col=1, max_col=16, values_only=True))
+                            next(sheet.iter_rows(min_row=3, max_row=3, min_col=1, max_col=5, values_only=True))
                             for sheet in workbook.worksheets[2:]
                         ]
-                        by_name = {row[1]: row for row in members}
-                        self.assertEqual([by_name[f"成员{i}"][15] for i in range(2, 8)], expected)
+                        by_name = {row[0]: row for row in members}
+                        self.assertTrue(all(len(row) == 5 for row in members))
+                        self.assertEqual([by_name[f"成员{i}"][1] for i in range(2, 8)], expected)
                         self.assertEqual(by_name["成员2"][3], 718842)
-                        self.assertEqual(by_name["成员2"][13], 735801)
                         levels = workbook["等级表"]
                         grid = {row[c]:row[c+1] for row in levels.values for c in range(0,16,2) if row[c] in by_name}
-                        self.assertEqual(grid, {name: row[15] for name,row in by_name.items()})
+                        self.assertEqual(grid, {name: row[1] for name,row in by_name.items()})
                     finally:
                         workbook.close()
 
@@ -164,7 +163,7 @@ class GuixuWorkbookTests(unittest.TestCase):
                 sheet = book["等级表"]
                 self.assertEqual(sheet.max_column,16)
                 self.assertEqual(sheet.freeze_panes,"A2")
-                self.assertEqual(book.worksheets[2]["B3"].value, "未取得")  # Detail still sorts by power.
+                self.assertEqual(book.worksheets[2]["A3"].value, "未取得")  # Detail still sorts by power.
                 self.assertEqual([sheet.cell(i,1).value for i in range(3,11)],
                                  ["甲🍒","乙","丙","己","庚","丁","戊","未取得"])
                 self.assertEqual([sheet.cell(i,2).value for i in range(3,11)],
@@ -187,7 +186,7 @@ class GuixuWorkbookTests(unittest.TestCase):
                     self.assertTrue(any(r.min_row==row and r.min_col==col and r.max_col==col+1
                                         for r in sheet.merged_cells.ranges))
                     if i>0:
-                        self.assertEqual(sheet.cell(row+1,col).value, book.worksheets[2+i]["B3"].value)
+                        self.assertEqual(sheet.cell(row+1,col).value, book.worksheets[2+i]["A3"].value)
                 self.assertEqual(sheet["P13"].value, 1)
             finally:
                 book.close()

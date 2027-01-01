@@ -23,12 +23,8 @@ REALM_COLORS = {
     "仙君": "EDE1E1", "仙王": "DFE4EF", "仙帝": "E9E5DA", "仙尊": "E4DFE8",
 }
 SUMMARY_HEADERS = ["排名", "妖盟名", "unionId", "成员数", "总战力(Σ成员战力)", "平均战力"]
-# Keep every established member column in the same position; new optional
-# fields are appended so existing Excel workflows remain compatible.
-MEMBER_HEADERS = [
-    "playerId", "昵称", "战力", "经验", "复活丹数量", "复活次数", "免费复活", "圣兽等级",
-    "功勋", "职位", "指挥官", "区服", "地区", "季经验", "分身战力", "归墟等级",
-]
+# Streamlined member sheet: keep only the columns operators use in Guixu.
+MEMBER_HEADERS = ["昵称", "归墟等级", "战力", "经验", "功勋"]
 
 
 class WorkbookDataError(ValueError):
@@ -174,24 +170,12 @@ def summarize_alliances(alliances: list[dict[str, Any]]) -> list[dict[str, Any]]
 
 
 def _member_sheet_row(member: dict[str, Any], level_model: int | None) -> list[Any]:
-    powers = member.get("bodyFightValues") or []
     return [
-        str(member["playerId"]),
         member["nickName"],
+        infer_guixu_level(member["exp"], model=level_model),
         _excel_exact_integer(member["fightValue"]),
         _excel_exact_integer(member["exp"]) if member.get("exp") is not None else None,
-        _excel_exact_integer(member["reviveItemNum"]) if member.get("reviveItemNum") is not None else None,
-        _excel_exact_integer(member["reviveCount"]) if member.get("reviveCount") is not None else None,
-        _excel_exact_integer(member["freeReviveCount"]) if member.get("freeReviveCount") is not None else None,
-        _excel_exact_integer(member["petLv"]) if member.get("petLv") is not None else None,
         _excel_exact_integer(member["exploit"]) if member.get("exploit") is not None else None,
-        _excel_exact_integer(member["position"]) if member.get("position") is not None else None,
-        _excel_exact_integer(member["isCommander"]) if member.get("isCommander") is not None else None,
-        str(member["serverId"]) if member.get("serverId") is not None else None,
-        member.get("region"),
-        _excel_exact_integer(member["seasonExp"]) if member.get("seasonExp") is not None else None,
-        ", ".join(powers) if powers else None,
-        infer_guixu_level(member["exp"], model=level_model),
     ]
 
 
@@ -339,7 +323,7 @@ def build_workbook(
         for member in ordered_members:
             values = _member_sheet_row(member, level_model)
             sheet.append(values)
-            levels.append((member["nickName"], values[-1]))
+            levels.append((member["nickName"], values[1]))
         level_groups.append((alliance["name"], levels))
         # openpyxl promotes strings beginning with '=' to formula cells by
         # default. Mark all game/user-controlled text cells as explicit text.
@@ -348,7 +332,7 @@ def build_workbook(
                 if isinstance(cell.value, str):
                     cell.data_type = "s"
         sheet.freeze_panes = "A3"
-        for idx, width in enumerate([16, 20, 16, 16, 14, 12, 12, 12, 14, 10, 10, 12, 16, 16, 42, 12], 1):
+        for idx, width in enumerate([20, 12, 16, 16, 14], 1):
             sheet.column_dimensions[get_column_letter(idx)].width = width
 
     _add_level_sheet(workbook, level_groups)

@@ -538,16 +538,13 @@ try:
         'levelBlank': levels['D3'].value,
         'summaryUnionId': summary['C2'].value,
         'summaryPower': summary['E2'].value,
-        'playerId': target['A3'].value,
-        'nickname': target['B3'].value,
-        'nicknameType': target['B3'].data_type,
+        'headers': [target.cell(2, column).value for column in range(1, 7)],
+        'nickname': target['A3'].value,
+        'nicknameType': target['A3'].data_type,
+        'guixuLevel': target['B3'].value,
         'fightPower': target['C3'].value,
         'zeroExp': target['D3'].value,
-        'zeroReviveCount': target['F3'].value,
-        'nullSeasonExp': target['N3'].value,
-        'bodyFightValues': target['O3'].value,
-        'guixuLevelHeader': target['P2'].value,
-        'guixuLevel': target['P3'].value,
+        'exploit': target['E3'].value,
     }
     print(json.dumps(report, ensure_ascii=False))
 finally:
@@ -562,16 +559,13 @@ finally:
       levelBlank: null,
       summaryUnionId: '9007199254740993000000000',
       summaryPower: '9007199254740993123456789012345',
-      playerId: '900719925474099312345678901234567',
+      headers: ['昵称', '归墟等级', '战力', '经验', '功勋', null],
       nickname: '=HYPERLINK("https://example.invalid","fixture")',
       nicknameType: 's',
+      guixuLevel: 1,
       fightPower: '9007199254740993123456789012345',
       zeroExp: 0,
-      zeroReviveCount: 0,
-      nullSeasonExp: null,
-      bodyFightValues: '0, 900719925474099312345',
-      guixuLevelHeader: '归墟等级',
-      guixuLevel: 1,
+      exploit: 0,
     })
 
     const partialStart = await fixture.adminRequest('/local-admin/guixu/collections', {
