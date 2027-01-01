@@ -50,8 +50,8 @@ export function RatingAccountDialog({
       setAccount('')
       setPassword('')
       setMessage(result.message)
-    } catch {
-      setError('加入采集账号池失败，请稍后重试')
+    } catch (reason) {
+      setError(reason instanceof Error && reason.message ? reason.message : '加入采集账号池失败，请稍后重试')
       setMessage(null)
     } finally {
       setSubmitting(false)
@@ -83,13 +83,17 @@ export function RatingAccountDialog({
             提交后会直接加入跨服采集账号池。获得有效登录材料后，将用于跨服和评级数据更新；账号不会在网页或小程序公开显示。评级结果会在
             <strong>{regionId} · {regionName}</strong> 的成员页面更新。
           </p>
+          <p className="rating-dialog-warning">请填写游戏登录账号和游戏密码，不是本网站的用户名和密码。</p>
           <label>
-            <span className="sr-only">游戏账号</span>
+            <span className="sr-only">游戏登录账号</span>
             <input
+              name="game-login-account"
               value={account}
               onChange={(event) => setAccount(event.target.value)}
-              autoComplete="username"
-              placeholder="游戏账号"
+              autoComplete="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              placeholder="游戏登录账号（不是网站用户名）"
               disabled={submitting}
               autoFocus
             />
@@ -97,10 +101,11 @@ export function RatingAccountDialog({
           <label>
             <span className="sr-only">游戏密码</span>
             <input
+              name="game-login-password"
               type="password"
               value={password}
               onChange={(event) => setPassword(event.target.value)}
-              autoComplete="current-password"
+              autoComplete="new-password"
               placeholder="游戏密码"
               disabled={submitting}
             />

@@ -504,21 +504,25 @@ export function GuildOverviewAccountForm({
         <span>37 渠道游戏账号</span>
         <input
           data-dialog-autofocus
+          name="game-overview-account"
           value={username}
           onChange={(event) => onUsernameChange(event.target.value)}
-          autoComplete="username"
-          placeholder={accountIsKnown ? '输入新账号以更换' : '输入评级账号进行本盟关联确认'}
+          autoComplete="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          placeholder={accountIsKnown ? '输入新游戏登录账号以更换' : '输入游戏登录账号进行本盟关联确认'}
           disabled={disabled}
         />
       </label>
       <label>
         <span>游戏密码</span>
         <input
+          name="game-overview-password"
           type="password"
           value={password}
           onChange={(event) => onPasswordChange(event.target.value)}
           autoComplete="new-password"
-          placeholder="游戏密码"
+          placeholder="游戏密码（不是网站密码）"
           disabled={disabled}
         />
       </label>
@@ -1056,7 +1060,7 @@ export function GuildActivityOverviewPage() {
           onClose={closeAccountDialog}
         >
           <p className="guild-overview-account-note guild-overview-account-dialog__note">
-            只需填写游戏账号和密码。默认使用当前妖盟、当前跨服配置，共用评级与采集账号池；保存不会自动登录，查询时会核对本盟。
+            只需填写游戏登录账号和游戏密码（不是本网站的用户名和密码）。默认使用当前妖盟、当前跨服配置，共用评级与采集账号池；保存不会自动登录，查询时会核对本盟。
           </p>
           <GuildOverviewAccountForm
             username={username}

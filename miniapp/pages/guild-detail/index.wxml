@@ -293,8 +293,8 @@
   <view wx:if="{{ratingDialogOpen}}" class="comparison-mask" bindtap="closeRatingAccount">
     <view class="rating-sheet" catchtap="noop">
       <view class="comparison-sheet__heading"><strong>配置评级账号</strong><button class="comparison-sheet__close" bindtap="closeRatingAccount">×</button></view>
-      <view class="rating-sheet__help">提交后会直接加入跨服采集账号池。获得有效登录材料后，将用于跨服和评级数据更新；账号不会在网页或小程序公开显示。评级结果会在成员页面更新。</view>
-      <input class="comparison-search" value="{{ratingAccount}}" placeholder="游戏账号" bindinput="onRatingAccountInput" />
+      <view class="rating-sheet__help">提交后会直接加入跨服采集账号池。获得有效登录材料后，将用于跨服和评级数据更新；账号不会在网页或小程序公开显示。评级结果会在成员页面更新。请填写游戏登录账号和密码，不是本网站的用户名和密码。</view>
+      <input class="comparison-search" value="{{ratingAccount}}" placeholder="游戏登录账号（不是网站用户名）" bindinput="onRatingAccountInput" />
       <input class="comparison-search" password value="{{ratingPassword}}" placeholder="游戏密码" bindinput="onRatingPasswordInput" />
       <button class="button-primary" loading="{{ratingSubmitting}}" disabled="{{ratingSubmitting}}" bindtap="submitRatingAccount">加入采集账号池</button>
     </view>
