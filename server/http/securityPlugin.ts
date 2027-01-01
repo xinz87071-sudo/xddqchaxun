@@ -1,4 +1,4 @@
-import { isMiniPlanningPath, miniPlanningAlias } from '../miniDataPaths.ts'
+import { isMiniAllowedLocalDataPath, miniDatabaseDataPath } from '../miniDataPaths.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   applySecurityHeaders,
@@ -52,11 +52,14 @@ function isMiniBearerPath(req: IncomingMessage, pathname: string) {
       typeof req.headers.authorization === 'string' ? req.headers.authorization : '',
     )
   }
-  const planning = miniPlanningAlias(pathname)
-  if (pathname.startsWith('/api/mini/data/') && (req.method === 'GET' || (planning && isMiniPlanningPath(planning, req.method)))) {
-    return /^Bearer\s+[A-Za-z0-9._~-]{1,512}$/i.test(
-      typeof req.headers.authorization === 'string' ? req.headers.authorization : '',
-    )
+  if (pathname.startsWith('/api/mini/data/')) {
+    const localPath = miniDatabaseDataPath(pathname)
+    if (req.method === 'GET'
+      || (localPath && isMiniAllowedLocalDataPath(localPath, req.method))) {
+      return /^Bearer\s+[A-Za-z0-9._~-]{1,512}$/i.test(
+        typeof req.headers.authorization === 'string' ? req.headers.authorization : '',
+      )
+    }
   }
   return pathname === '/api/mini/me'
     || pathname === '/api/mini/auth/login'

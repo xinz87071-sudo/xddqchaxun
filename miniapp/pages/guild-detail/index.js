@@ -914,16 +914,21 @@ Page({
   async submitRatingAccount() {
     const account = String(this.data.ratingAccount || '').trim()
     const password = String(this.data.ratingPassword || '')
-    if (!account || !password || !this.data.canConfigureRatingAccount) return
+    if (!this.data.canConfigureRatingAccount) return
+    if (!account || !password) {
+      wx.showToast({ title: '请填写游戏账号和密码', icon: 'none' })
+      return
+    }
     this.setData({ ratingSubmitting: true })
     try {
       const result = await api.post(`/api/mini/data/cross/${this._regionId}/union/${this._unionId}/rating-account`, { account, password })
       this.setData({ ratingDialogOpen: false, ratingAccount: '', ratingPassword: '', ratingSubmitting: false, chartDetail: null }, () => this.drawCharts())
       wx.showToast({ title: result.message || '已加入采集账号池', icon: 'none' })
       this.load()
-    } catch {
+    } catch (reason) {
+      const detail = reason && reason.response && reason.response.data && reason.response.data.message
       this.setData({ ratingSubmitting: false, ratingPassword: '' })
-      wx.showToast({ title: '提交未完成，请稍后重试', icon: 'none' })
+      wx.showToast({ title: typeof detail === 'string' && detail ? detail.slice(0, 60) : '提交未完成，请稍后重试', icon: 'none' })
     }
   },
 
