@@ -1,5 +1,5 @@
 // 更换群码时与网页 AccountCommunity 一起更新；当天北京时间 0 点起失效。
-const expiryDate = '2027-01-02'
+const expiryDate = '2027-01-08'
 const expiresAt = Date.parse(expiryDate + 'T00:00:00+08:00')
 const [, month, day] = expiryDate.split('-').map(Number)
 

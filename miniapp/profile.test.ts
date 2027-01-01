@@ -76,9 +76,9 @@ function communityDialog() {
 it('hides even an enlarged group QR at midnight Beijing time and on a later visit', () => {
   vi.useFakeTimers()
   try {
-    vi.setSystemTime(new Date('2027-01-01T15:59:59Z'))
+    vi.setSystemTime(new Date('2027-01-07T15:59:59Z'))
     const dialog = communityDialog()
-    expect(dialog.data).toMatchObject({ expired: false, expiryLabel: '1月2日前有效' })
+    expect(dialog.data).toMatchObject({ expired: false, expiryLabel: '1月8日前有效' })
     dialog.toggleSize()
     expect(dialog.data.enlarged).toBe(true)
     vi.advanceTimersByTime(1000)
@@ -107,7 +107,7 @@ it('retries a failed QR, rechecks on resume and cancels expiry timers when dismi
     dialog.detached()
     expect(vi.getTimerCount()).toBe(0)
     const resumed = communityDialog()
-    vi.setSystemTime(new Date('2027-01-02T00:00:00Z'))
+    vi.setSystemTime(new Date('2027-01-08T00:00:00Z'))
     resumed.show()
     expect(resumed.data.expired).toBe(true)
     expect(vi.getTimerCount()).toBe(0)

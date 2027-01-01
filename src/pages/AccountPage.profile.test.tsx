@@ -123,7 +123,7 @@ it('opens the community QR only on demand, allows saving it and restores focus o
   await click('微信交流群')
   const dialog = host.querySelector('dialog[open]')!
   expect(dialog.textContent).toContain('战力查询网站（云数推演）')
-  expect(dialog.textContent).toContain('1月2日前有效')
+  expect(dialog.textContent).toContain('1月8日前有效')
   const image = dialog.querySelector('img')!
   expect(image.getAttribute('src')).toContain('community-wechat')
   expect(dialog.querySelector('a[download]')?.getAttribute('href')).toBe(image.getAttribute('src'))
@@ -149,7 +149,7 @@ it('handles a missing group image without a broken download and dismisses from t
 
 it('stops displaying or downloading the group code at midnight in China, including an open dialog', async () => {
   vi.useFakeTimers()
-  vi.setSystemTime(new Date('2027-01-01T23:59:59+08:00'))
+  vi.setSystemTime(new Date('2027-01-07T23:59:59+08:00'))
   await mount()
   await click('微信交流群')
   expect(host.querySelector('dialog img')).not.toBeNull()
