@@ -292,7 +292,7 @@ export function AdminRatingManagementPanel({ onOpenAccounts, onOpenCollection }:
     else setRefreshing(true)
     setRefreshError(null)
     try {
-      setData(await fetchAdminRatingManagement())
+      setData(await fetchAdminRatingManagement(!initial))
     } catch {
       setRefreshError('刷新评级概览失败，请稍后重试。')
     } finally {

@@ -516,8 +516,10 @@ export async function fetchAdminDailyUpdateStatus() {
   return fetchJson<AdminDailyUpdateStatus>('/local-admin/daily-update-status')
 }
 
-export async function fetchAdminRatingManagement() {
-  return fetchJson<AdminRatingManagement>('/local-admin/rating-management')
+export async function fetchAdminRatingManagement(refresh = false) {
+  return fetchJson<AdminRatingManagement>(
+    refresh ? '/local-admin/rating-management?refresh=1' : '/local-admin/rating-management',
+  )
 }
 
 const supremeDailyRecalculationUrl = '/local-admin/supreme-daily/recalculate'
